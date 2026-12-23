@@ -112,4 +112,91 @@ inline Bytes guide_success(const Request& committed_request) {
     (void)guide_value(committed_request);
     return success_ack(committed_request);
 }
+
+// Character-scoped (scope=0) u16 option groups verified from DFO.exe 2.38.8.22
+// senders 140450553..140454107, setters 140454ac0..140456000, and ACK 140473140.
+struct CharacterRequest {
+    std::array<byte,13> opaque_prefix{};
+    byte group{};
+    std::vector<Entry> entries;
+};
+
+inline constexpr std::uint16_t character_group_capacity(byte group) {
+    switch (group) {
+        case 3:  return 157;
+        case 4:  return 157;
+        case 5:  return 173;
+        case 6:  return 173;
+        case 12: return 10;
+        case 13: return 3;
+        case 14: return 3;
+        case 15: return 3;
+        case 16: return 7;
+        case 17: return 7;
+        case 18: return 6;
+        case 19: return 128;
+        case 20: return 128;
+        case 24: return 1;
+        case 25: return 1;
+        default: return 0;
+    }
+}
+
+inline CharacterRequest decode_character_request(std::span<const byte> p) {
+    if (p.size()<24 || p.size()%cipher_block_bytes || p[13]!=0)
+        throw std::runtime_error("CMD2377 requires padded character native struct");
+    const auto cap=character_group_capacity(p[14]);
+    if (cap==0)
+        throw std::runtime_error("CMD2377 unsupported character option group");
+    const auto count=detail::u32(p,15);
+    if (count==0 || count>cap)
+        throw std::runtime_error("CMD2377 character group count outside native table");
+    const std::size_t used=19+std::size_t(count)*4;
+    const std::size_t padded=(used+7)&~std::size_t(7);
+    if (p.size()!=padded || !std::all_of(p.begin()+used,p.end(),[](byte b){return b==0;}))
+        throw std::runtime_error("CMD2377 character length or zero padding invalid");
+    CharacterRequest r;
+    std::copy_n(p.begin(),13,r.opaque_prefix.begin());
+    r.group=p[14];
+    std::array<bool,173> seen{};
+    for (std::size_t i=0;i<count;++i) {
+        Entry e{detail::u16(p,19+i*4),detail::u16(p,21+i*4)};
+        if (e.index>=cap || seen[e.index])
+            throw std::runtime_error("CMD2377 duplicate or out-of-range character option index");
+        seen[e.index]=true;
+        r.entries.push_back(e);
+    }
+    return r;
+}
+
+inline void validate_character_supported(const CharacterRequest& r) {
+    const auto cap=character_group_capacity(r.group);
+    if (cap==0 || r.entries.empty() || r.entries.size()>cap)
+        throw std::runtime_error("character option group or entry count unsupported");
+    std::array<bool,173> seen{};
+    for (const auto& e:r.entries) {
+        if (e.index>=cap || seen[e.index])
+            throw std::runtime_error("unsupported or duplicate character option index");
+        seen[e.index]=true;
+    }
+}
+
+// Success1 + 12-byte subheader + N*6-byte records. Exact 13+6N, no padding.
+// Subheader: {scope=0, group, ignored_u32=0, accountValid=0, charValid=1, count}.
+inline Bytes character_success_ack(const CharacterRequest& committed_request) {
+    validate_character_supported(committed_request);
+    Bytes p(13+6*committed_request.entries.size(),0);
+    p[0]=1; p[1]=0; p[2]=committed_request.group; p[7]=0; p[8]=1;
+    const auto count=static_cast<std::uint32_t>(committed_request.entries.size());
+    for (unsigned i=0;i<4;++i) p[9+i]=static_cast<byte>(count>>(8*i));
+    std::size_t offset=13;
+    for (const auto& e:committed_request.entries) {
+        p[offset]=static_cast<byte>(e.index);
+        p[offset+1]=static_cast<byte>(e.index>>8);
+        p[offset+2]=static_cast<byte>(e.value);
+        p[offset+3]=static_cast<byte>(e.value>>8);
+        offset+=6;
+    }
+    return p;
+}
 } // namespace dfo115::native_options_save

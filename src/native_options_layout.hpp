@@ -21,9 +21,99 @@ using byte = std::uint8_t;
 using Bytes = std::vector<byte>;
 inline constexpr std::size_t account_size = 0xe40;
 inline constexpr std::uint16_t account_notification = 2826;
+inline constexpr std::size_t character_size = 0xdd3;
+inline constexpr std::uint16_t character_notification = 2827;
+inline constexpr std::uint16_t buff_icon_option_index = 149; // 0x95 (Groups 5/6)
 inline constexpr std::uint16_t save_command = 2377;
 inline constexpr std::size_t guide_value_offset = 2 + 198 * 2;
 inline constexpr std::size_t guide_present_offset = 0x23e + 198;
+
+struct CharacterU16GroupSpec {
+    std::uint8_t group{};
+    std::size_t base{};
+    std::uint16_t count{};
+};
+
+struct CharacterU16Value {
+    std::uint8_t group{};
+    std::uint16_t index{};
+    std::uint16_t value{};
+};
+
+inline constexpr std::optional<CharacterU16GroupSpec> character_u16_group_spec(std::uint8_t group) {
+    switch (group) {
+        case 3:  return CharacterU16GroupSpec{3,  0x000, 157};
+        case 4:  return CharacterU16GroupSpec{4,  0x1d9, 157};
+        case 5:  return CharacterU16GroupSpec{5,  0x3b2, 173};
+        case 6:  return CharacterU16GroupSpec{6,  0x5bb, 173};
+        case 12: return CharacterU16GroupSpec{12, 0xa2d, 10};
+        case 13: return CharacterU16GroupSpec{13, 0xa4d, 3};
+        case 14: return CharacterU16GroupSpec{14, 0xa58, 3};
+        case 15: return CharacterU16GroupSpec{15, 0xa63, 3};
+        case 16: return CharacterU16GroupSpec{16, 0xa6e, 7};
+        case 17: return CharacterU16GroupSpec{17, 0xa85, 7};
+        case 18: return CharacterU16GroupSpec{18, 0xa9c, 6};
+        case 19: return CharacterU16GroupSpec{19, 0xab0, 128};
+        case 20: return CharacterU16GroupSpec{20, 0xc32, 128};
+        case 24: return CharacterU16GroupSpec{24, 0xdc9, 1};
+        case 25: return CharacterU16GroupSpec{25, 0xdce, 1};
+        default: return std::nullopt;
+    }
+}
+
+// Verified from DFO.exe 2.38.8.22 1476b3b80 / 1476b4450 / 14045cdc0 / 14045ced0.
+inline constexpr std::array<byte, character_size> character_constructor_defaults() {
+    std::array<byte, character_size> p{};
+    auto ff = [&](std::size_t start, std::size_t size) {
+        std::fill(p.begin() + start, p.begin() + start + size, byte{0xff});
+    };
+    ff(0x002, 157 * 2); // Group 3
+    ff(0x1db, 157 * 2); // Group 4
+    ff(0x3b4, 173 * 2); // Group 5
+    ff(0x5bd, 173 * 2); // Group 6
+    // Group 7 (0x7c4..0xa27) remains zero.
+    ff(0xa2a, 2);       // Group 10
+    ff(0xa2f, 10 * 2);  // Group 12
+    ff(0xa4f, 3 * 2);   // Group 13
+    ff(0xa5a, 3 * 2);   // Group 14
+    ff(0xa65, 3 * 2);   // Group 15
+    ff(0xa70, 7 * 2);   // Group 16
+    ff(0xa87, 7 * 2);   // Group 17
+    ff(0xa9e, 6 * 2);   // Group 18
+    ff(0xab2, 128 * 2); // Group 19
+    ff(0xc34, 128 * 2); // Group 20
+    ff(0xdb6, 2);       // Group 22 (first 2 bytes of 10B record)
+    ff(0xdc3, 2 * 2);   // Group 23
+    ff(0xdcb, 2);       // Group 24
+    ff(0xdd0, 2);       // Group 25
+    return p;
+}
+
+inline Bytes character_options(std::span<const CharacterU16Value> values = {},
+                               bool default_buff_icons_visible = false) {
+    constexpr auto defaults = character_constructor_defaults();
+    Bytes p(defaults.begin(), defaults.end());
+    auto write_entry = [&](const CharacterU16GroupSpec& spec, std::uint16_t index, std::uint16_t value) {
+        p[spec.base] = 1;
+        const std::size_t val_off = spec.base + 2 + std::size_t(index) * 2;
+        p[val_off] = static_cast<byte>(value);
+        p[val_off + 1] = static_cast<byte>(value >> 8);
+        p[spec.base + 2 + std::size_t(spec.count) * 2 + index] = 1;
+    };
+    if (default_buff_icons_visible) {
+        if (const auto g5 = character_u16_group_spec(5)) write_entry(*g5, buff_icon_option_index, 0);
+        if (const auto g6 = character_u16_group_spec(6)) write_entry(*g6, buff_icon_option_index, 0);
+    }
+    std::array<std::array<bool, 173>, 26> seen{};
+    for (const auto& v : values) {
+        const auto spec = character_u16_group_spec(v.group);
+        if (!spec || v.index >= spec->count || seen[v.group][v.index])
+            throw std::runtime_error("unsupported or duplicate character u16 option");
+        seen[v.group][v.index] = true;
+        write_entry(*spec, v.index, v.value);
+    }
+    return p;
+}
 
 inline constexpr std::array<byte, account_size> constructor_defaults() {
     std::array<byte, account_size> p{};

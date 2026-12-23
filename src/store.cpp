@@ -1,4 +1,5 @@
 #include "store.hpp"
+#include "native_options_save.hpp"
 #include "native_replay_profile.hpp"
 #include "native_skill_catalog.hpp"
 #include "room_events.hpp"
@@ -807,7 +808,8 @@ void Store::enable_native_state() {
         "fame INTEGER NOT NULL DEFAULT 0,"
         "fatigue_used INTEGER NOT NULL DEFAULT 0,"
         "fatigue_max INTEGER NOT NULL DEFAULT 156,"
-        "active_skill_tree INTEGER NOT NULL DEFAULT 0);"
+        "active_skill_tree INTEGER NOT NULL DEFAULT 0,"
+        "fatigue_reset_day INTEGER NOT NULL DEFAULT 0);"
         "CREATE TABLE IF NOT EXISTS native_character_stats("
         "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
         "enabled INTEGER NOT NULL DEFAULT 0,"
@@ -861,6 +863,13 @@ void Store::enable_native_state() {
         "expire_unix INTEGER NOT NULL DEFAULT 0,"
         "source TEXT NOT NULL DEFAULT '',"
         "PRIMARY KEY(role,buff_index));"
+        "CREATE TABLE IF NOT EXISTS native_character_u16_options("
+        "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "opt_group INTEGER NOT NULL CHECK(typeof(opt_group)='integer' AND opt_group BETWEEN 3 AND 25),"
+        "\"index\" INTEGER NOT NULL CHECK(typeof(\"index\")='integer' AND \"index\" BETWEEN 0 AND 172),"
+        "value INTEGER NOT NULL CHECK(typeof(value)='integer' AND value BETWEEN 0 AND 65535),"
+        "revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>0),"
+        "PRIMARY KEY(role,opt_group,\"index\"));"
         "CREATE TABLE IF NOT EXISTS native_buff_swap("
         "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
         "skill_id INTEGER NOT NULL,"
@@ -1035,6 +1044,58 @@ std::vector<NativeU16Option> Store::save_native_account_u16_options(
         }
     }
     const auto out=read_u16_options(db_,account);
+    tx.commit();return out;
+}
+std::vector<NativeCharacterU16Option> Store::native_character_u16_options(
+    std::int64_t account,std::int64_t role){
+    const std::scoped_lock lock(mu_);
+    if(account<=0||role<=0||!get_role(db_,account,role))
+        throw std::runtime_error("native character option role ownership");
+    Statement q(db_,"SELECT opt_group,\"index\",value,revision FROM native_character_u16_options "
+                    "WHERE role=? ORDER BY opt_group,\"index\"");
+    q.number(1,role);
+    std::vector<NativeCharacterU16Option> out;
+    while(q.next()){
+        const auto grp=q.number(0),idx=q.number(1),val=q.number(2),rev=q.number(3);
+        const auto cap=dfo115::native_options_save::character_group_capacity(static_cast<std::uint8_t>(grp));
+        if(grp<3||grp>25||cap==0||idx<0||idx>=cap||val<0||val>65535||rev<1)
+            throw std::runtime_error("invalid stored native character u16 option");
+        out.push_back({static_cast<unsigned>(grp),static_cast<unsigned>(idx),
+                       static_cast<int>(val),static_cast<int>(rev)});
+    }
+    return out;
+}
+std::vector<NativeCharacterU16Option> Store::save_native_character_u16_options(
+    std::int64_t account,std::int64_t role,unsigned group,
+    const std::vector<std::pair<unsigned,int>>& values){
+    const auto cap=group<=255?dfo115::native_options_save::character_group_capacity(static_cast<std::uint8_t>(group)):std::uint16_t{0};
+    if(cap==0||values.empty()||values.size()>cap)
+        throw std::runtime_error("native character u16 option group or batch size");
+    std::array<bool,173> seen{};
+    for(const auto& [index,value]:values){
+        if(index>=cap||value<0||value>65535||seen[index])
+            throw std::runtime_error("unsupported or duplicate native character u16 option");
+        seen[index]=true;
+    }
+    const std::scoped_lock lock(mu_);Transaction tx(db_);
+    if(account<=0||role<=0||!get_role(db_,account,role))
+        throw std::runtime_error("native character option role ownership");
+    for(const auto& [index,value]:values){
+        Statement q(db_,"INSERT INTO native_character_u16_options(role,opt_group,\"index\",value,revision) VALUES(?,?,?,?,1) "
+                        "ON CONFLICT(role,opt_group,\"index\") DO UPDATE SET value=excluded.value,"
+                        "revision=native_character_u16_options.revision+1 "
+                        "WHERE native_character_u16_options.value!=excluded.value");
+        q.number(1,role);q.number(2,group);q.number(3,index);q.number(4,value);q.write();
+    }
+    Statement rq(db_,"SELECT opt_group,\"index\",value,revision FROM native_character_u16_options "
+                     "WHERE role=? ORDER BY opt_group,\"index\"");
+    rq.number(1,role);
+    std::vector<NativeCharacterU16Option> out;
+    while(rq.next()){
+        const auto grp=rq.number(0),idx=rq.number(1),val=rq.number(2),rev=rq.number(3);
+        out.push_back({static_cast<unsigned>(grp),static_cast<unsigned>(idx),
+                       static_cast<int>(val),static_cast<int>(rev)});
+    }
     tx.commit();return out;
 }
 std::vector<NativeInventoryItem> Store::native_inventory(std::int64_t account,std::int64_t role){
@@ -2536,25 +2597,54 @@ void Store::save_world_anchor(std::int64_t account, std::int64_t role, const Wor
     tx.commit();
 }
 
+namespace {
+std::int64_t current_fatigue_day_key() {
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    // Daily reset at 06:00 UTC+8 (22:00 UTC)
+    return (now_sec + 8 * 3600 - 6 * 3600) / 86400;
+}
+} // namespace
+
 Store::CharacterProfile Store::load_character_profile(std::int64_t account, std::int64_t role) {
     const std::scoped_lock lock(mu_);
     const auto r = get_role(db_, account, role);
     if (!r) throw std::runtime_error("role ownership mismatch");
-    bool has_cera = false;
+    bool has_cera = false, has_fp_day = false;
     {
         Statement ti(db_, "PRAGMA table_info(native_character_profile)");
         while (ti.next()) {
-            if (ti.str(1) == "cera") { has_cera = true; break; }
+            const auto col = ti.str(1);
+            if (col == "cera") has_cera = true;
+            else if (col == "fatigue_reset_day") has_fp_day = true;
         }
     }
+    if (!has_fp_day) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN fatigue_reset_day INTEGER NOT NULL DEFAULT 0;");
+    }
+    const auto today = current_fatigue_day_key();
     Statement q(db_, has_cera
-        ? "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,cera FROM native_character_profile WHERE role=?"
-        : "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,0 FROM native_character_profile WHERE role=?");
+        ? "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,cera,fatigue_reset_day FROM native_character_profile WHERE role=?"
+        : "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,0,fatigue_reset_day FROM native_character_profile WHERE role=?");
     q.number(1, role);
     if (!q.next()) {
         CharacterProfile p;
         p.level = static_cast<std::uint8_t>(std::clamp(r->level, 1, 115));
+        p.fatigue_reset_day = today;
         return p;
+    }
+    auto fp_used = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(6), 0, 65535));
+    auto fp_max = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(7), 0, 65535));
+    if (fp_max == 0) fp_max = 156;
+    auto fp_day = q.number(10);
+    if (fp_day != today) {
+        if (fp_used > 0) fp_used = 0;
+        fp_day = today;
+        Statement upd(db_, "UPDATE native_character_profile SET fatigue_used=?,fatigue_reset_day=? WHERE role=?");
+        upd.number(1, fp_used);
+        upd.number(2, fp_day);
+        upd.number(3, role);
+        upd.write();
     }
     return {
         static_cast<std::uint8_t>(q.number(0)),
@@ -2564,9 +2654,10 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
         static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(4))),
         static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(9))),
         static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5))),
-        static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(6), 0, 65535)),
-        static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(7), 0, 65535)),
-        static_cast<std::uint8_t>(q.number(8) ? 1 : 0)
+        fp_used,
+        fp_max,
+        static_cast<std::uint8_t>(q.number(8) ? 1 : 0),
+        fp_day
     };
 }
 
@@ -2574,17 +2665,25 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     const std::scoped_lock lock(mu_);
     Transaction tx(db_);
     if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
-    bool has_cera = false;
+    bool has_cera = false, has_fp_day = false;
     {
         Statement ti(db_, "PRAGMA table_info(native_character_profile)");
         while (ti.next()) {
-            if (ti.str(1) == "cera") { has_cera = true; break; }
+            const auto col = ti.str(1);
+            if (col == "cera") has_cera = true;
+            else if (col == "fatigue_reset_day") has_fp_day = true;
         }
     }
     if (!has_cera) {
         exec(db_, "ALTER TABLE native_character_profile ADD COLUMN cera INTEGER NOT NULL DEFAULT 0;");
     }
+    if (!has_fp_day) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN fatigue_reset_day INTEGER NOT NULL DEFAULT 0;");
+    }
     const auto lv = static_cast<std::uint8_t>(std::clamp<int>(p.level, 1, 115));
+    const std::uint16_t fp_max = p.fatigue_max == 0 ? std::uint16_t{156} : p.fatigue_max;
+    const std::uint16_t fp_used = std::min<std::uint16_t>(p.fatigue_used, fp_max);
+    const std::int64_t fp_day = p.fatigue_reset_day > 0 ? p.fatigue_reset_day : current_fatigue_day_key();
     bool had_prev = false;
     std::uint8_t prev_job = 0, prev_grow_type = 0, prev_level = 1;
     {
@@ -2597,11 +2696,11 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
             prev_level = static_cast<std::uint8_t>(std::clamp<std::int64_t>(prev_q.number(2), 1, 115));
         }
     }
-    Statement q(db_, "INSERT INTO native_character_profile(role,job,grow_type,level,exp,gold,cera,fame,fatigue_used,fatigue_max,active_skill_tree) "
-                     "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
+    Statement q(db_, "INSERT INTO native_character_profile(role,job,grow_type,level,exp,gold,cera,fame,fatigue_used,fatigue_max,active_skill_tree,fatigue_reset_day) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
                      "job=excluded.job,grow_type=excluded.grow_type,level=excluded.level,exp=excluded.exp,"
                      "gold=excluded.gold,cera=excluded.cera,fame=excluded.fame,fatigue_used=excluded.fatigue_used,"
-                     "fatigue_max=excluded.fatigue_max,active_skill_tree=excluded.active_skill_tree");
+                     "fatigue_max=excluded.fatigue_max,active_skill_tree=excluded.active_skill_tree,fatigue_reset_day=excluded.fatigue_reset_day");
     q.number(1, role);
     q.number(2, p.job);
     q.number(3, p.grow_type);
@@ -2610,9 +2709,10 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     q.number(6, p.gold);
     q.number(7, p.cera);
     q.number(8, p.fame);
-    q.number(9, p.fatigue_used);
-    q.number(10, p.fatigue_max);
+    q.number(9, fp_used);
+    q.number(10, fp_max);
     q.number(11, p.active_skill_tree ? 1 : 0);
+    q.number(12, fp_day);
     q.write();
 
     // Keep native_skill_profiles and native_skill_trees synchronized with job/grow_type/level changes.

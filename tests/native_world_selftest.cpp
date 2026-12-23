@@ -1,5 +1,6 @@
 #include <cassert>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include "native_session.hpp"
 
@@ -61,8 +62,17 @@ int main() {
     require(nw::in_walkable(*seria, clamped.x, clamped.y), "clamp walkable");
 
     const auto tmp = std::filesystem::temp_directory_path() / "dfo115_world_selftest.sqlite";
+    const auto qtsv = std::filesystem::temp_directory_path() / "dfo115_world_selftest_quests.tsv";
     std::error_code ec;
     std::filesystem::remove(tmp, ec);
+    std::filesystem::remove(qtsv, ec);
+    {
+        std::ofstream qf(qtsv, std::ios::trunc);
+        qf << "Q\t3145\t[epic]\t[meet npc]\t0\t1\t100\t0\t500\t1000\t[all]\t\t\t1000:10\n";
+        qf << "Q\t3146\t[epic]\t[meet npc]\t0\t1\t100\t0\t1200\t2000\t[all]\t3145\t\t\n";
+    }
+    auto qcat = std::make_shared<dfo115::native_quest::Catalog>();
+    require(qcat->load_from_file(qtsv), "quest catalog loaded");
 
     dfo115::game_preface::Seed seed{};
     for (std::size_t i = 0; i < seed.size(); ++i) seed[i] = static_cast<byte>(i % 127 + 1);
@@ -80,6 +90,7 @@ int main() {
         ns::Scenario sc{38, 0, 561, 234, {{10, 196, 2670, 142}, {571, 172, 210, 80}}};
         sc.skill_tree_enabled = true;
         sc.full_systems_enabled = true;
+        sc.quest_catalog = qcat;
         sc.validate();
 
         ns::NativeSession s(store, seed,
@@ -124,7 +135,11 @@ int main() {
         std::size_t mark = sent.size();
         Bytes q31; put16(q31, 31); put16(q31, 3145);
         cmd(31, q31);
-        require(has_pkt(mark, 31, 1) && has_pkt(mark, 21, 0), "quest 3145 accepted");
+        require(has_pkt(mark, 31, 1) && has_pkt(mark, 291, 0) && has_pkt(mark, 21, 0), "quest 3145 accepted");
+        {
+            const auto qinit = store.load_quests(acc, rid);
+            require(qinit.size() == 1 && qinit[0].progress == 1, "quest 3145 initial remaining == 1");
+        }
 
         // Enter Seria's Room (38/0 -> 38/1)
         mark = sent.size();
@@ -132,8 +147,10 @@ int main() {
         require(has_pkt(mark, 36, 1) && has_pkt(mark, 23, 0) && has_pkt(mark, 24, 0), "entered seria room");
         auto pos = store.native_position(acc, rid);
         require(pos && pos->town == 38 && pos->area == 1, "pos persisted in seria room");
+        Bytes q33; put16(q33, 33); put16(q33, 3145);
+        cmd(33, q33);
         auto qs = store.load_quests(acc, rid);
-        require(qs.size() == 1 && qs[0].progress == 1, "quest auto-progressed on seria entry");
+        require(qs.size() == 1 && qs[0].progress == 0, "quest settled via CMD 33");
 
         // Move inside Seria's Room
         cmd(35, move_body(500, 240));
@@ -146,9 +163,11 @@ int main() {
         cmd(34, q34);
         require(has_pkt(mark, 34, 1) && has_pkt(mark, 342, 0) && has_pkt(mark, 13, 0), "quest 3145 finished");
         require(store.load_character_profile(acc, rid).exp == 500, "exp from quest 3145");
-        // Accept & submit quest 3146 (1200 EXP -> total 1700 >= 1000 => Lv 2!)
+        // Accept, settle & submit quest 3146 (1200 EXP -> total 1700 >= 1000 => Lv 2!)
         Bytes q31b; put16(q31b, 31); put16(q31b, 3146);
         cmd(31, q31b);
+        Bytes q33b; put16(q33b, 33); put16(q33b, 3146);
+        cmd(33, q33b);
         Bytes q34b; put16(q34b, 34); put16(q34b, 3146); put16(q34b, 0xffff); put16(q34b, 1);
         cmd(34, q34b);
         require(store.load_character_profile(acc, rid).level >= 2, "level up from quest 3146");
@@ -194,6 +213,7 @@ int main() {
         ns::Scenario sc{38, 0, 561, 234, {{10, 196, 2670, 142}}};
         sc.skill_tree_enabled = true;
         sc.full_systems_enabled = true;
+        sc.quest_catalog = qcat;
         sc.validate();
         ns::NativeSession s(store, seed,
             [&](std::span<const byte> raw) { sent.emplace_back(raw.begin(), raw.end()); },
@@ -210,6 +230,7 @@ int main() {
     }
 
     std::filesystem::remove(tmp, ec);
+    std::filesystem::remove(qtsv, ec);
     std::cout << "native_world_selftest OK\n";
     return 0;
     } catch (const std::exception& e) {

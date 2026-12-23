@@ -84,7 +84,38 @@ int main(int argc,char** argv){
         auto oversized=maximum;oversized.entries.push_back({0,0});oversized.entries.push_back({1,0});
         reject([&]{ns::validate_supported(oversized);});
         batch_plain.back()=1;reject([&]{(void)ns::decode_request(batch_plain);});
-        std::cout<<"native options save: group1 batch ACK, transcribed21 and bounds PASS\n";
+
+        // Character-scoped CMD2377 (scope=0) groups 5, 6, 12
+        for (const auto& tc : std::array<std::tuple<ns::byte,std::uint16_t,std::uint16_t>,4>{
+            std::make_tuple(ns::byte{5}, std::uint16_t{149}, std::uint16_t{0}),
+            std::make_tuple(ns::byte{5}, std::uint16_t{149}, std::uint16_t{7}),
+            std::make_tuple(ns::byte{6}, std::uint16_t{149}, std::uint16_t{3}),
+            std::make_tuple(ns::byte{12}, std::uint16_t{0}, std::uint16_t{1})}) {
+            const auto [grp, idx, val] = tc;
+            ns::Bytes cp(24, 0);
+            for (std::size_t i = 0; i < 13; ++i) cp[i] = static_cast<ns::byte>(0x90 + i);
+            cp[13] = 0; cp[14] = grp; cp[15] = 1;
+            cp[19] = static_cast<ns::byte>(idx); cp[20] = static_cast<ns::byte>(idx >> 8);
+            cp[21] = static_cast<ns::byte>(val); cp[22] = static_cast<ns::byte>(val >> 8);
+            const auto cr = ns::decode_character_request(cp);
+            require(cr.group == grp && cr.entries.size() == 1 && cr.entries[0].index == idx && cr.entries[0].value == val,
+                    "character request decode");
+            const auto cack = ns::character_success_ack(cr);
+            require(cack.size() == 19 && cack[0] == 1 && cack[1] == 0 && cack[2] == grp &&
+                    cack[7] == 0 && cack[8] == 1 && ns::detail::u32(cack, 9) == 1 &&
+                    ns::detail::u16(cack, 13) == idx && ns::detail::u16(cack, 15) == val &&
+                    ns::detail::u16(cack, 17) == 0,
+                    "character ACK exact 13+6N layout");
+        }
+        ns::Bytes bad_ch(24, 0); bad_ch[13] = 0; bad_ch[14] = 5; bad_ch[15] = 1; bad_ch[19] = 173;
+        reject([&]{ (void)ns::decode_character_request(bad_ch); }); // group5 idx OOB
+        bad_ch[14] = 12; bad_ch[19] = 10;
+        reject([&]{ (void)ns::decode_character_request(bad_ch); }); // group12 idx OOB
+        bad_ch[14] = 8; bad_ch[19] = 0;
+        reject([&]{ (void)ns::decode_character_request(bad_ch); }); // unsupported group8
+        bad_ch[14] = 5; bad_ch.resize(32, 0); bad_ch[15] = 2; bad_ch[19] = 149; bad_ch[23] = 149;
+        reject([&]{ (void)ns::decode_character_request(bad_ch); }); // duplicate index
+        std::cout<<"native options save: group1 batch ACK, transcribed21, character scope0 and bounds PASS\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

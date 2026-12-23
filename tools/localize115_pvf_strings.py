@@ -20,6 +20,7 @@ Strict lossless invariants:
 """
 from __future__ import annotations
 
+from collections import Counter
 import html
 import json
 from pathlib import Path
@@ -43,8 +44,10 @@ FMT_RE = re.compile(r"%%|%[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j
 TAG_RE = re.compile(r"<(?:tst|color|/|font|\d+::|npc::|item::|skill::|quest::)[^>]*>")
 DNF_PH_RE = re.compile(r"^dnf_\d+$", re.I)
 
-SKIP_EXACT = {"<quorum>", "<decimal1>", "<decimal2>", "null", "dummy", "test", "none", "N/A"}
+SKIP_EXACT = {"<quorum>", "<decimal1>", "<decimal2>", "null", "dummy", "test", "Test", "TEST", "none", "N/A"}
 SKIP_PREFIXES = ("//", "http://", "https://", "sprite/", "image/", "sound/", "ui/", "equipment/", "stackable/", "/")
+NORM_RE = re.compile(r"[\s\\n\r\t·•\-\(\)\[\]\.,:;!?'\"`~]+")
+NUM_RE = re.compile(r"\d+")
 
 
 def fmt_sig(s: str) -> List[str]:
@@ -82,7 +85,7 @@ def safe_cn_value(cn_v: str, us_v: str) -> bool:
     cs = cn_v.strip()
     if not cs or not CJK_RE.search(cs):
         return False
-    if DNF_PH_RE.match(cs) or "dnf_" in cs.lower() or cs.startswith("(后续确认)"):
+    if DNF_PH_RE.match(cs) or "dnf_" in cs.lower() or "后续确认" in cs:
         return False
     if fmt_sig(cn_v) != fmt_sig(us_v):
         return False
@@ -255,6 +258,45 @@ CURATED_EXACT_VALUES: Dict[str, str] = {
     "Radiant Rare Clone Avatar Box": "璀璨稀有克隆装扮礼盒",
     "Reinforcement Protection Ticket": "装备强化保护券",
     "Amplification Protection Ticket": "装备增幅保护券",
+    "[Event] Amplification Protection Ticket": "[活动] 装备增幅保护券",
+    "[Sweet Deal] Amplification Protection Ticket": "[特惠] 装备增幅保护券",
+    "[Special Deal] Amplification Protection Ticket": "[特别优惠] 装备增幅保护券",
+    "Amplification Protection Ticket Box": "装备增幅保护券礼盒",
+    "Amplification Protection Ticket [Webstore]": "装备增幅保护券 [网页商城]",
+    "[Event] Reinforcement Protection Ticket": "[活动] 装备强化保护券",
+    "Kaleido Box": "装备品级调整箱",
+    "Master Kaleido Box": "大师级装备品级调整箱",
+    "Advanced Kaleido Box": "高级装备品级调整箱",
+    "Skeleton Key": "魔锤",
+    "Life Token": "复活币",
+    "Remy's Touch": "雷米的援助",
+    "Remy's Sparkling Touch": "闪亮的雷米援助",
+    "Master Contract Package": "达人/霸王/成长/晶之契约礼包",
+    "Silver Safe Upgrade Kit": "白银金库升级工具",
+    "Gold Safe Upgrade Kit": "黄金金库升级工具",
+    "Creature Food": "宠物饲料",
+    "Contains 8 pieces of untradable look avatars.\\n\\nContained Avatars cannot be traded/sundered/combined, but can be dyed.":
+        "开启后，可获得 8 件不可交易的外观装扮。\\n\\n获得的装扮无法交易/分解/合成，但可以染色。",
+    "Can only be used on Lv. 110 or above equipment.":
+        "仅可用于 Lv. 110 及以上的装备。",
+    "Shares cooldown with Remy's Touch and Remy's Sparkling Touch.":
+        "与雷米的援助、闪亮的雷米援助共享冷却时间。",
+    "Shares cooldown with Remy's Touch, and Remy's Sparkling Touch.":
+        "与雷米的援助、闪亮的雷米援助共享冷却时间。",
+    "Has a chance to Reinforce equipment.\\nDoes not consume Clear Cube Fragments or Gold.":
+        "使用后，有一定几率强化装备。\\n不消耗无色小晶块与金币。",
+    "Contains 1 Kaleido Box. (unlimited)":
+        "开启后，可获得 1 个装备品级调整箱（永久）。",
+    "Contains a Kaleido Box. Kaleido Box is given as untradable and permanent.":
+        "开启后，可获得 1 个装备品级调整箱。获得的装备品级调整箱为不可交易且永久。",
+    "Contains a Skeleton Key(Untradable).":
+        "开启后，可获得 1 个魔锤（不可交易）。",
+    "Contains Master Contract Package 3-days.":
+        "开启后，可获得 3 天达人/霸王/成长/晶之契约礼包。",
+    "Use Skeleton Keys to unseal Lost Treasures.\\nYou need 3 Skeleton Keys to unseal 1 Lost Treasure.":
+        "使用魔锤开启神秘奥秘袖珍罐。\\n每开启 1 个需消耗 3 个魔锤。",
+    "Upgrades your Safe I to Silver when opened.\\n(Cannot be used on Silver or higher safes.)":
+        "使用后，可将基础金库升级为白银金库。\\n（白银及更高等级的金库无法使用。）",
     "A mystical box containing various items.\\nThis arcane box can be opened only by placing it within a magic device.\\n1 Mystical Arcane Box is consumed upon use, allowing for various items to be obtained randomly.":
         "蕴含各种道具的神秘盒子。\\n放入魔锤开启装置中即可打开此奥秘袖珍罐。\\n每次使用消耗1个神秘奥秘袖珍罐，可随机获得多种道具。",
     "This item is automatically consumed to protect an equipment from being destroyed when attempting to Reinforce to +11 (+13 for weapons) or higher via Kiri's Reinforcement menu or Single-use Equipment Reinforcer. This item can only be used if it is in your inventory at the time of Reinforcement.\\nItems that are protected by this item will have their Reinforcement level reset to +0 upon Reinforcement failure instead of being destroyed.":
@@ -273,6 +315,17 @@ REGEX_RULES: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"^Fateweaving Goddess \[Lv\. (\d+)\]$"), r"命运织造女神 [Lv. \1]"),
     (re.compile(r"^Refund Pot: (.+)$"), r"退换礼罐：\1"),
     (re.compile(r"^Contains (\d+) Reinforcement Protection Tickets?\.$"), r"开启后，可获得 \1 张装备强化保护券。"),
+    (re.compile(r"^Contains (\d+) Kaleido Box(?:es)?\.$"), r"开启后，可获得 \1 个装备品级调整箱。"),
+    (re.compile(r"^Generates (\d+)-(\d+) Kaleido Boxes\.$"), r"开启后，随机获得 \1~\2 个装备品级调整箱。"),
+    (re.compile(r"^Contains (\d+) Creature Food\(s\)\.$"), r"开启后，可获得 \1 个宠物饲料。"),
+    (re.compile(r"^Contains (\d+)x Remy's Sparkling Touch\(Bind to Account\)\.$"), r"开启后，可获得 \1 个闪亮的雷米援助（账号绑定）。"),
+    (re.compile(r"^Automatically protects a piece of equipment from being destroyed when attempting to Amplify to \+11 or above via .*?(?:Single-Use|Single-use) Equipment Amplifier\.(?:\\n|\s)*Can only be used if it is in your inventory at the time of amplification and 1 ticket will be consumed(?: automatically)? to protect equipment from being destroyed if amplification fails\.(?:\\n|\s)*Equipment protected by this ticket will have their Amplification value reset to \+0\.(?:\\n|\s)*\(?Not applicable to reinforcement\.?\)?\s*$", re.IGNORECASE),
+     "在克伦特/凯丽/小铁柱/甜蜜特希蒂处或使用一次性装备增幅器将装备增幅至+11及以上失败时，会自动保护装备不被销毁。\\n仅在背包内持有时生效，增幅失败时将消耗1张保护券以防止装备销毁。\\n受到保护的装备在增幅失败后不会被销毁，而是重置为+0。\\n（不适用于强化）"),
+    (re.compile(r"^Automatically consumed to protect your equipment against destruction when you fail to Amplify it to \+11 or above through NPC Klonter/Kiri/(?:Jun/)?Sweetie Tehiti or with a (?:Single-Use|Single-use) Equipment Amplifier\.(?:\\n|\s)*The protected equipment will have its Amplification level reset to \+?0\.(?:\\n|\s)*(?:Can't be used for Reinforcements\.|\(?Not applicable to reinforcement\.?\)?)\s*$", re.IGNORECASE),
+     "在NPC克伦特/凯丽/甜蜜特希蒂处或使用一次性装备增幅器将装备增幅至+11及以上失败时，会自动消耗此道具以保护装备不被销毁。\\n受到保护的装备在增幅失败后不会被销毁，而是重置为+0。\\n（不适用于强化）"),
+    (re.compile(r"^<Sweetie Tehiti's Sweet Amplification Support>$"), "<甜蜜特希蒂的甜蜜增幅支援>"),
+    (re.compile(r"^<Delilah's Service> Fully repairs all your equipment free of charge\. Requires 1 or more Equipment items with decreased durability\.?.*$"),
+     "<德利拉的修理服务> 免费修理所有装备的耐久度。需至少有 1 件耐久度降低的装备。"),
     (re.compile(r"^Black Ink Remanence Special Title Bead \[Fire Damage & All Stats\]$"), "水墨余韵特别称号宝珠 [火属性强化/全属性]"),
     (re.compile(r"^Black Ink Remanence Special Title Bead \[Water Damage & All Stats\]$"), "水墨余韵特别称号宝珠 [冰属性强化/全属性]"),
     (re.compile(r"^Black Ink Remanence Special Title Bead \[Light Damage & All Stats\]$"), "水墨余韵特别称号宝珠 [光属性强化/全属性]"),
@@ -309,27 +362,34 @@ def load_dstr_cn() -> Dict[str, str]:
     return dstr_mod.parse_rows(txt)
 
 
-def build_kor_bridge_for_table(us_kor_path: Path, cn_kor_path: Path, cn_chn_path: Path) -> Dict[str, str]:
-    """Map Hangul source text -> CN official Chinese string (unique/first valid non-placeholder)."""
-    if not us_kor_path.exists() or not cn_kor_path.exists() or not cn_chn_path.exists():
-        return {}
-    ck_txt, _ = read_u16_str(cn_kor_path)
-    cc_txt, _ = read_u16_str(cn_chn_path)
-    ck = parse_kv(ck_txt)
-    cc = parse_kv(cc_txt)
-    bridge: Dict[str, str] = {}
-    for k, kr_val in ck.items():
-        if k not in cc:
+def build_kor_bridge_for_table(cn_kor_path: Path, cn_translate_path: Path, cn_chn_path: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Map exact and normalized Hangul source text -> CN official Chinese string."""
+    if not cn_chn_path.exists():
+        return {}, {}
+    cc = parse_kv(read_u16_str(cn_chn_path)[0])
+    bridge_exact: Dict[str, str] = {}
+    bridge_norm: Dict[str, str] = {}
+    for src_path in (cn_kor_path, cn_translate_path):
+        if not src_path.exists():
             continue
-        cn_val = cc[k]
-        if not CJK_RE.search(cn_val) or DNF_PH_RE.match(cn_val.strip()) or "dnf_" in cn_val.lower():
-            continue
-        kr_norm = kr_val.strip()
-        if not kr_norm or not HANGUL_RE.search(kr_norm):
-            continue
-        if kr_norm not in bridge:
-            bridge[kr_norm] = cn_val
-    return bridge
+        ck = parse_kv(read_u16_str(src_path)[0])
+        for k, kr_val in ck.items():
+            k2 = k[3:] if k.startswith("uv_") else k
+            cn_val = cc.get(k) or cc.get(k2)
+            if not cn_val or not CJK_RE.search(cn_val):
+                continue
+            cs = cn_val.strip()
+            if DNF_PH_RE.match(cs) or "dnf_" in cs.lower() or "后续确认" in cs:
+                continue
+            kr_s = kr_val.strip()
+            if not kr_s or not HANGUL_RE.search(kr_s):
+                continue
+            if kr_s not in bridge_exact:
+                bridge_exact[kr_s] = cn_val
+            kr_n = NORM_RE.sub("", kr_s)
+            if kr_n and kr_n not in bridge_norm:
+                bridge_norm[kr_n] = cn_val
+    return bridge_exact, bridge_norm
 
 
 def translate_xui_files() -> Tuple[int, int]:
@@ -401,7 +461,7 @@ def translate_xui_files() -> Tuple[int, int]:
 
 def main() -> None:
     dstr_cn = load_dstr_cn()
-    stats = {"tables": [], "total_l1": 0, "total_l2": 0, "total_l3": 0, "total_l4_dstr": 0, "total_regex": 0, "total_changed": 0}
+    stats = {"tables": [], "total_l1": 0, "total_l2": 0, "total_l2_5": 0, "total_l3": 0, "total_l4_dstr": 0, "total_regex": 0, "total_changed": 0}
     screenshot_hits: List[dict] = []
 
     us_str_dir = US_DIR / "string"
@@ -416,15 +476,21 @@ def main() -> None:
 
         cn_chn_path = cn_str_dir / f"{base_name}.chn.str"
         cn_kor_path = cn_str_dir / f"{base_name}.kor.str"
+        cn_tr_path = cn_str_dir / f"{base_name}.translate.str"
         us_kor_path = us_str_dir / f"{base_name}.kor.str"
+        us_tr_path = us_str_dir / f"{base_name}.translate.str"
 
         cn_kv = parse_kv(read_u16_str(cn_chn_path)[0]) if cn_chn_path.exists() else {}
         us_kor_kv = parse_kv(read_u16_str(us_kor_path)[0]) if us_kor_path.exists() else {}
-        kor_bridge = build_kor_bridge_for_table(us_kor_path, cn_kor_path, cn_chn_path)
+        us_tr_kv = parse_kv(read_u16_str(us_tr_path)[0]) if us_tr_path.exists() else {}
+        kor_exact, kor_norm = build_kor_bridge_for_table(cn_kor_path, cn_tr_path, cn_chn_path)
 
-        l1 = l2 = l3 = l4 = rx = rem_en = 0
-        out_lines: List[str] = []
+        l1 = l2 = l2_5 = l3 = l4 = rx = rem_en = 0
+        out_records: List[Tuple[str, Optional[str], Optional[str], str, Optional[str]]] = []
+        # tuple: (raw_line, key, val, eol, src_tag) -> or resolved (line_idx, new_val, src_tag)
+        resolved_names: Dict[str, str] = {}
 
+        # Pass 1: L3 KV / L3 exact / L4 dstr / L1 exact key / L2 kor+translate (exact & norm) / RX
         for raw_line in lines:
             if raw_line.endswith("\r\n"):
                 body, eol = raw_line[:-2], "\r\n"
@@ -434,7 +500,7 @@ def main() -> None:
                 body, eol = raw_line, ""
 
             if not body or body.startswith("//") or ">" not in body:
-                out_lines.append(raw_line)
+                out_records.append((raw_line, None, None, eol, None))
                 continue
 
             key, val = body.split(">", 1)
@@ -458,7 +524,9 @@ def main() -> None:
                     and not vs.startswith(SKIP_PREFIXES)
                 )
                 if not is_en:
-                    out_lines.append(raw_line)
+                    if key.startswith("name_") and CJK_RE.search(val):
+                        resolved_names[key[5:]] = val.strip()
+                    out_records.append((raw_line, key, val, eol, None))
                     continue
 
                 # L3 exact value
@@ -467,6 +535,20 @@ def main() -> None:
                     if fmt_sig(cand) == fmt_sig(val):
                         new_val = cand
                         src_tag = "l3"
+
+                # Curated regex phrase rules run BEFORE L1/L2 so US-accurate rules (e.g. +11 protection tickets) never get overridden by stale CN +12 text
+                if new_val is None:
+                    for pat, rep in REGEX_RULES:
+                        if pat.match(vs):
+                            # Use literal replacement when there are no backreferences so \\n is never unescaped to LF
+                            if re.search(r"\\[1-9]", rep):
+                                cand = pat.sub(rep, vs)
+                            else:
+                                cand = rep
+                            if CJK_RE.search(cand) and fmt_sig(cand) == fmt_sig(val):
+                                new_val = cand
+                                src_tag = "rx"
+                                break
 
                 # L4 dstr.dat sync for dnf.uv.str
                 if new_val is None and base_name == "dnf" and key in dstr_cn:
@@ -482,58 +564,100 @@ def main() -> None:
                         new_val = cand
                         src_tag = "l1"
 
-                # L2 Korean bridge (US key -> US kor text -> CN kor text -> CN chn text)
-                if new_val is None and key in us_kor_kv:
-                    kr_text = us_kor_kv[key].strip()
-                    cand = kor_bridge.get(kr_text)
-                    if cand is not None and safe_cn_value(cand, val):
-                        new_val = cand
-                        src_tag = "l2"
-
-                # Regex phrase rules (screenshot series)
+                # L2 Korean bridge (US *.kor.str / *.translate.str -> CN *.kor.str / *.translate.str -> CN *.chn.str)
                 if new_val is None:
-                    for pat, rep in REGEX_RULES:
-                        if pat.match(vs):
-                            cand = pat.sub(rep, vs)
-                            if CJK_RE.search(cand) and fmt_sig(cand) == fmt_sig(val):
-                                new_val = cand
-                                src_tag = "rx"
-                                break
+                    kr_raw = us_tr_kv.get(key) or us_tr_kv.get("uv_" + key) or us_kor_kv.get(key)
+                    if kr_raw:
+                        kr_s = kr_raw.strip()
+                        cand = kor_exact.get(kr_s)
+                        if cand is None:
+                            kr_n = NORM_RE.sub("", kr_s)
+                            if kr_n:
+                                cand = kor_norm.get(kr_n)
+                        if cand is not None and safe_cn_value(cand, val):
+                            new_val = cand
+                            src_tag = "l2"
 
             if new_val is not None and new_val != val:
+                if key.startswith("name_") and CJK_RE.search(new_val):
+                    resolved_names[key[5:]] = new_val.strip()
+                out_records.append((raw_line, key, new_val, eol, src_tag))
+            else:
+                out_records.append((raw_line, key, val, eol, None))
+
+        # Pass 2: Tier L2.5 — numeric-guarded CN exact item name -> explain bridge
+        if base_name in ("stackable", "equipment", "creature") and cn_kv:
+            cn_name_exps: Dict[str, List[str]] = {}
+            for ck_key, ck_val in cn_kv.items():
+                if ck_key.startswith("name_") and CJK_RE.search(ck_val):
+                    ev = cn_kv.get("explain_" + ck_key[5:], "")
+                    if ev and CJK_RE.search(ev) and "dnf_" not in ev.lower() and "后续确认" not in ev:
+                        cn_name_exps.setdefault(ck_val.strip(), []).append(ev)
+            if cn_name_exps:
+                for idx_rec, (raw_line, key, val, eol, src_tag) in enumerate(out_records):
+                    if src_tag is not None or key is None or not key.startswith("explain_"):
+                        continue
+                    vs = val.strip() if val is not None else ""
+                    if not val or CJK_RE.search(val) or not ALPHA_RE.search(val) or vs in SKIP_EXACT or vs.startswith(SKIP_PREFIXES) or len(vs) < 12:
+                        continue
+                    cn_name = resolved_names.get(key[8:])
+                    if not cn_name or len(CJK_RE.findall(cn_name)) < 3:
+                        continue
+                    cands = cn_name_exps.get(cn_name)
+                    if not cands:
+                        continue
+                    u_nums = set(NUM_RE.findall(val))
+                    matching = [c for c in cands if set(NUM_RE.findall(c)) == u_nums and safe_cn_value(c, val)]
+                    if matching:
+                        best_ev = Counter(matching).most_common(1)[0][0]
+                        if best_ev != val:
+                            out_records[idx_rec] = (raw_line, key, best_ev, eol, "l2_5")
+
+        # Finalize lines & stats
+        out_lines: List[str] = []
+        for raw_line, key, val, eol, src_tag in out_records:
+            if src_tag is not None and key is not None and val is not None:
+                assert "\n" not in val and "\r" not in val, f"Embedded newline in {rel} :: {key}: {val!r}"
                 if src_tag == "l1":
                     l1 += 1
                 elif src_tag == "l2":
                     l2 += 1
+                elif src_tag == "l2_5":
+                    l2_5 += 1
                 elif src_tag == "l3":
                     l3 += 1
                 elif src_tag == "l4":
                     l4 += 1
                 elif src_tag == "rx":
                     rx += 1
-                if src_tag in ("l3", "rx") and len(screenshot_hits) < 60:
-                    screenshot_hits.append({"table": rel, "key": key, "src": src_tag, "before": val[:70], "after": new_val[:70]})
-                out_lines.append(f"{key}>{new_val}{eol}")
+                if src_tag in ("l3", "rx") and len(screenshot_hits) < 80:
+                    orig_val = raw_line.rstrip("\r\n").split(">", 1)[1]
+                    screenshot_hits.append({"table": rel, "key": key, "src": src_tag, "before": orig_val[:70], "after": val[:70]})
+                out_lines.append(f"{key}>{val}{eol}")
             else:
-                if not CJK_RE.search(val) and ALPHA_RE.search(val) and vs not in SKIP_EXACT and not vs.startswith(SKIP_PREFIXES):
-                    rem_en += 1
+                if key is not None and val is not None:
+                    vs = val.strip()
+                    if not CJK_RE.search(val) and ALPHA_RE.search(val) and vs not in SKIP_EXACT and not vs.startswith(SKIP_PREFIXES):
+                        rem_en += 1
                 out_lines.append(raw_line)
 
-        changed = l1 + l2 + l3 + l4 + rx
+        changed = l1 + l2 + l2_5 + l3 + l4 + rx
         if changed > 0:
             new_txt = "".join(out_lines)
             assert len(out_lines) == len(lines), f"line count changed in {rel}"
+            assert len(new_txt.splitlines()) == len(u_txt.splitlines()), f"physical line count mismatch in {rel}: {len(new_txt.splitlines())} != {len(u_txt.splitlines())}"
             out_path = PATCHED_DIR / rel
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(new_txt.encode("utf-16-le") + u_nul)
             stats["total_l1"] += l1
             stats["total_l2"] += l2
+            stats["total_l2_5"] += l2_5
             stats["total_l3"] += l3
             stats["total_l4_dstr"] += l4
             stats["total_regex"] += rx
             stats["total_changed"] += changed
-            stats["tables"].append({"table": rel, "l1": l1, "l2": l2, "l3": l3, "l4": l4, "rx": rx, "changed": changed, "rem_en": rem_en})
-            print(f"  {rel:38s} +L1={l1:5d} +L2={l2:5d} +L3={l3:3d} +L4={l4:4d} +RX={rx:3d} | total={changed:6d} | rem_en={rem_en:6d}")
+            stats["tables"].append({"table": rel, "l1": l1, "l2": l2, "l2_5": l2_5, "l3": l3, "l4": l4, "rx": rx, "changed": changed, "rem_en": rem_en})
+            print(f"  {rel:38s} +L1={l1:5d} +L2={l2:5d} +L2.5={l2_5:4d} +L3={l3:3d} +L4={l4:4d} +RX={rx:3d} | total={changed:6d} | rem_en={rem_en:6d}")
 
     print("\nTranslating ui/**/*.xui via exact 115CN same-path/ID matches...")
     xui_files, xui_attrs = translate_xui_files()
@@ -544,7 +668,7 @@ def main() -> None:
     stats["screenshot_samples"] = screenshot_hits
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\nSUMMARY: total_changed={stats['total_changed']} (L1={stats['total_l1']} L2={stats['total_l2']} L3={stats['total_l3']} L4={stats['total_l4_dstr']} RX={stats['total_regex']}) + XUI {xui_files} files ({xui_attrs} attrs)")
+    print(f"\nSUMMARY: total_changed={stats['total_changed']} (L1={stats['total_l1']} L2={stats['total_l2']} L2.5={stats['total_l2_5']} L3={stats['total_l3']} L4={stats['total_l4_dstr']} RX={stats['total_regex']}) + XUI {xui_files} files ({xui_attrs} attrs)")
 
 
 if __name__ == "__main__":

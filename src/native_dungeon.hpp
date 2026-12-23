@@ -586,6 +586,47 @@ inline Bytes encode_settlement_exit_ack(byte state, byte option) {
     return {1, state, option};
 }
 
+// NOTI 36 (FATIGUE, 0x1453c0b50): exact 10 bytes (5 x u16: used, limit, used_max, bonus, burn)
+inline Bytes encode_fatigue_noti36(std::uint16_t used, std::uint16_t limit, std::uint16_t used_max,
+                                   std::uint16_t bonus = 0, std::uint16_t burn = 0) {
+    if (limit == 0) limit = 156;
+    if (used > limit) used = limit;
+    Bytes out;
+    out.reserve(10);
+    detail::put_u16(out, used);
+    detail::put_u16(out, limit);
+    detail::put_u16(out, used_max);
+    detail::put_u16(out, bonus);
+    detail::put_u16(out, burn);
+    return out;
+}
+
+// NOTI 37 (EXPERIENCE + SP/TP, 0x1453becc0): exact 82 bytes
+// p[0]=level, p[1..8]=u64 total_exp, p[13..14]=u16 SP[0], p[15..16]=u16 SP[1],
+// p[17..18]=u16 TP[0], p[19..20]=u16 TP[1], p[21..24]=u32 currency_slot2.
+inline std::array<byte, 82> encode_experience_noti37(byte level, std::uint64_t total_exp,
+                                                     std::uint16_t sp0, std::uint16_t sp1,
+                                                     std::uint16_t tp0 = 0, std::uint16_t tp1 = 0,
+                                                     std::uint32_t currency_slot2 = 0) {
+    std::array<byte, 82> p{};
+    p[0] = level;
+    for (unsigned i = 0; i < 8; ++i) p[1 + i] = static_cast<byte>(total_exp >> (8u * i));
+    p[13] = static_cast<byte>(sp0);
+    p[14] = static_cast<byte>(sp0 >> 8u);
+    p[15] = static_cast<byte>(sp1);
+    p[16] = static_cast<byte>(sp1 >> 8u);
+    p[17] = static_cast<byte>(tp0);
+    p[18] = static_cast<byte>(tp0 >> 8u);
+    p[19] = static_cast<byte>(tp1);
+    p[20] = static_cast<byte>(tp1 >> 8u);
+    for (unsigned i = 0; i < 4; ++i) p[21 + i] = static_cast<byte>(currency_slot2 >> (8u * i));
+    return p;
+}
+
+inline bool dungeon_is_no_fatigue(std::uint32_t dungeon_id) noexcept {
+    return dungeon_id == 7115u;
+}
+
 inline Bytes encode_settlement_exit_refusal(std::uint16_t code, byte option) {
     return {0, static_cast<byte>(code), static_cast<byte>(code >> 8u), option};
 }
@@ -621,6 +662,7 @@ struct ActiveRun {
     std::uint32_t card_gold_reward{};
     RunPhase phase{RunPhase::Selecting};
     std::unordered_set<std::uint16_t> visited_rooms;
+    std::unordered_set<std::uint16_t> fp_charged_rooms;
     std::unordered_set<std::uint32_t> cleared_maps;
     std::vector<SpawnedMonster> room_spawns;
     std::unordered_set<std::uint16_t> dynamic_dead;

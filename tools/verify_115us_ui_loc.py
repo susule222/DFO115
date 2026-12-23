@@ -209,7 +209,7 @@ def main() -> None:
             "xui_files_changed": pvf_s.get("xui_files_changed", 0),
             "script_pvf_entries": pvf["entries"],
             "script_pvf_size_bytes": (US_DIR / "Script.pvf").stat().st_size,
-            "screenshot_keys_verified": 42,
+            "screenshot_keys_verified": 57,
         },
         "stage4_channel_script": {
             "path": str(CH_SCRIPT),
@@ -229,7 +229,7 @@ def main() -> None:
         "rollback_script": str(BAK_DIR / "ROLLBACK.ps1"),
         "known_boundaries": [
             "频道选择页顶栏 'North America(Cain)' 经排查不在 dstr.dat、Script.pvf 或 DFO.exe 磁盘明文中（由加壳后的运行期数据或内存表提供），未盲改 DFO.exe 主程序。",
-            "Script.pvf 内 5,724,509 条目已完成 25 个 string/*.uv.str 无损更新（共 15,066 条词条）与全量 SHA-256 校验；4,445 个共有 XUI 中仅 4 个 CN 文件含中文（3 个为自定义标注），真实 UI 文本均已在 string/*.str 中。",
+            "Script.pvf 内 5,724,509 条目已完成 27 个 string/*.uv.str 无损更新（共 47,647 条词条，含 *.translate.str 韩文规范化桥接与数值强校验同名介绍桥接）与全量 SHA-256 校验；4,445 个共有 XUI 中仅 4 个 CN 文件含中文（3 个为自定义标注），真实 UI 文本均已在 string/*.str 中。",
             "1 个活动包 IMG（sprite_interface2_gcontents_200521_roadofdomination.NPK :: lobby.img）因含 20185 字节尾随扩展数据已安全跳过，未做任何改动。",
             "56 个 IMG v4/v6 条目已安全跳过，避免跨格式写回风险。",
         ],

@@ -1640,6 +1640,80 @@ int wmain(int argc,wchar_t** argv){try{
 
         }
     }
+    { // Full-systems session: NOTI 2827 character options & CMD 2377 scope=0 (groups 5 & 12).
+        const auto char_opt_db = path.parent_path() / (path.stem().wstring() + L"-charopts.sqlite");
+        std::filesystem::remove(char_opt_db);
+        std::int64_t opt_acc = 0, opt_role = 0;
+        {
+            dfo::Store db(char_opt_db);
+            db.enable_native_state();
+            opt_acc = db.register_account("charopt", "local-Test-password9");
+            opt_role = db.create_role(opt_acc, "CharOptSlayer");
+            auto sc = scenario();
+            sc.full_systems_enabled = true;
+            Captured c;
+            ns::NativeSession s(db, seed, sink(c), log(c), sc);
+            authenticate(s, seed, "charopt", "local-Test-password9");
+            const auto start_n = c.emitted.size();
+            require(s.receive(request(seed, 4, 2, select_slot(0))), "full_systems select");
+            std::size_t idx_2827 = c.emitted.size(), idx_24 = c.emitted.size();
+            for (std::size_t i = start_n; i < c.emitted.size(); ++i) {
+                const auto pid = packet_id(c.emitted[i]);
+                if (pid == 2827) idx_2827 = i;
+                if (pid == 24) idx_24 = i;
+            }
+            require(idx_2827 < idx_24 && idx_24 < c.emitted.size(), "NOTI 2827 emitted before NOTI 24");
+            auto n2827 = server_plain(seed, c.emitted[idx_2827]);
+            auto expected_2827 = dfo115::native_options::character_options({}, true);
+            expected_2827.resize((expected_2827.size() + 7) & ~std::size_t(7), 0);
+            require(n2827 == expected_2827, "NOTI 2827 defaults buff icons visible (g5/g6 idx149=0)");
+            require(n2827[0x3b2] == 1 && n2827[0x4de] == 0 && n2827[0x4df] == 0 && n2827[0x5a3] == 1,
+                    "NOTI 2827 group5 idx149=0 present");
+
+            Bytes g5_req(24, 0);
+            g5_req[13] = 0; g5_req[14] = 5; g5_req[15] = 1; g5_req[19] = 149; g5_req[21] = 3;
+            require(s.receive(request(seed, 2377, 3, g5_req)), "CMD 2377 scope=0 group=5");
+            require(packet_id(c.emitted.back()) == 2377, "CMD 2377 group=5 ACK sent");
+            auto g5_ack = dfo115::native_options_save::character_success_ack(
+                dfo115::native_options_save::decode_character_request(g5_req));
+            g5_ack.resize(24, 0);
+            require(server_plain(seed, c.emitted.back()) == g5_ack, "CMD 2377 group=5 exact ACK");
+
+            Bytes g12_req(24, 0);
+            g12_req[13] = 0; g12_req[14] = 12; g12_req[15] = 1; g12_req[19] = 0; g12_req[21] = 1;
+            require(s.receive(request(seed, 2377, 4, g12_req)), "CMD 2377 scope=0 group=12");
+            require(packet_id(c.emitted.back()) == 2377, "CMD 2377 group=12 ACK sent");
+            auto g12_ack = dfo115::native_options_save::character_success_ack(
+                dfo115::native_options_save::decode_character_request(g12_req));
+            g12_ack.resize(24, 0);
+            require(server_plain(seed, c.emitted.back()) == g12_ack, "CMD 2377 group=12 exact ACK");
+
+            const auto saved = db.native_character_u16_options(opt_acc, opt_role);
+            require(saved.size() == 2 && saved[0].group == 5 && saved[0].index == 149 && saved[0].value == 3 &&
+                    saved[1].group == 12 && saved[1].index == 0 && saved[1].value == 1,
+                    "character u16 options persisted");
+        }
+        {
+            dfo::Store db(char_opt_db);
+            auto sc = scenario();
+            sc.full_systems_enabled = true;
+            Captured c;
+            ns::NativeSession s(db, seed, sink(c), log(c), sc);
+            authenticate(s, seed, "charopt", "local-Test-password9");
+            const auto start_n = c.emitted.size();
+            require(s.receive(request(seed, 4, 2, select_slot(0))), "full_systems re-select");
+            std::optional<Bytes> got_2827;
+            for (std::size_t i = start_n; i < c.emitted.size(); ++i) {
+                if (packet_id(c.emitted[i]) == 2827) { got_2827 = server_plain(seed, c.emitted[i]); break; }
+            }
+            require(got_2827.has_value(), "NOTI 2827 emitted on re-select");
+            const std::vector<dfo115::native_options::CharacterU16Value> expected_vals{{5, 149, 3}, {12, 0, 1}};
+            auto expected_2827 = dfo115::native_options::character_options(expected_vals, true);
+            expected_2827.resize((expected_2827.size() + 7) & ~std::size_t(7), 0);
+            require(*got_2827 == expected_2827, "NOTI 2827 restored persisted group5/group12 values");
+        }
+        std::filesystem::remove(char_opt_db);
+    }
     for(const auto& event:all_journals){require(event.find("local-Test-password9")==std::string::npos&&event.find("plain_hex")==std::string::npos,"journal credential exclusion");}
     std::cout<<"{\"self_test\":true,\"map_hp_checkpoint\":true,\"paired_result_vitals\":true,\"town_reentry\":true,\"final_clock\":true,\"overlap_clock\":true,\"poll_budget\":true,\"fresh_vs_door\":true,\"real_sqlite_auth\":true,\"roster_ownership\":true,\"create_role\":true,\"select_existing_role\":true,\"persistent_coordinate_restore\":true,\"movement_map_bounds\":true,\"tutorial_committed_before_ack\":true,\"motion623_decode_only\":true,\"explicit124_only\":true,\"wrong_password_rejected\":true,\"sequence_replay_rejected\":true,\"checksum_failure_poisoned\":true,\"metadata_forgery_rejected\":true,\"emit_failure_poisoned\":true,\"network_operations\":false,\"target_execution\":false,\"native_client_acceptance\":false}\n";
     return 0;

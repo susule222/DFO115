@@ -44,6 +44,13 @@ struct NativeU16Option {
     std::int64_t revision;
     bool operator==(const NativeU16Option&) const = default;
 };
+struct NativeCharacterU16Option {
+    unsigned group{};
+    unsigned index{};
+    int value{};
+    int revision{};
+    bool operator==(const NativeCharacterU16Option&) const = default;
+};
 struct NativeInventoryItem {
     int slot;
     std::uint32_t template_id,data;
@@ -162,6 +169,11 @@ public:
     std::vector<NativeU16Option> native_account_u16_options(std::int64_t account);
     std::vector<NativeU16Option> save_native_account_u16_options(
         std::int64_t account, const std::vector<std::pair<unsigned,int>>& values);
+    std::vector<NativeCharacterU16Option> native_character_u16_options(
+        std::int64_t account, std::int64_t role);
+    std::vector<NativeCharacterU16Option> save_native_character_u16_options(
+        std::int64_t account, std::int64_t role, unsigned group,
+        const std::vector<std::pair<unsigned,int>>& values);
     // Compatibility wrappers; legacy table198 stays synchronized transactionally.
     std::optional<NativeAccountOption> native_account_option198(std::int64_t account);
     NativeAccountOption save_native_account_option198(std::int64_t account, int value);
@@ -311,6 +323,7 @@ public:
         std::uint16_t fatigue_used{};
         std::uint16_t fatigue_max{156};
         std::uint8_t active_skill_tree{};
+        std::int64_t fatigue_reset_day{0};
     };
     struct CharacterStats {
         bool enabled{};

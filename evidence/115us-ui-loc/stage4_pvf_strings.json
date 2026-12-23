@@ -4,16 +4,18 @@
       "table": "string/aicharacter.uv.str",
       "l1": 4,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
       "changed": 4,
-      "rem_en": 57
+      "rem_en": 42
     },
     {
       "table": "string/character.uv.str",
       "l1": 0,
       "l2": 3,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -21,9 +23,21 @@
       "rem_en": 7
     },
     {
+      "table": "string/chatemoticon.uv.str",
+      "l1": 0,
+      "l2": 1,
+      "l2_5": 0,
+      "l3": 0,
+      "l4": 0,
+      "rx": 0,
+      "changed": 1,
+      "rem_en": 11
+    },
+    {
       "table": "string/chronology.uv.str",
       "l1": 33,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -33,47 +47,63 @@
     {
       "table": "string/cinematic.uv.str",
       "l1": 63,
-      "l2": 1,
+      "l2": 3,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 64,
-      "rem_en": 1360
+      "changed": 66,
+      "rem_en": 1358
+    },
+    {
+      "table": "string/clientonly.uv.str",
+      "l1": 0,
+      "l2": 1,
+      "l2_5": 0,
+      "l3": 0,
+      "l4": 0,
+      "rx": 0,
+      "changed": 1,
+      "rem_en": 32
     },
     {
       "table": "string/creature.uv.str",
-      "l1": 10,
-      "l2": 150,
+      "l1": 9,
+      "l2": 180,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 24,
-      "changed": 184,
-      "rem_en": 2650
+      "changed": 213,
+      "rem_en": 2542
     },
     {
       "table": "string/dnf.uv.str",
       "l1": 0,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
-      "l4": 1548,
+      "l4": 1511,
       "rx": 0,
-      "changed": 1548,
-      "rem_en": 3144
+      "changed": 1511,
+      "rem_en": 3179
     },
     {
       "table": "string/dungeon.uv.str",
       "l1": 7,
-      "l2": 0,
+      "l2": 1,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 7,
-      "rem_en": 310
+      "changed": 8,
+      "rem_en": 309
     },
     {
       "table": "string/epicquest.uv.str",
       "l1": 2,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -82,48 +112,53 @@
     },
     {
       "table": "string/equipment.uv.str",
-      "l1": 816,
-      "l2": 2756,
+      "l1": 788,
+      "l2": 19832,
+      "l2_5": 5,
       "l3": 0,
       "l4": 0,
       "rx": 24,
-      "changed": 3596,
-      "rem_en": 209529
+      "changed": 20649,
+      "rem_en": 192476
     },
     {
       "table": "string/etc.uv.str",
-      "l1": 142,
-      "l2": 6,
+      "l1": 116,
+      "l2": 23,
+      "l2_5": 0,
       "l3": 1,
       "l4": 0,
       "rx": 15,
-      "changed": 164,
-      "rem_en": 4933
+      "changed": 155,
+      "rem_en": 4824
     },
     {
       "table": "string/event.uv.str",
       "l1": 344,
-      "l2": 133,
+      "l2": 173,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 477,
-      "rem_en": 8361
+      "changed": 517,
+      "rem_en": 8139
     },
     {
       "table": "string/itemshop.uv.str",
       "l1": 1,
-      "l2": 2,
+      "l2": 1,
+      "l2_5": 0,
       "l3": 21,
       "l4": 0,
       "rx": 0,
-      "changed": 24,
+      "changed": 23,
       "rem_en": 312
     },
     {
       "table": "string/map.uv.str",
       "l1": 2,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -133,17 +168,19 @@
     {
       "table": "string/monster.uv.str",
       "l1": 28,
-      "l2": 2,
+      "l2": 23,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 30,
-      "rem_en": 940
+      "changed": 51,
+      "rem_en": 919
     },
     {
       "table": "string/newrandomoption.uv.str",
       "l1": 142,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -153,37 +190,41 @@
     {
       "table": "string/npc.uv.str",
       "l1": 31,
-      "l2": 4,
+      "l2": 7,
+      "l2_5": 0,
       "l3": 5,
       "l4": 0,
       "rx": 0,
-      "changed": 40,
-      "rem_en": 2817
+      "changed": 43,
+      "rem_en": 2814
     },
     {
       "table": "string/passiveobject.uv.str",
       "l1": 13,
-      "l2": 0,
+      "l2": 1,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 13,
-      "rem_en": 1138
+      "changed": 14,
+      "rem_en": 1137
     },
     {
       "table": "string/quest.uv.str",
-      "l1": 337,
-      "l2": 7,
+      "l1": 176,
+      "l2": 13,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 344,
-      "rem_en": 2830
+      "changed": 189,
+      "rem_en": 2833
     },
     {
       "table": "string/region.uv.str",
       "l1": 1,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -194,6 +235,7 @@
       "table": "string/setequipment.uv.str",
       "l1": 107,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -203,47 +245,52 @@
     {
       "table": "string/skill.uv.str",
       "l1": 77,
-      "l2": 24,
+      "l2": 28,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 101,
-      "rem_en": 4802
+      "changed": 105,
+      "rem_en": 4798
     },
     {
       "table": "string/skin.uv.str",
       "l1": 8,
-      "l2": 18,
+      "l2": 24,
+      "l2_5": 0,
       "l3": 8,
       "l4": 0,
       "rx": 0,
-      "changed": 34,
-      "rem_en": 1592
+      "changed": 40,
+      "rem_en": 1586
     },
     {
       "table": "string/stackable.uv.str",
-      "l1": 1899,
-      "l2": 5229,
-      "l3": 280,
+      "l1": 1213,
+      "l2": 19231,
+      "l2_5": 1034,
+      "l3": 1211,
       "l4": 0,
-      "rx": 340,
-      "changed": 7748,
-      "rem_en": 140144
+      "rx": 609,
+      "changed": 23298,
+      "rem_en": 113444
     },
     {
       "table": "string/ui.uv.str",
-      "l1": 260,
-      "l2": 135,
-      "l3": 1,
+      "l1": 256,
+      "l2": 209,
+      "l2_5": 0,
+      "l3": 2,
       "l4": 0,
       "rx": 0,
-      "changed": 396,
-      "rem_en": 5278
+      "changed": 467,
+      "rem_en": 5204
     },
     {
       "table": "string/worldmap.uv.str",
       "l1": 2,
       "l2": 0,
+      "l2_5": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -251,12 +298,13 @@
       "rem_en": 6
     }
   ],
-  "total_l1": 4329,
-  "total_l2": 8470,
-  "total_l3": 316,
-  "total_l4_dstr": 1548,
-  "total_regex": 403,
-  "total_changed": 15066,
+  "total_l1": 3423,
+  "total_l2": 39754,
+  "total_l2_5": 1039,
+  "total_l3": 1248,
+  "total_l4_dstr": 1511,
+  "total_regex": 672,
+  "total_changed": 47647,
   "xui_files_changed": 0,
   "xui_attrs_changed": 0,
   "screenshot_samples": [
@@ -679,6 +727,146 @@
       "src": "rx",
       "before": "Knight (F) Black Ink Remanence",
       "after": "守护者（女）水墨余韵"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "dl_m_dmarket_2026_blackink",
+      "src": "rx",
+      "before": "Demonic Lancer (M) Black Ink Remanence",
+      "after": "魔枪士（男）水墨余韵"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "gb_m_dmarket_2026_blackink",
+      "src": "rx",
+      "before": "Agent (M) Black Ink Remanence",
+      "after": "枪剑士（男）水墨余韵"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "ac_f_dmarket_2026_blackink",
+      "src": "rx",
+      "before": "Archer (F) Black Ink Remanence",
+      "after": "弓箭手（女）水墨余韵"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "dmarket_2026_blackink",
+      "src": "l3",
+      "before": "Black Ink Remanence",
+      "after": "水墨余韵"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_23_waterbomb_02",
+      "src": "l3",
+      "before": "Component Exchange",
+      "after": "材料兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_24_2wu_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_24_seon_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_24_SNK_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_24_Summer_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_24_phantom_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_24_FateZero_02",
+      "src": "l3",
+      "before": "Content Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_25_KnightsTemplar_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_25BunnyBunnyArad_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_25_SAO_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_25Oriental_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_25Oriental_03",
+      "src": "l3",
+      "before": "Sunkeeper Lass\\nShop",
+      "after": "守日少女拉斯\\n商店"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_26Arcana_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "tab_name_26GalacticVoyager_02",
+      "src": "l3",
+      "before": "Contents Exchange",
+      "after": "内容兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "univ_event_20200707_Snorkeling2",
+      "src": "l3",
+      "before": "Exchange",
+      "after": "兑换"
+    },
+    {
+      "table": "string/itemshop.uv.str",
+      "key": "gldf_20230530_monster_1",
+      "src": "l3",
+      "before": "Exchange",
+      "after": "兑换"
     }
   ]
 }

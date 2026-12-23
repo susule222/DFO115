@@ -11,7 +11,7 @@ const long PvfKeyOffset = 0xb5798c0;
 
 if (args.Length < 3)
 {
-    Console.Error.WriteLine("Usage: PvfQuestExport <pvfut-libs-dir> <client-dir> <output-tsv> [--inspect]");
+    Console.Error.WriteLine("Usage: PvfQuestExport <pvfut-libs-dir> <client-dir> <output-tsv> [--inspect|--exptable]");
     return 1;
 }
 
@@ -19,6 +19,7 @@ var libDir = Path.GetFullPath(args[0]);
 var clientDir = Path.GetFullPath(args[1]);
 var outTsv = Path.GetFullPath(args[2]);
 var inspectOnly = args.Length >= 4 && args[3] == "--inspect";
+var expTableOnly = args.Length >= 4 && args[3] == "--exptable";
 
 var serviceDll = Path.Combine(libDir, "PvfCode.Services.dll");
 var exe = Path.Combine(clientDir, "DFO.exe");
@@ -112,6 +113,29 @@ try
         if (kind == 1) return (string)decode.Invoke(null, [bytes, pool])!;
         if (kind == 3) return Encoding.Unicode.GetString(bytes);
         return Encoding.UTF8.GetString(bytes);
+    }
+
+    if (expTableOnly)
+    {
+        var expPaths = new List<string>();
+        foreach (var k in byPath.Keys)
+        {
+            if (k.EndsWith("exptable.tbl", StringComparison.OrdinalIgnoreCase))
+                expPaths.Add(k);
+        }
+        Console.WriteLine("exptable candidates: " + string.Join(", ", expPaths));
+        var chosen = expPaths.FirstOrDefault(p => p.Equals("character/exptable.tbl", StringComparison.OrdinalIgnoreCase))
+                  ?? expPaths.FirstOrDefault();
+        if (chosen == null) throw new InvalidDataException("exptable.tbl not found");
+        var entry = byPath[chosen];
+        var kind = (int)GetProp(entry, "DataType");
+        var bytes = (byte[])read.Invoke(opened, [entry])!;
+        Console.WriteLine($"Reading {chosen} DataType={kind} len={bytes.Length}");
+        var txt = kind == 1 ? (string)decode.Invoke(null, [bytes, pool])!
+                : kind == 3 ? Encoding.Unicode.GetString(bytes)
+                : Encoding.UTF8.GetString(bytes);
+        Console.WriteLine(txt);
+        return 0;
     }
 
     var qstLstPath = lstCandidates.FirstOrDefault(p => p.Equals("n_quest/quest.lst", StringComparison.OrdinalIgnoreCase))

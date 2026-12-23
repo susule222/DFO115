@@ -26,14 +26,14 @@ class NativeOptions(unittest.TestCase):
         self.run_selftest(
             'DFO115_NATIVE_OPTIONS_LAYOUT_SELFTEST',
             'dfo115_native_options_layout_selftest.exe',
-            'native options: original115 constructor fixture, sparse198 and validation PASS',
+            'native options: original115 constructor fixture, sparse198, NOTI2827 and validation PASS',
         )
 
     def test_source_shaped_save_request_and_batch_ack(self):
         self.run_selftest(
             'DFO115_NATIVE_OPTIONS_SAVE_SELFTEST',
             'dfo115_native_options_save_selftest.exe',
-            'native options save: group1 batch ACK, transcribed21 and bounds PASS',
+            'native options save: group1 batch ACK, transcribed21, character scope0 and bounds PASS',
         )
 
 

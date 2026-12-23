@@ -1,4 +1,5 @@
 #include "../src/native_session.hpp"
+#include "../src/native_skill_catalog.hpp"
 #include <iostream>
 
 namespace nd = dfo115::native_dungeon;
@@ -168,6 +169,20 @@ int main() {
 
             const auto a70 = nd::encode_card_layout_ack();
             require(a70.size() == 17 && a70[0] == 1 && gr::detail::u16le(std::span<const byte>(a70).subspan(1, 2)) == 1u, "ACK 70 layout");
+
+            const auto n36 = nd::encode_fatigue_noti36(5u, 156u, 5u);
+            require(n36.size() == 10 && gr::detail::u16le(std::span<const byte>(n36).subspan(0, 2)) == 5u &&
+                    gr::detail::u16le(std::span<const byte>(n36).subspan(2, 2)) == 156u, "NOTI 36 10-byte layout");
+
+            const auto n37 = nd::encode_experience_noti37(5, 6930ULL, 120u, 120u, 2u, 2u, 0u);
+            require(n37.size() == 82 && n37[0] == 5 &&
+                    gr::detail::u16le(std::span<const byte>(n37).subspan(13, 2)) == 120u &&
+                    gr::detail::u16le(std::span<const byte>(n37).subspan(15, 2)) == 120u &&
+                    gr::detail::u16le(std::span<const byte>(n37).subspan(17, 2)) == 2u &&
+                    gr::detail::u16le(std::span<const byte>(n37).subspan(19, 2)) == 2u, "NOTI 37 SP/TP layout");
+            require(dfo115::native_progression::level_for_exp_115(999ULL) == 1 &&
+                    dfo115::native_progression::level_for_exp_115(1000ULL) == 2 &&
+                    dfo115::native_progression::level_for_exp_115(17387361028ULL) == 115, "115-level exp table");
             const auto a71 = nd::encode_card_selected(2, -1);
             require(a71.size() == 33 && a71[0] == 1 && a71[1 + 2 * 4] == 0 && a71[1] == 0xff, "ACK 71 layout");
             const auto a72 = nd::encode_settlement_exit_ack(1, 2);
@@ -263,7 +278,13 @@ int main() {
         const auto mark_entry = sent.size();
         require(session.complete_entry(), "complete_entry");
         require(has_pkt(sent, mark_entry, 0, 5), "NOTI 5 emitted on entry");
+        require(has_pkt(sent, mark_entry, 0, 36), "NOTI 36 fatigue emitted on entry");
         require(has_pkt(sent, mark_entry, 0, 291), "NOTI 291 emitted on entry");
+        {
+            const auto n36e = find_pkt_plain(seed, sent, mark_entry, 0, 36);
+            require(n36e.size() >= 10 && gr::detail::u16le(std::span<const byte>(n36e).subspan(0, 2)) == 0u &&
+                    gr::detail::u16le(std::span<const byte>(n36e).subspan(2, 2)) == 156u, "entry NOTI 36 0/156");
+        }
 
         // Test CMD 585 isolation (must NOT record seen cinematic)
         {
@@ -345,12 +366,17 @@ int main() {
         const auto map29_start = find_pkt_plain(seed, sent, mark, 0, 29);
         require(map29_start[31] == 1, "start room is fresh (mode=1)");
 
-        // Load start room (CMD 37)
+        // Load start room (CMD 37) -> must charge 1 FP and send NOTI 36
         mark = sent.size();
         require(session.receive(make_req(seed, 37, seq++, Bytes(16, 0))), "CMD 37 load start");
-        require(has_pkt(sent, mark, 1, 37) && has_pkt(sent, mark, 0, 30) && has_pkt(sent, mark, 0, 3), "ACK 37 + NOTI 30 + NOTI 3");
+        require(has_pkt(sent, mark, 1, 37) && has_pkt(sent, mark, 0, 30) && has_pkt(sent, mark, 0, 3) && has_pkt(sent, mark, 0, 36),
+                "ACK 37 + NOTI 30 + NOTI 3 + NOTI 36");
         const auto st_in = find_pkt_plain(seed, sent, mark, 0, 3);
         require(st_in[3] == 4, "NOTI 3 enters dungeon state 4");
+        {
+            const auto n36 = find_pkt_plain(seed, sent, mark, 0, 36);
+            require(gr::detail::u16le(std::span<const byte>(n36).subspan(0, 2)) == 1u, "start room charges 1 FP");
+        }
 
         // Kill first monster in start room if any
         if (!cat->monsters_for_map(start_room->map_id).empty()) {
@@ -359,7 +385,7 @@ int main() {
             require(has_pkt(sent, mark, 1, 39) && has_pkt(sent, mark, 0, 38) && has_pkt(sent, mark, 0, 37), "ACK 39 + NOTI 38 + NOTI 37");
         }
 
-        // Move to next room (CMD 45 fresh)
+        // Move to next room (CMD 45 fresh) -> charges 2nd FP
         mark = sent.size();
         require(session.receive(make_req(seed, 45, seq++, make_move_map(next_room->x, next_room->y))), "CMD 45 next room");
         require(has_pkt(sent, mark, 1, 45) && has_pkt(sent, mark, 0, 29), "ACK 45 + NOTI 29");
@@ -367,9 +393,13 @@ int main() {
 
         mark = sent.size();
         require(session.receive(make_req(seed, 37, seq++, Bytes(16, 0))), "CMD 37 load next");
-        require(has_pkt(sent, mark, 1, 37) && has_pkt(sent, mark, 0, 30), "ACK 37 + NOTI 30");
+        require(has_pkt(sent, mark, 1, 37) && has_pkt(sent, mark, 0, 30) && has_pkt(sent, mark, 0, 36), "ACK 37 + NOTI 30 + NOTI 36");
+        {
+            const auto n36 = find_pkt_plain(seed, sent, mark, 0, 36);
+            require(gr::detail::u16le(std::span<const byte>(n36).subspan(0, 2)) == 2u, "next room charges 2nd FP");
+        }
 
-        // Backtrack to start room (CMD 45 revisit)
+        // Backtrack to start room (CMD 45 revisit) -> must NOT double-charge FP
         mark = sent.size();
         require(session.receive(make_req(seed, 45, seq++, make_move_map(start_room->x, start_room->y))), "CMD 45 revisit start");
         require(has_pkt(sent, mark, 1, 45) && has_pkt(sent, mark, 0, 29), "ACK 45 + NOTI 29 revisit");
@@ -377,7 +407,8 @@ int main() {
 
         mark = sent.size();
         require(session.receive(make_req(seed, 37, seq++, Bytes(16, 0))), "CMD 37 load revisit");
-        require(has_pkt(sent, mark, 1, 37) && has_pkt(sent, mark, 0, 30), "revisit load ok");
+        require(has_pkt(sent, mark, 1, 37) && has_pkt(sent, mark, 0, 30) && !has_pkt(sent, mark, 0, 36), "revisit must NOT charge FP");
+        require(store.load_character_profile(acc, store.roles(acc).front().id).fatigue_used == 2u, "FP remains 2 after revisit");
 
         // Clear flow: CMD 283 (silent) -> CMD 117 boss check -> CMD 46 result -> CMD 69/70/71/72
         {
@@ -482,6 +513,51 @@ int main() {
         mark = sent.size();
         require(session.receive(make_req(seed, 36, seq++, make_area_change(38u, 0u, 561, 234))), "CMD 36 town area");
         require(has_pkt(sent, mark, 1, 36) && has_pkt(sent, mark, 0, 23) && has_pkt(sent, mark, 0, 24), "ACK 36 + NOTI 23 + NOTI 24");
+
+        // Verify level-up SP integrity (no double grant, no NOTI 37 SP wipe to 0) and fatigue blocking
+        {
+            auto p = store.load_character_profile(acc, role_id);
+            const auto prev_lv = p.level;
+            require(prev_lv >= 1 && prev_lv < 115, "valid level before exp push");
+            const auto sp_before = store.load_skill_trees(acc, role_id, prev_lv)[0].sp;
+            const auto expected_gain = dfo115::native_skill_catalog::sp_for_level(prev_lv + 1u);
+            p.exp = dfo115::native_progression::full_thresholds_115[prev_lv - 1u] - 50ULL;
+            p.fatigue_used = p.fatigue_max;
+            store.save_character_profile(acc, role_id, p);
+
+            // MirkWood (3) must be BLOCKED with error code 22 when FP == max
+            mark = sent.size();
+            require(session.receive(make_req(seed, 16, seq++, make_select_dungeon(dgn_id, 0))), "CMD 16 blocked at 0 FP");
+            const auto ref16 = find_pkt_plain(seed, sent, mark, 1, 16);
+            require(ref16.size() >= 3 && ref16[0] == 0 && gr::detail::u16le(std::span<const byte>(ref16).subspan(1, 2)) == 22u,
+                    "ACK 16 fatigue refusal code 22");
+
+            // Prologue 7115 must STILL be allowed (no_fatigue)
+            mark = sent.size();
+            require(session.receive(make_req(seed, 16, seq++, make_select_dungeon(7115u, 0))), "CMD 16 prologue 7115 allowed at 0 FP");
+            require(find_pkt_plain(seed, sent, mark, 1, 16)[0] == 1, "7115 accepted");
+
+            // Clear 7115 -> levels up prev_lv -> prev_lv + 1
+            mark = sent.size();
+            require(session.receive(make_req(seed, 46, seq++, Bytes(128, 0))), "CMD 46 level up");
+            const auto n37_up = find_pkt_plain(seed, sent, mark, 0, 37);
+            require(n37_up[0] == prev_lv + 1u, "NOTI 37 level incremented");
+            const auto sp0_up = gr::detail::u16le(std::span<const byte>(n37_up).subspan(13, 2));
+            const auto sp1_up = gr::detail::u16le(std::span<const byte>(n37_up).subspan(15, 2));
+            require(sp0_up == sp_before + expected_gain && sp1_up == sp_before + expected_gain,
+                    "NOTI 37 SP granted ONCE (not 0 or doubled)");
+            require(has_pkt(sent, mark, 0, 2) && has_pkt(sent, mark, 0, 19) && has_pkt(sent, mark, 0, 21),
+                    "level-up emits NOTI 2 + NOTI 19 + NOTI 21");
+
+            // Subsequent kill XP must NOT wipe SP back to 0 in NOTI 37
+            mark = sent.size();
+            require(session.receive(make_req(seed, 39, seq++, make_death(4096u))), "CMD 39 XP preserves SP");
+            const auto n37_keep = find_pkt_plain(seed, sent, mark, 0, 37);
+            require(n37_keep[0] == prev_lv + 1u &&
+                    gr::detail::u16le(std::span<const byte>(n37_keep).subspan(13, 2)) == sp0_up &&
+                    gr::detail::u16le(std::span<const byte>(n37_keep).subspan(15, 2)) == sp1_up,
+                    "subsequent NOTI 37 preserves SP");
+        }
 
         std::cout << "native_dungeon_selftest OK (dungeons=" << cat->dungeon_count()
                   << ", maps=" << cat->map_count() << ")\n";
