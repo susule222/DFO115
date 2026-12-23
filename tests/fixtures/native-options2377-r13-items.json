@@ -1,0 +1,86 @@
+{
+  "source": "decoded real original115 CMD2377 journal; prefix and ciphertext intentionally not retained",
+  "entries": [
+    {
+      "index": 147,
+      "value": 65535
+    },
+    {
+      "index": 148,
+      "value": 33023
+    },
+    {
+      "index": 149,
+      "value": 65045
+    },
+    {
+      "index": 150,
+      "value": 33023
+    },
+    {
+      "index": 151,
+      "value": 280
+    },
+    {
+      "index": 152,
+      "value": 32770
+    },
+    {
+      "index": 153,
+      "value": 16
+    },
+    {
+      "index": 154,
+      "value": 32768
+    },
+    {
+      "index": 155,
+      "value": 65281
+    },
+    {
+      "index": 156,
+      "value": 33023
+    },
+    {
+      "index": 157,
+      "value": 65056
+    },
+    {
+      "index": 158,
+      "value": 33023
+    },
+    {
+      "index": 161,
+      "value": 65152
+    },
+    {
+      "index": 162,
+      "value": 33023
+    },
+    {
+      "index": 163,
+      "value": 65089
+    },
+    {
+      "index": 164,
+      "value": 33023
+    },
+    {
+      "index": 191,
+      "value": 65025
+    },
+    {
+      "index": 192,
+      "value": 33279
+    },
+    {
+      "index": 198,
+      "value": 1
+    },
+    {
+      "index": 230,
+      "value": 1
+    }
+  ],
+  "native_padding_and_crc_verified": true
+}

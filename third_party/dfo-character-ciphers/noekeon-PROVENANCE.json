@@ -1,0 +1,11 @@
+{
+  "source": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\noekeon.go",
+  "source_sha256": "585b82b661fdf1345539c1263cf3eb530d66428fa70ac299e1cff64dd4080c0b",
+  "retained_native_vector_source": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\testdata\\native_cipher_vectors.json",
+  "retained_native_vector_sha256": "b4e4ad6376a68550124a8153a70cb58779a741aefe14a4290ebaf11031db998f",
+  "retained_native_vectors": 3,
+  "upstream_reference": "https://github.com/libtom/libtomcrypt/blob/develop/src/ciphers/noekeon.c",
+  "upstream_reference_license": "Unlicense/public domain per user source comments",
+  "network_operations": false,
+  "not_verified": "115US runtime compatibility"
+}

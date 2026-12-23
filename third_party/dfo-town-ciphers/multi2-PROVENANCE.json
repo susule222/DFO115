@@ -1,0 +1,9 @@
+{
+  "source": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\multi2.go",
+  "source_sha256": "c3d0926e6361f77acc688e1b1773aefd7bbcbb03274c63230c8894dc4e8ac757",
+  "retained_native_vector_source": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\testdata\\native_multi2_vectors.json",
+  "retained_native_vector_sha256": "44deb79d167e60389ef9af92a892bef027a5676edfcb6261354bf02464ab4a82",
+  "retained_native_vectors": 4,
+  "no_network_operations": true,
+  "not_verified": "115US runtime compatibility"
+}

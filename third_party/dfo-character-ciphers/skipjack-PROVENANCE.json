@@ -1,0 +1,11 @@
+{
+  "source": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\skipjack.go",
+  "source_sha256": "ae5c3df6f6575741232f984138659aa14fdafddd2aabb2e0794137e0801a86aa",
+  "retained_native_vector_source": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\testdata\\native_cipher_vectors.json",
+  "retained_native_vector_sha256": "b4e4ad6376a68550124a8153a70cb58779a741aefe14a4290ebaf11031db998f",
+  "retained_native_vectors": 3,
+  "upstream_reference": "https://github.com/libtom/libtomcrypt/blob/develop/src/ciphers/skipjack.c",
+  "upstream_reference_license": "Unlicense/public domain per user source comments",
+  "network_operations": false,
+  "not_verified": "115US runtime compatibility"
+}

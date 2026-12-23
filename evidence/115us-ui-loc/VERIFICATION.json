@@ -1,0 +1,90 @@
+{
+  "date": "2026-12-23",
+  "client_dir": "D:\\DNF\\client\\115US\\DFO115US",
+  "baseline_dir_readonly": "D:\\DNF\\client\\115US\\DFO261006.zip",
+  "stage2_channel_server": {
+    "imgs_patched": 22,
+    "frames_patched": 184,
+    "npks": [
+      "sprite_interface2_channel_automove.NPK",
+      "sprite_interface2_channel_channelselect_channelbase.NPK",
+      "sprite_interface2_channel_channelselect_channelslot.NPK",
+      "sprite_interface2_channel_channelselect_channelslot_channelslot_event.NPK",
+      "sprite_interface2_channel_serverselect.NPK",
+      "sprite_interface2_channel_serverselect_base.NPK",
+      "sprite_interface2_channel_serverselect_serverslot.NPK",
+      "sprite_interface2_channel_serverselect_text_server.NPK",
+      "sprite_interface2_channel_serverselect_text_server_gray.NPK",
+      "sprite_interface2_channel_serverselect_text_sort.NPK",
+      "sprite_interface2_channel_serverselect_text_sort_gray.NPK",
+      "sprite_interface2_raid_channelselect.NPK",
+      "sprite_interface_newstyle_windows_channel_serverselect.NPK"
+    ]
+  },
+  "stage3_all_ui": {
+    "npks_patched": 789,
+    "imgs_patched": 1868,
+    "frames_patched": 25010,
+    "skipped_v4_v6_imgs": 56,
+    "skipped_diff_cnt_imgs": 473,
+    "parse_errors": [
+      {
+        "npk": "sprite_interface2_gcontents_200521_roadofdomination.NPK",
+        "img": "sprite/interface2/gcontents/200521_roadofdomination/lobby.img",
+        "stage": "parse",
+        "err": "v2 trailing bytes: 20185"
+      }
+    ]
+  },
+  "stage3_hud_fix": {
+    "menu_icon_frames_redrawn": 48,
+    "newwindowui_channelbase_frames_fixed": 10
+  },
+  "stage4_dstr": {
+    "changed_curated": 67,
+    "changed_cn_exact": 1481,
+    "total_changed": 1548,
+    "total_cjk_rows_now": 30204,
+    "total_keyed_rows": 35074,
+    "remaining_en_rows": 3136,
+    "new_fmt_mismatches_in_stage4": 0,
+    "total_fmt_diff_vs_orig_including_prior": 0,
+    "dstr_sha256": "f26838d8535e86b2fbcb0ad2a56d148043b5e7849d4e2ece5b702a46d97cfd08",
+    "orig_dstr_sha256": "21e5c618baa2925fda2f42e156da62704bfd58839ec922384812dab67212862b"
+  },
+  "stage4_pvf_audit": {
+    "entries": 5724509,
+    "xui_total": 10040,
+    "xui_with_untranslated_str": 2990,
+    "north_america_in_pvf": false,
+    "north_america_in_dstr": false,
+    "north_america_in_dfo_exe_disk": false
+  },
+  "stage4_channel_script": {
+    "path": "d:\\DNF project\\service\\115US服务端\\evidence\\channel-local-multi.txt",
+    "utf8_no_bom": true,
+    "internal_keys_preserved": true,
+    "channel_count": 8,
+    "ok": true
+  },
+  "integrity_verification": {
+    "total_modified_npks": 802,
+    "total_modified_imgs_reparsed": 1890,
+    "npk_errors": [],
+    "frame_count_mismatches": [],
+    "npk_index_verify": {
+      "npk_count": 14646,
+      "entry_count": 381963,
+      "checked_npks": 802,
+      "mismatches": []
+    },
+    "all_ok": true
+  },
+  "rollback_script": "d:\\DNF project\\service\\115US服务端\\runtime\\ui-loc-backup-20261223\\ROLLBACK.ps1",
+  "known_boundaries": [
+    "频道选择页顶栏 'North America(Cain)' 经排查不在 dstr.dat、Script.pvf 或 DFO.exe 磁盘明文中（由加壳后的运行期数据或内存表提供），未盲改 DFO.exe 主程序。",
+    "Script.pvf 内 5,724,509 条目已完成只读审计（xui_total=10,040 中 2,990 个含未汉化 STR，string/*.uv.str 各表已导出统计至 pvf_ui_audit.json）；本轮未直接重包 Script.pvf。",
+    "1 个活动包 IMG（sprite_interface2_gcontents_200521_roadofdomination.NPK :: lobby.img）因含 20185 字节尾随扩展数据已安全跳过，未做任何改动。",
+    "56 个 IMG v4/v6 条目已安全跳过，避免跨格式写回风险。"
+  ]
+}

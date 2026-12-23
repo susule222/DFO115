@@ -1,0 +1,34 @@
+{
+  "source_root_read_only": "D:\\DNF project\\service\\100服务端\\100us\\server-us100\\internal\\game\\wire",
+  "source_sha256": {
+    "blowfish.go": "e7380cd8ee96694cdf4778133f660f387a5b4584887f6ca463afaef21acc0b64",
+    "blowfish_constants.go": "ba056e97677592bcc3d8af1deb49df5ae7b984528ff292c7df606cb13d5c6817",
+    "LICENSE.blowfish": "cfafa52502a751f278b6da9566fa8ec1f1dfaea516283ab56acbb7838f87384a",
+    "cipher.go": "d952f18c64d41a6c6f7c6ea3a167ea14059cc7c512816265abb958254b23c166",
+    "testdata/native_world_ciphers.json": "356e864bb0e02467e1615648a932d14b63a17c3d2a027cb80c59b2a7fc408954"
+  },
+  "algorithm_source": "blowfish.go:8-76",
+  "constant_source": "blowfish_constants.go:1-200",
+  "slot_source": "cipher.go:12-25,51-53",
+  "slot": 7,
+  "key_offset": 166,
+  "key_bytes": 56,
+  "block_bytes": 8,
+  "alignment": 8,
+  "variant": "XOR all 18 P entries with cyclic key; expand only P[0:10] and S0..S3[0:128]; standard 16-round BE block transform",
+  "not_standard_blowfish": true,
+  "source_native_setup_sites": [
+    "146d90f70",
+    "146d90fb0"
+  ],
+  "source_native_encrypt_site": "146d91bf0",
+  "source_native_decrypt_site": "146d91450",
+  "retained_legacy_native_vector_groups": 3,
+  "retained_legacy_native_blocks": 9,
+  "constant_license": "BSD-3-Clause; retained LICENSE.blowfish",
+  "cipher_implementation": "C++ adaptation of user-supplied variant; no production material",
+  "network_operations": false,
+  "100us_execution": false,
+  "100us_modification": false,
+  "native_115_compatibility_verified": false
+}

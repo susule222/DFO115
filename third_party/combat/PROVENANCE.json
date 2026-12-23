@@ -1,0 +1,29 @@
+{
+  "status": "legacy-derived interoperability candidate; not independently 115US live verified",
+  "source_root": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire",
+  "sha256": {
+    "combat_cipher.go": "c1c2ed043a1dfa1ded04c1eee03d35378f1aa78b7fc17166166c650c6a05a4c0",
+    "combat_cipher_tables.go": "74155f7ead37cc3495efc2ee2e3f02d7fc5b6cdaa9b0e087a0fe178b65676a09",
+    "combat_cipher_test.go": "2d30cf58972373943af54686e652642eea7bb93131c8492b4a4a5cea9951e611",
+    "cipher.go": "d952f18c64d41a6c6f7c6ea3a167ea14059cc7c512816265abb958254b23c166",
+    "testdata/native_combat_cipher.json": "7c34c095b274e7201e04ec59b8ccf3697fec1e4aa8d72020f4a1539d665db3d8",
+    "testdata/captured_combat.json": "aaed743d7f566ed3c125e163247eae9c13817cdd8fcac371003ab8457859f9eb"
+  },
+  "slot": 11,
+  "key_offset": 262,
+  "key_bytes": 16,
+  "block_bytes": 8,
+  "transport_alignment": 8,
+  "transport_padding": "zero round-up to 8; no extra block for already aligned/empty payload; decoder preserves padding",
+  "rounds": 8,
+  "endianness": "big-endian 64-bit",
+  "direction": "encrypt=forward schedule; decrypt=transformed reverse schedule",
+  "legacy_native_addresses": {
+    "setup": "146d945d0",
+    "encrypt": "146d945c0",
+    "decrypt": "146d945a0"
+  },
+  "address_scope": "legacy fixture addresses, NOT established 115US addresses",
+  "capture": "retained legacy synthetic pattern seed i%127+1; CMD39 checksum; not a fresh capture",
+  "safety": "no network, target execution, production key/config/DB read, or US100 writes"
+}

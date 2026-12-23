@@ -1,0 +1,15 @@
+{
+  "source_path": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\rc6.go",
+  "source_sha256": "f8b6a6da0600d49c0d2ff30c1c1ed6060e991845785655814b0bae16bd011ce4",
+  "vector_source_path": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\testdata\\native_cipher_vectors.json",
+  "vector_source_sha256": "b4e4ad6376a68550124a8153a70cb58779a741aefe14a4290ebaf11031db998f",
+  "vector_count": 3,
+  "adaptation": "C++20 strict spans; 44-byte schedule and 60-byte slot preserved",
+  "native_claim_scope": "Upstream retained native vectors; not115 runtime validation",
+  "upstream_named_native_functions": [
+    "146D97410",
+    "146D97340",
+    "146D97250"
+  ],
+  "license_note": "User-supplied workspace protocol implementation; no external source downloaded"
+}

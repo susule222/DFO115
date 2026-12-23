@@ -1,0 +1,11 @@
+{
+  "source": "C:\\Users\\Li_P\\go\\pkg\\mod\\golang.org\\x\\crypto@v0.42.0\\twofish\\twofish.go",
+  "source_sha256": "ed1174646917c06cd3b5205e07e8366b31a80d1142f692a2e4e37326d4308f04",
+  "upstream": "golang.org/x/crypto@v0.42.0/twofish",
+  "copyright": "Copyright 2011 The Go Authors. All rights reserved.",
+  "license": "BSD-3-Clause",
+  "adaptation": "Strict32-byte key Twofish C++20; no network/no target execution",
+  "standard_vectors_source": "C:\\Users\\Li_P\\go\\pkg\\mod\\golang.org\\x\\crypto@v0.42.0\\twofish\\twofish_test.go",
+  "standard_vectors_source_sha256": "e5a957ac232da0aea75cfd652682b4fbd50a83df3a47f5b1feec24571455bc02",
+  "standard_256bit_vector_count": 2
+}

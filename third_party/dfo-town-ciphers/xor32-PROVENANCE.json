@@ -1,0 +1,9 @@
+{
+  "source": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\xor32.go",
+  "source_sha256": "5e0db41ad6ada9059dfc77287f6b67ece7a66b86b4684badb700cfe399958f6f",
+  "retained_native_vector_source": "D:\\DNF project\\service\\100\u670d\u52a1\u7aef\\100us\\server-us100\\internal\\game\\wire\\testdata\\native_xor32_vectors.json",
+  "retained_native_vector_sha256": "69a8169ae6f38166d92c40874de45f06ffdc10fe30a0c76fa0f1a28d690be348",
+  "retained_native_vectors": 16,
+  "no_network_operations": true,
+  "not_verified": "115US runtime compatibility"
+}

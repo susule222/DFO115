@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>地下城与勇士 · 115US 本地登录器</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Ambient Hero Background -->
+    <div class="hero-backdrop" id="heroBackdrop"></div>
+    <div class="hero-vignette"></div>
+
+    <!-- Slim Glass Navigation Rail -->
+    <aside class="nav-rail">
+      <div class="brand-slot" title="DFO 115US 本地登录器">
+        <img src="./DFO.ico" alt="DFO" class="brand-icon" />
+        <span class="brand-badge">115US</span>
+      </div>
+
+      <nav class="nav-items" id="navItems">
+        <button class="nav-btn active" data-view="home" title="启动大厅">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span>大厅</span>
+        </button>
+        <button class="nav-btn" data-view="gm" title="可视化 GM 工具">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+          <span>GM工具</span>
+        </button>
+        <button class="nav-btn" data-view="mod" title="MOD 与插件管理">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+          <span>MOD</span>
+        </button>
+        <button class="nav-btn" data-view="service" title="服务与沙箱控制台">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+          <span>服务</span>
+        </button>
+        <button class="nav-btn" data-view="settings" title="系统与启动设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>设置</span>
+        </button>
+      </nav>
+
+      <div class="nav-bottom">
+        <button class="nav-mini-btn" id="btnOpenClientDir" title="打开客户端目录">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <button class="nav-mini-btn" id="btnOpenServerDir" title="打开服务端目录">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-column">
+      <!-- Sleek Frameless Top Bar -->
+      <header class="top-bar" id="topBar">
+        <div class="top-title-group">
+          <span class="game-title">地下城与勇士 · 115US</span>
+          <div class="status-pills">
+            <span class="pill" id="pillHttp" data-jump="service" title="点击查看服务状态"><i class="dot"></i>HTTP: 检测中</span>
+            <span class="pill" id="pillNative" data-jump="service" title="点击查看原生端口"><i class="dot"></i>原生: 检测中</span>
+            <span class="pill" id="pillSandbox" data-jump="service" title="点击查看沙箱实例"><i class="dot"></i>沙箱: 0</span>
+          </div>
+        </div>
+        <div class="top-controls">
+          <div class="account-chip" id="topAccountChip" title="当前直连账号（点击设置）">
+            <span class="avatar-ring">GM</span>
+            <span id="topAccountName">LAB115_ACCOUNT</span>
+          </div>
+          <button class="win-btn" id="btnRefreshAll" title="刷新全局状态">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button class="win-btn" id="btnMinimize" title="最小化">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button class="win-btn" id="btnMaximize" title="最大化 / 还原">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+          </button>
+          <button class="win-btn close" id="btnClose" title="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Workspace Views -->
+      <main class="view-container">
+        <!-- ===================== VIEW 1: LAUNCHER HOME ===================== -->
+        <section class="view active" id="view-home">
+          <div class="home-hero-overlay">
+            <div class="hero-tag-row">
+              <span class="gold-tag">DFO 2.38.8.22 · 115US</span>
+              <span class="dark-tag">C++20 原生回环</span>
+              <span class="dark-tag" id="homeModCountTag">MOD: 0</span>
+            </div>
+            <h1 class="hero-heading">阿拉德 115US 本地控制台</h1>
+            <p class="hero-sub">一键启停本地服务端与客户端，集成可视化 GM 物品库、时装动态试衣间与无损 MOD 仓库。</p>
+
+            <div class="hero-quick-cards">
+              <div class="quick-stat-card" data-jump="gm">
+                <div class="q-icon gold">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                </div>
+                <div class="q-body">
+                  <div class="q-label">当前存档库</div>
+                  <div class="q-value" id="homeDbLabel">未加载</div>
+                  <div class="q-sub" id="homeDbMeta">Schema -- · -- / --</div>
+                </div>
+              </div>
+              <div class="quick-stat-card" data-jump="mod">
+                <div class="q-icon sky">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+                </div>
+                <div class="q-body">
+                  <div class="q-label">MOD 与护栏</div>
+                  <div class="q-value" id="homeModLabel">扫描中...</div>
+                  <div class="q-sub" id="homeNgsMeta">ngs_stub 5=0 检查中</div>
+                </div>
+              </div>
+              <div class="quick-stat-card" data-jump="service">
+                <div class="q-icon emerald">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                </div>
+                <div class="q-body">
+                  <div class="q-label">启动前预检</div>
+                  <div class="q-value" id="homePreflightLabel">核验中...</div>
+                  <div class="q-sub" id="homePreflightMeta">点击查看详细预检</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="home-bottom-dock">
+            <div class="news-card glass-panel">
+              <div class="news-header">
+                <span class="gold-dot"></span>
+                <span>115US 运行动态</span>
+                <button class="text-btn-sm" id="btnCopyHomeCmd" title="复制当前启动命令">复制命令行</button>
+              </div>
+              <div class="news-list">
+                <div class="news-row"><span class="badge ok">物品库</span><span>GM 工具升级可视化背包网格、全量 PVF 筛选与一键自动分配空槽位发放</span></div>
+                <div class="news-row"><span class="badge info">试衣间</span><span>内置纯 C# NPK/IMG 解码器，支持 16 职业 × 9 部位实时时装动态预览</span></div>
+                <div class="news-row"><span class="badge warn">安全</span><span>GM 写入自动快照备份，<code>ngs_stub.ini</code> 强制锁定 <code>5=0</code></span></div>
+              </div>
+              <div class="cmd-preview-bar hidden" id="homeCmdPreview"></div>
+            </div>
+
+            <div class="launch-dock">
+              <div class="launch-controls-top">
+                <div class="mode-selector">
+                  <select id="homeLaunchMode" title="启动模式">
+                    <option value="direct">直连本地客户端 (DFO.exe)</option>
+                    <option value="sandbox_replay">沙箱隔离回放 (Replay)</option>
+                    <option value="sandbox_resident">生成常驻沙箱 (-Resident)</option>
+                    <option value="http_core">启动 HTTP 核心 (11580)</option>
+                  </select>
+                </div>
+                <div class="dx-switch" id="dxSwitch">
+                  <button class="dx-opt active" data-dx="dx11">DX11</button>
+                  <button class="dx-opt" data-dx="dx9">DX9</button>
+                </div>
+                <button class="gear-btn" id="btnHomeToSettings" title="启动参数设置">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+              </div>
+              <button class="btn-launch-primary" id="btnLaunchGame">
+                <span class="launch-main-text" id="launchBtnText">启动游戏</span>
+                <span class="launch-sub-text" id="launchBtnSub">127.0.0.1:31155 · DX11</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== VIEW 2: VISUAL GM WORKBENCH ===================== -->
+        <section class="view" id="view-gm">
+          <div class="panel-shell glass-panel">
+            <!-- Unified Context Header -->
+            <div class="gm-context-bar">
+              <div class="gm-context-left">
+                <h2>GM 工作台</h2>
+                <div class="ctx-field">
+                  <span class="ctx-label">存档</span>
+                  <select id="gmDbSelect"></select>
+                  <button class="icon-btn" id="btnGmBrowseDb" title="浏览其他数据库文件">…</button>
+                </div>
+                <div class="ctx-field">
+                  <span class="ctx-label">角色</span>
+                  <select id="gmActiveRole"></select>
+                </div>
+              </div>
+              <div class="gm-context-right">
+                <span class="badge info" id="gmDbBadge">待加载</span>
+                <button class="btn-secondary btn-sm-h" id="btnGmRefresh">刷新</button>
+                <button class="btn-gold-outline btn-sm-h" id="btnGmBackupNow">快照备份</button>
+              </div>
+            </div>
+
+            <!-- Segmented Tabs -->
+            <div class="sub-tabs" id="gmSubTabs">
+              <button class="sub-tab active" data-sub="gm-items">物品发放与筛选</button>
+              <button class="sub-tab" data-sub="gm-avatar">时装动态预览</button>
+              <button class="sub-tab" data-sub="gm-roles">角色与传送</button>
+              <button class="sub-tab" data-sub="gm-accounts">账号与选项</button>
+              <button class="sub-tab" data-sub="gm-backups">备份与调试</button>
+            </div>
+
+            <!-- SUB 1: VISUAL ITEM GRANTING & BAG GRID -->
+            <div class="sub-panel active" id="gm-items">
+              <div class="gm-items-layout">
+                <!-- Left: Catalog Filter & Cards -->
+                <div class="gm-catalog-col card">
+                  <div class="catalog-top-row">
+                    <div class="search-box">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                      <input type="text" id="catSearchInput" placeholder="搜索中文名、英文名、路径或模板 ID..." />
+                      <button class="clear-x hidden" id="btnCatClear" title="清空">×</button>
+                    </div>
+                    <button class="btn-gold-outline btn-sm-h" id="btnSyncPvf" title="从 Script.pvf 单遍建立全量物品中文索引">同步 PVF 物品库</button>
+                  </div>
+
+                  <div class="catalog-progress hidden" id="catProgressWrap">
+                    <div class="progress-track"><div class="progress-fill" id="catProgressBar"></div></div>
+                    <span id="catProgressText">准备索引...</span>
+                  </div>
+
+                  <div class="filter-chip-row" id="catCategoryChips">
+                    <button class="f-chip active" data-cat="verified">推荐已核实</button>
+                    <button class="f-chip" data-cat="all">全部</button>
+                    <button class="f-chip" data-cat="consumable">消耗品</button>
+                    <button class="f-chip" data-cat="weapon">武器</button>
+                    <button class="f-chip" data-cat="armor">防具</button>
+                    <button class="f-chip" data-cat="accessory">首饰</button>
+                    <button class="f-chip" data-cat="special">特殊</button>
+                    <button class="f-chip" data-cat="avatar">时装</button>
+                    <button class="f-chip" data-cat="title">称号</button>
+                    <button class="f-chip" data-cat="creature">宠物</button>
+                  </div>
+
+                  <div class="filter-chip-row rarity-chip-row" id="catRarityChips">
+                    <button class="r-chip active" data-rar="-1">全部稀有度</button>
+                    <button class="r-chip r0" data-rar="0"><i></i>普通</button>
+                    <button class="r-chip r1" data-rar="1"><i></i>高级</button>
+                    <button class="r-chip r2" data-rar="2"><i></i>稀有</button>
+                    <button class="r-chip r3" data-rar="3"><i></i>神器</button>
+                    <button class="r-chip r4" data-rar="4"><i></i>史诗</button>
+                    <button class="r-chip r5" data-rar="5"><i></i>勇者</button>
+                    <button class="r-chip r6" data-rar="6"><i></i>传说</button>
+                    <button class="r-chip r7" data-rar="7"><i></i>神话</button>
+                    <button class="r-chip r8" data-rar="8"><i></i>太初</button>
+                  </div>
+
+                  <div class="filter-secondary-row">
+                    <select id="catJobSelect" title="职业筛选">
+                      <option value="all">全部职业</option>
+                      <option value="swordman">男鬼剑士</option>
+                      <option value="atswordman">女鬼剑士</option>
+                      <option value="fighter">女格斗家</option>
+                      <option value="atfighter">男格斗家</option>
+                      <option value="gunner">男神枪手</option>
+                      <option value="atgunner">女神枪手</option>
+                      <option value="mage">女魔法师</option>
+                      <option value="atmage">男魔法师</option>
+                      <option value="priest">男圣职者</option>
+                      <option value="atpriest">女圣职者</option>
+                      <option value="thief">暗夜使者</option>
+                      <option value="knight">守护者</option>
+                      <option value="demoniclancer">魔枪士</option>
+                      <option value="gunblader">枪剑士</option>
+                      <option value="archer">弓箭手</option>
+                      <option value="imperialknight">帝国骑士</option>
+                    </select>
+                    <select id="catSubSelect" title="部位/子类筛选">
+                      <option value="">全部子部位</option>
+                    </select>
+                    <select id="catLevelSelect" title="穿戴等级筛选">
+                      <option value="0,0">全部等级</option>
+                      <option value="1,50">Lv.1–50</option>
+                      <option value="51,99">Lv.51–99</option>
+                      <option value="100,110">Lv.100–110</option>
+                      <option value="115,200">Lv.115+</option>
+                    </select>
+                    <select id="catSortSelect" title="排序方式">
+                      <option value="default">默认排序</option>
+                      <option value="rarity_desc">稀有度 ↓</option>
+                      <option value="level_desc">等级 ↓</option>
+                      <option value="id_asc">ID ↑</option>
+                    </select>
+                    <span class="cat-count-label" id="catCountLabel">0 条</span>
+                  </div>
+
+                  <div class="catalog-grid" id="gmCatalogGrid"></div>
+
+                  <div class="catalog-footer">
+                    <div class="pager">
+                      <button class="btn-sm" id="btnCatPrev">上一页</button>
+                      <span id="catPageInfo">1 / 1</span>
+                      <button class="btn-sm" id="btnCatNext">下一页</button>
+                    </div>
+                    <details class="custom-grant-details">
+                      <summary>自定义模板 ID 发放</summary>
+                      <div class="custom-grant-row">
+                        <input type="number" id="customItemId" placeholder="模板ID" value="1000" />
+                        <input type="number" id="customItemSlot" placeholder="槽位(空=自动)" />
+                        <input type="number" id="customItemData" placeholder="数量/Data" value="1" />
+                        <input type="number" id="customItemDura" placeholder="耐久" value="0" />
+                        <button class="btn-gold btn-sm-h" id="btnCustomGrant">发放</button>
+                      </div>
+                    </details>
+                  </div>
+                </div>
+
+                <!-- Right: Visual Role Bag & Equipment Grid -->
+                <div class="gm-bag-col card">
+                  <div class="card-head-row">
+                    <h3>角色装备与背包</h3>
+                    <span class="badge ok" id="gmSelectedSlotTag">自动寻空槽</span>
+                  </div>
+
+                  <div class="equip-strip">
+                    <div class="equip-label">已穿戴装备</div>
+                    <div class="equip-slots" id="gmEquipSlots"></div>
+                  </div>
+
+                  <div class="bag-tab-bar" id="gmBagTabs">
+                    <button class="bag-tab active" data-bag="equip">装备栏 (9–48)</button>
+                    <button class="bag-tab" data-bag="consumable">消耗品 (65–104)</button>
+                  </div>
+
+                  <div class="bag-grid" id="gmBagGrid"></div>
+
+                  <div class="slot-inspector" id="gmSlotInspector">
+                    <div class="inspector-empty">点击左侧物品一键发放，或点击任意背包格子查看详情、修改、穿戴或指定发放槽位。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- SUB 2: DYNAMIC AVATAR PREVIEW & DRESSING ROOM -->
+            <div class="sub-panel" id="gm-avatar">
+              <div class="avatar-layout">
+                <!-- Left Stage -->
+                <div class="avatar-stage-col card">
+                  <div class="stage-toolbar">
+                    <select id="avatarJobSelect" title="选择职业"></select>
+                    <div class="bg-dots" id="avatarBgSwitch" title="切换舞台背景">
+                      <button class="bg-dot active" data-bg="dark" title="暗夜"></button>
+                      <button class="bg-dot" data-bg="checker" title="透明棋盘"></button>
+                      <button class="bg-dot" data-bg="gold" title="暖金舞台"></button>
+                    </div>
+                    <select id="avatarScaleSelect" title="缩放倍率" class="compact-select">
+                      <option value="1">1×</option>
+                      <option value="1.5" selected>1.5×</option>
+                      <option value="2">2×</option>
+                      <option value="2.5">2.5×</option>
+                    </select>
+                    <button class="btn-sm" id="btnAvatarFlip" title="水平镜像翻转">镜像</button>
+                  </div>
+
+                  <div class="canvas-stage bg-dark" id="avatarStageWrap">
+                    <canvas id="avatarCanvas" width="240" height="240"></canvas>
+                    <div class="stage-badge" id="avatarFrameBadge">帧 0</div>
+                  </div>
+
+                  <div class="anim-controls">
+                    <div class="anim-preset-row" id="avatarAnimPresets"></div>
+                    <div class="anim-play-row">
+                      <button class="btn-gold-outline btn-sm-h" id="btnAvatarPlay">暂停</button>
+                      <input type="range" id="avatarFrameSlider" min="0" max="10" value="0" />
+                      <select id="avatarSpeedSelect" class="compact-select" title="播放倍速">
+                        <option value="0.5">0.5×</option>
+                        <option value="1" selected>1×</option>
+                        <option value="1.5">1.5×</option>
+                        <option value="2">2×</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="equipped-parts-panel">
+                    <div class="card-head-row">
+                      <span class="mini-title">当前搭配 (11 部位)</span>
+                      <div class="btn-row">
+                        <button class="btn-sm" id="btnAvatarRandom">随机搭配</button>
+                        <button class="btn-sm" id="btnAvatarReset">还原默认</button>
+                      </div>
+                    </div>
+                    <div class="equipped-parts-chips" id="avatarWornChips"></div>
+                    <div class="palette-bar hidden" id="avatarPaletteBar"></div>
+                    <div class="live-send-bar">
+                      <span class="live-send-target" id="avatarSendTarget">实时发送至：--</span>
+                      <button class="btn-gold btn-sm-h" id="btnAvatarSendAll">实时发送当前搭配</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Right Part Picker -->
+                <div class="avatar-picker-col card">
+                  <div class="avatar-slot-tabs" id="avatarSlotTabs">
+                    <button class="a-tab active" data-slot="coat">上衣</button>
+                    <button class="a-tab" data-slot="hair">头发</button>
+                    <button class="a-tab" data-slot="cap">帽子</button>
+                    <button class="a-tab" data-slot="face">脸部</button>
+                    <button class="a-tab" data-slot="neck">胸部</button>
+                    <button class="a-tab" data-slot="pants">下装</button>
+                    <button class="a-tab" data-slot="belt">腰部</button>
+                    <button class="a-tab" data-slot="shoes">鞋子</button>
+                    <button class="a-tab" data-slot="skin">皮肤</button>
+                    <button class="a-tab a-tab-special" data-slot="weapon">武器装扮</button>
+                    <button class="a-tab a-tab-special" data-slot="aura">光环</button>
+                  </div>
+
+                  <div class="avatar-filter-row">
+                    <select id="avatarRaritySelect" title="稀有度筛选">
+                      <option value="-1">全部稀有度</option>
+                      <option value="0">普通</option>
+                      <option value="1">高级</option>
+                      <option value="2">稀有</option>
+                      <option value="3">神器</option>
+                      <option value="4">史诗</option>
+                    </select>
+                    <select id="avatarLevelSelect" title="等级筛选">
+                      <option value="0,0">全部等级</option>
+                      <option value="1,1">Lv.1 通用</option>
+                      <option value="1,60">Lv.1–60</option>
+                      <option value="61,115">Lv.61–115</option>
+                    </select>
+                    <select id="avatarSetSelect" title="按套装筛选">
+                      <option value="0">全部套装</option>
+                    </select>
+                    <button class="btn-gold-outline btn-sm-h hidden" id="btnAvatarWearSet" title="一键试穿该套装全部部位">试穿整套</button>
+                  </div>
+
+                  <div class="set-color-bar hidden" id="avatarSetColorBar"></div>
+
+                  <div class="picker-search-row">
+                    <div class="search-box">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                      <input type="text" id="avatarPartSearch" placeholder="按名称、编号或前缀筛选，如 0100 / 光环 / 天空..." />
+                    </div>
+                    <span class="cat-count-label" id="avatarPartCount">0 件</span>
+                  </div>
+
+                  <div class="avatar-thumb-grid" id="avatarThumbGrid"></div>
+
+                  <div class="catalog-footer">
+                    <div class="pager">
+                      <button class="btn-sm" id="btnAvatarPrev">上一页</button>
+                      <span id="avatarPageInfo">1 / 1</span>
+                      <button class="btn-sm" id="btnAvatarNext">下一页</button>
+                    </div>
+                    <button class="btn-sm" id="btnAvatarClearSlot">清空当前部位</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- SUB 3: CHARACTERS & TELEPORT -->
+            <div class="sub-panel" id="gm-roles">
+              <div class="section-toolbar">
+                <h3>角色列表与城镇状态</h3>
+                <button class="btn-gold btn-sm-h" id="btnOpenNewRoleModal">+ 新建角色</button>
+              </div>
+              <div class="role-card-grid" id="gmRoleCards"></div>
+
+              <div class="grid-2 mt-12">
+                <div class="card">
+                  <h3>快捷城镇传送</h3>
+                  <p class="sub-text">目标角色：<strong id="gmTpRoleName">--</strong></p>
+                  <div class="preset-tp-grid mt-8">
+                    <button class="tp-card" data-tp="38,0,561,234"><strong>艾尔文防线 · 门前</strong><span>Town 38 / (561, 234)</span></button>
+                    <button class="tp-card" data-tp="38,0,1094,234"><strong>艾尔文防线 · 测试点</strong><span>Town 38 / (1094, 234)</span></button>
+                    <button class="tp-card" data-tp="38,0,1677,222"><strong>序章返城点</strong><span>Town 38 / (1677, 222)</span></button>
+                  </div>
+                  <div class="form-grid-4 mt-12">
+                    <div><label>Town</label><input type="number" id="gmTpTown" value="38" /></div>
+                    <div><label>Area</label><input type="number" id="gmTpArea" value="0" /></div>
+                    <div><label>X</label><input type="number" id="gmTpX" value="561" /></div>
+                    <div><label>Y</label><input type="number" id="gmTpY" value="234" /></div>
+                  </div>
+                  <div class="btn-row mt-12">
+                    <button class="btn-gold" id="btnGmTeleport">执行传送</button>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <h3>生命值 / 魔法值 (Schema 8+)</h3>
+                  <p class="sub-text">编辑当前选中角色的 HP / MP 上限与当前值。</p>
+                  <div class="form-grid-2 mt-12">
+                    <div><label>当前 HP</label><input type="number" id="gmVHp" value="1310" /></div>
+                    <div><label>最大 HP</label><input type="number" id="gmVHpMax" value="1310" /></div>
+                    <div><label>当前 MP</label><input type="number" id="gmVMp" value="1179" /></div>
+                    <div><label>最大 MP</label><input type="number" id="gmVMpMax" value="1179" /></div>
+                  </div>
+                  <div class="btn-row mt-12">
+                    <button class="btn-gold-outline" id="btnGmSaveVitals">保存 HP / MP</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- SUB 4: ACCOUNTS & OPTIONS -->
+            <div class="sub-panel" id="gm-accounts">
+              <div class="section-toolbar">
+                <h3>本地账号管理 (PBKDF2 60万轮)</h3>
+                <button class="btn-gold btn-sm-h" id="btnOpenNewAccModal">+ 创建 / 改密 / 校验</button>
+              </div>
+              <div class="card">
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>ID</th><th>账号名</th><th>角色数</th><th>关闭指南弹窗 (Opt198)</th><th>u16选项</th><th>操作</th></tr>
+                    </thead>
+                    <tbody id="gmAccountsTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card mt-12">
+                <div class="card-head-row">
+                  <h3>当前角色引导标记 (native_tutorials)</h3>
+                  <div class="btn-row">
+                    <input type="number" id="gmTutIdx" value="30" class="w-90" title="Guide Index (0-100)" />
+                    <button class="btn-gold-outline btn-sm-h" id="btnGmTutDone">标记完成</button>
+                    <button class="btn-secondary btn-sm-h" id="btnGmTutUndo">取消完成</button>
+                  </div>
+                </div>
+                <div class="chip-wrap" id="gmTutChips"></div>
+              </div>
+            </div>
+
+            <!-- SUB 5: BACKUPS & HTTP DEBUGGER -->
+            <div class="sub-panel" id="gm-backups">
+              <div class="card">
+                <div class="card-head-row">
+                  <h3>数据库快照与一键回滚</h3>
+                  <button class="btn-gold btn-sm-h" id="btnGmBackupNow2">立即创建快照</button>
+                </div>
+                <div class="table-wrap mt-8">
+                  <table class="data-table">
+                    <thead><tr><th>备份文件名</th><th>创建时间</th><th>大小</th><th>SHA-256</th><th>操作</th></tr></thead>
+                    <tbody id="gmBackupsTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <details class="card mt-12 collapsible-card">
+                <summary>HTTP 开发核心 API 调试器 (127.0.0.1:11580)</summary>
+                <div class="mt-12">
+                  <div class="form-grid-3">
+                    <div><label>方法</label><select id="httpMethod"><option>GET</option><option>POST</option></select></div>
+                    <div><label>路径</label><input type="text" id="httpPath" value="/health" /></div>
+                    <div><label>Bearer Token</label><input type="text" id="httpToken" placeholder="可选" /></div>
+                  </div>
+                  <div class="form-row mt-8">
+                    <label>POST 表单参数</label>
+                    <input type="text" id="httpBody" placeholder="username=labuser1&password=labpassword1234" />
+                  </div>
+                  <div class="preset-chips">
+                    <button class="chip" data-api="GET|/health|">GET /health</button>
+                    <button class="chip" data-api="GET|/v1/channels|">GET /v1/channels</button>
+                    <button class="chip" data-api="GET|/v1/characters|">GET /v1/characters</button>
+                    <button class="chip" data-api="POST|/v1/accounts|username=labuser1&password=labpassword1234">POST /v1/accounts</button>
+                    <button class="chip" data-api="POST|/v1/session|username=labuser1&password=labpassword1234">POST /v1/session</button>
+                  </div>
+                  <div class="btn-row mt-8">
+                    <button class="btn-gold btn-sm-h" id="btnHttpSend">发送请求</button>
+                  </div>
+                  <pre class="code-output mt-8" id="httpOutput">等待发送请求...</pre>
+                </div>
+              </details>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== VIEW 3: MOD MANAGER ===================== -->
+        <section class="view" id="view-mod">
+          <div class="panel-shell glass-panel">
+            <div class="panel-header">
+              <div>
+                <h2>MOD 与插件管理</h2>
+                <p class="sub-text">覆盖原文件前自动 SHA-256 备份，禁用即字节级还原。</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-secondary btn-sm-h" id="btnModRescan">刷新</button>
+                <button class="btn-gold-outline btn-sm-h" id="btnRebuildNpkIndex">重建 NpkIndex</button>
+                <button class="btn-gold btn-sm-h" id="btnOpenModImportModal">+ 导入 MOD</button>
+              </div>
+            </div>
+
+            <div class="stat-strip-4">
+              <div class="mini-stat"><span class="k">ImagePacks2 NPK</span><strong id="stNpkCount">--</strong></div>
+              <div class="mini-stat"><span class="k">SoundPacks 音效</span><strong id="stSndCount">--</strong></div>
+              <div class="mini-stat"><span class="k">托管 / 启用</span><strong id="stManagedMods">--</strong></div>
+              <div class="mini-stat"><span class="k">文件冲突</span><strong id="stConflictCount">--</strong></div>
+            </div>
+
+            <div class="sub-tabs" id="modSubTabs">
+              <button class="sub-tab active" data-sub="mod-repo">MOD 仓库</button>
+              <button class="sub-tab" data-sub="mod-plugins">外置插件</button>
+              <button class="sub-tab" data-sub="mod-ngs">NGS 护栏</button>
+              <button class="sub-tab" data-sub="mod-core">核心核验</button>
+            </div>
+
+            <div class="sub-panel active" id="mod-repo">
+              <div class="mod-filter-bar">
+                <div class="filter-chip-row" id="modCatFilter">
+                  <button class="f-chip active" data-mcat="all">全部</button>
+                  <button class="f-chip" data-mcat="npk">NPK</button>
+                  <button class="f-chip" data-mcat="sound">音效</button>
+                  <button class="f-chip" data-mcat="plugin">插件</button>
+                  <button class="f-chip" data-mcat="patch">汉化/补丁</button>
+                </div>
+                <div class="search-box compact-search">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="text" id="modSearchInput" placeholder="搜索 MOD 名称..." />
+                </div>
+              </div>
+              <div id="modConflictBanner" class="alert-banner warn hidden mt-8"></div>
+              <div class="card mt-8">
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>启用</th><th>名称</th><th>分类</th><th>体积</th><th>映射路径</th><th>操作</th></tr></thead>
+                    <tbody id="modListTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-panel" id="mod-plugins">
+              <div class="card">
+                <div class="card-head-row">
+                  <h3>客户端 plugins/ 外置 DLL</h3>
+                  <button class="btn-secondary btn-sm-h" id="btnOpenPluginsDir">打开目录</button>
+                </div>
+                <div class="table-wrap mt-8">
+                  <table class="data-table">
+                    <thead><tr><th>启用</th><th>文件名</th><th>大小</th><th>SHA-256</th></tr></thead>
+                    <tbody id="modPluginsTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-panel" id="mod-ngs">
+              <div class="grid-2">
+                <div class="card">
+                  <div class="card-head-row">
+                    <h3>ngs_stub.ini 护栏开关</h3>
+                    <span class="badge ok">5=0 已锁定</span>
+                  </div>
+                  <div class="switch-list mt-8">
+                    <div class="switch-row">
+                      <div><strong>公网隔离钩子</strong><span>net_isolate=1，阻断公网回连</span></div>
+                      <label class="switch"><input type="checkbox" id="ngsNetIsolate" checked /><i></i></label>
+                    </div>
+                    <div class="switch-row">
+                      <div><strong>频道去黑屏加速</strong><span>fast_channel_select=1</span></div>
+                      <label class="switch"><input type="checkbox" id="ngsFastChannel" checked /><i></i></label>
+                    </div>
+                    <div class="switch-row">
+                      <div><strong>中文输入法修复</strong><span>ime_fix=1</span></div>
+                      <label class="switch"><input type="checkbox" id="ngsImeFix" checked /><i></i></label>
+                    </div>
+                    <div class="switch-row">
+                      <div><strong>启用外置 DLL 插件</strong><span>plugins_enabled=1</span></div>
+                      <label class="switch"><input type="checkbox" id="ngsPluginsEnabled" checked /><i></i></label>
+                    </div>
+                  </div>
+                  <div class="form-row mt-8">
+                    <label>插件目录 (plugins_dir)</label>
+                    <input type="text" id="ngsPluginsDir" value="plugins" />
+                  </div>
+                  <input type="hidden" id="ngsFlag5" value="0" />
+                  <div class="btn-row mt-12">
+                    <button class="btn-gold btn-sm-h" id="btnDeployNgsStub">一键部署 115US 桩</button>
+                    <button class="btn-gold-outline btn-sm-h" id="btnSaveNgsStub">保存配置</button>
+                    <button class="btn-secondary btn-sm-h" id="btnRestoreNgsOrig">还原原版</button>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <h3>NGClient64.aes 状态</h3>
+                  <div class="kv-list mt-8" id="ngsInfoKv"></div>
+                  <details class="collapsible-card mt-12">
+                    <summary>查看原始 ngs_stub.ini</summary>
+                    <pre class="code-output mt-8" id="ngsRawPreview">尚未生成 ngs_stub.ini</pre>
+                  </details>
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-panel" id="mod-core">
+              <div class="card">
+                <h3>115US 核心文件完整性</h3>
+                <div class="table-wrap mt-8">
+                  <table class="data-table">
+                    <thead><tr><th>文件名</th><th>状态</th><th>大小</th><th>SHA-256</th><th>说明</th></tr></thead>
+                    <tbody id="modCoreTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== VIEW 4: SERVICE & SANDBOX ===================== -->
+        <section class="view" id="view-service">
+          <div class="panel-shell glass-panel">
+            <div class="panel-header">
+              <div>
+                <h2>服务与沙箱控制台</h2>
+                <p class="sub-text">管理 C++20 本地回环服务、HTTP 开发核心与 Windows Sandbox。</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-secondary btn-sm-h" id="btnSvcBuild">编译 C++ Release</button>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="service-card card">
+                <div class="svc-head">
+                  <div>
+                    <h3>原生回环服务</h3>
+                    <span class="sub-text">目录 31155 · 游戏网关 31156</span>
+                  </div>
+                  <span class="badge warn" id="svcNativeBadge">未启动</span>
+                </div>
+                <div class="btn-row mt-12">
+                  <button class="btn-gold btn-sm-h" id="btnSvcStartNative">启动原生服务</button>
+                  <button class="btn-secondary btn-sm-h" id="btnSvcStopNative">停止</button>
+                </div>
+              </div>
+
+              <div class="service-card card">
+                <div class="svc-head">
+                  <div>
+                    <h3>HTTP 开发核心</h3>
+                    <span class="sub-text">REST 调试端口 <span id="svcHttpPortText">11580</span></span>
+                  </div>
+                  <span class="badge warn" id="svcHttpBadge">未启动</span>
+                </div>
+                <div class="btn-row mt-12">
+                  <button class="btn-gold-outline btn-sm-h" id="btnSvcStartHttp">启动 HTTP 核心</button>
+                  <button class="btn-secondary btn-sm-h" id="btnSvcStopHttp">停止</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="card">
+                <h3>启动前环境预检</h3>
+                <div id="preflightList" class="preflight-list"></div>
+              </div>
+
+              <div class="card">
+                <h3>端口监听与沙箱实例</h3>
+                <div class="port-grid" id="portGrid"></div>
+                <div id="sandboxList" class="sandbox-list mt-12"></div>
+                <div class="btn-row mt-12">
+                  <button class="btn-gold-outline btn-sm-h" id="btnRunReplay">启动序章隔离回放</button>
+                  <button class="btn-secondary btn-sm-h" id="btnGenResident">生成常驻配置</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head-row">
+                <div class="btn-row">
+                  <h3>实时日志</h3>
+                  <div class="filter-chip-row" id="logSourceFilters">
+                    <button class="f-chip active" data-lsrc="ALL">全部</button>
+                    <button class="f-chip" data-lsrc="NATIVE">NATIVE</button>
+                    <button class="f-chip" data-lsrc="CLIENT">CLIENT</button>
+                    <button class="f-chip" data-lsrc="HTTP">HTTP</button>
+                    <button class="f-chip" data-lsrc="BUILD">BUILD</button>
+                  </div>
+                </div>
+                <button class="btn-secondary btn-sm-h" id="btnClearLogs">清空</button>
+              </div>
+              <pre class="code-output log-console" id="liveLogConsole">等待服务日志输出...</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== VIEW 5: SETTINGS ===================== -->
+        <section class="view" id="view-settings">
+          <div class="panel-shell glass-panel">
+            <div class="panel-header">
+              <div>
+                <h2>系统设置</h2>
+                <p class="sub-text">配置目录路径、常规偏好与 DFO.exe 原生启动参数。</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-secondary btn-sm-h" id="btnCreateWorkspaceLnk">目录快捷方式</button>
+                <button class="btn-gold-outline btn-sm-h" id="btnCreateDesktopLnk">桌面快捷方式</button>
+                <button class="btn-gold btn-sm-h" id="btnSaveSettings">保存设置</button>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="card">
+                <h3>目录与常规偏好</h3>
+                <div class="form-row">
+                  <label>115US 客户端目录 (含 DFO.exe)</label>
+                  <div class="input-with-btn">
+                    <input type="text" id="cfgClientDir" />
+                    <button class="btn-secondary btn-sm-h" id="btnBrowseClientDir">浏览</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label>115US 服务端根目录</label>
+                  <div class="input-with-btn">
+                    <input type="text" id="cfgServerDir" />
+                    <button class="btn-secondary btn-sm-h" id="btnBrowseServerDir">浏览</button>
+                  </div>
+                </div>
+                <div class="form-grid-2">
+                  <div><label>HTTP 开发核心端口</label><input type="number" id="cfgHttpPort" value="11580" /></div>
+                  <div>
+                    <label>关闭按钮行为</label>
+                    <select id="cfgCloseAction">
+                      <option value="minimize">最小化到托盘</option>
+                      <option value="exit">直接退出</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="switch-list mt-12">
+                  <div class="switch-row">
+                    <div><strong>游戏退出后恢复窗口</strong></div>
+                    <label class="switch"><input type="checkbox" id="cfgShowOnExit" checked /><i></i></label>
+                  </div>
+                  <div class="switch-row">
+                    <div><strong>GM 写入前自动备份 SQLite</strong></div>
+                    <label class="switch"><input type="checkbox" id="cfgAutoBackup" checked /><i></i></label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3>直连账号与频道</h3>
+                <div class="form-grid-2">
+                  <div><label>频道服务器 IP</label><input type="text" id="argIp" value="127.0.0.1" /></div>
+                  <div><label>频道端口</label><input type="number" id="argPort" value="31155" /></div>
+                </div>
+                <div class="form-grid-2 mt-8">
+                  <div><label>直连账号 (UserId)</label><input type="text" id="argUser" value="LAB115_ACCOUNT" /></div>
+                  <div><label>账号密码</label><input type="password" id="argPass" value="Lab115-Only-Test-9" /></div>
+                </div>
+
+                <details class="collapsible-card mt-12">
+                  <summary>高级 21 字段参数与命令行预览</summary>
+                  <div class="form-grid-4 mt-8">
+                    <div><label>[0] AppId</label><input type="text" id="argAppId" value="9" /></div>
+                    <div><label>[5] Screen</label><input type="text" id="argScreen" value="0" /></div>
+                    <div><label>[10] Build</label><input type="text" id="argBuild" value="2" /></div>
+                    <div><label>[17] Service</label><input type="text" id="argServiceId" value="0" /></div>
+                  </div>
+                  <div class="form-row mt-8">
+                    <label>[18] ChannelingCode</label>
+                    <input type="text" id="argChanneling" value="0" />
+                  </div>
+                  <pre class="code-output mt-8" id="settingsCmdPreview"></pre>
+                </details>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ===================== MODALS ===================== -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <!-- New Role Modal -->
+    <div class="modal-card hidden" id="modalNewRole">
+      <div class="modal-head">
+        <h3>新建角色</h3>
+        <button class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="form-row">
+        <label>所属账号</label>
+        <select id="gmNewRoleAcc"></select>
+      </div>
+      <div class="form-row">
+        <label>角色名 (2–16 字符)</label>
+        <input type="text" id="gmNewRoleName" placeholder="例如: SlayerTest2" />
+      </div>
+      <div class="switch-row mt-8">
+        <div><strong>初始化序章 7115 出生状态</strong><span>仅 Schema 9 生效</span></div>
+        <label class="switch"><input type="checkbox" id="gmNewRolePrologue" /><i></i></label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-secondary btn-sm-h" data-close-modal>取消</button>
+        <button class="btn-gold btn-sm-h" id="btnGmCreateRole">创建角色</button>
+      </div>
+    </div>
+
+    <!-- Account Actions Modal -->
+    <div class="modal-card hidden" id="modalAccount">
+      <div class="modal-head">
+        <h3>账号管理 (PBKDF2 60万轮)</h3>
+        <button class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="form-row">
+        <label>注册 / 校验账号名 (3–24 位 ASCII)</label>
+        <input type="text" id="gmNewAccUser" placeholder="例如: LabPlayer02" />
+      </div>
+      <div class="form-row">
+        <label>密码 (12–128 字节)</label>
+        <input type="password" id="gmNewAccPass" placeholder="至少 12 位密码" />
+      </div>
+      <div class="btn-row">
+        <button class="btn-gold btn-sm-h" id="btnGmCreateAcc">创建账号</button>
+        <button class="btn-secondary btn-sm-h" id="btnGmVerifyAcc">校验密码</button>
+      </div>
+      <hr class="modal-sep" />
+      <div class="form-row">
+        <label>重置已有账号密码</label>
+        <select id="gmResetAccId"></select>
+      </div>
+      <div class="form-row">
+        <input type="password" id="gmResetAccPass" placeholder="输入新密码 (12–128 字节)" />
+      </div>
+      <div class="modal-foot">
+        <button class="btn-secondary btn-sm-h" data-close-modal>关闭</button>
+        <button class="btn-gold-outline btn-sm-h" id="btnGmResetPass">重置密码</button>
+      </div>
+    </div>
+
+    <!-- Import MOD Modal -->
+    <div class="modal-card hidden" id="modalModImport">
+      <div class="modal-head">
+        <h3>导入 MOD 到仓库</h3>
+        <button class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="form-row">
+        <label>MOD 名称（留空自动取文件名）</label>
+        <input type="text" id="modImportName" placeholder="例如：高清剑魂立绘" />
+      </div>
+      <div class="form-row">
+        <label>分类</label>
+        <select id="modImportCategory">
+          <option value="npk">NPK 补丁 (ImagePacks2)</option>
+          <option value="sound">语音 / 音乐 (SoundPacks/Music)</option>
+          <option value="plugin">外置插件 (plugins/*.dll)</option>
+          <option value="patch">汉化 / PVF / 字体补丁</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label>备注说明</label>
+        <input type="text" id="modImportDesc" placeholder="可选" />
+      </div>
+      <div class="modal-foot">
+        <button class="btn-secondary btn-sm-h" data-close-modal>取消</button>
+        <button class="btn-gold-outline btn-sm-h" id="btnModImportFolder">选择目录导入</button>
+        <button class="btn-gold btn-sm-h" id="btnModImportFile">选择文件 / ZIP</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Host -->
+  <div class="toast-host" id="toastHost"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

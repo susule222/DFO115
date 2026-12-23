@@ -1,0 +1,29 @@
+[
+  {
+    "algorithm": "noekeon",
+    "key": "000102030405060708090a0b0c0d0e0f",
+    "plain": "00070e151c232a31383f464d545b6269",
+    "cipher": "a701aa34a5c58045f6bf31c7d03cfe74",
+    "setup": "0x146d97090",
+    "encrypt": "0x146d96c40",
+    "decrypt": "0x146d969e0"
+  },
+  {
+    "algorithm": "noekeon",
+    "key": "0102030405060708090a0b0c0d0e0f10",
+    "plain": "01080f161d242b323940474e555c636a",
+    "cipher": "6d281eda0ea0c3c6a0e6d821192fda3e",
+    "setup": "0x146d97090",
+    "encrypt": "0x146d96c40",
+    "decrypt": "0x146d969e0"
+  },
+  {
+    "algorithm": "noekeon",
+    "key": "4748494a4b4c4d4e4f50515253545556",
+    "plain": "474e555c636a71787f868d949ba2a9b0",
+    "cipher": "ae449937db76a17dfa9597a07f6643ad",
+    "setup": "0x146d97090",
+    "encrypt": "0x146d96c40",
+    "decrypt": "0x146d969e0"
+  }
+]

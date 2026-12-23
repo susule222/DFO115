@@ -1,0 +1,193 @@
+{
+  "total_lines": 41561,
+  "changed_curated": 67,
+  "changed_cn_exact": 1481,
+  "total_changed": 1548,
+  "skipped_fmt_mismatch": 357,
+  "skipped_tag_mismatch": 60,
+  "remaining_en_rows": 3136,
+  "packed_bytes": 1857388,
+  "roundtrip_ok": true,
+  "samples": [
+    {
+      "key": "136",
+      "src": "cn_exact",
+      "before": "He is a Slayer with a deformed, discolored hand, the infamous 'Ghost Hand' possessed by a ghost and ",
+      "after": "    鬼剑士也称‘鬼手’， 左手常戴着抑制鬼神的封印锁链。\\n    鬼剑士拥有神秘的鬼神力量和较强的暗属性抗性， 善用刀剑和钝器同时攻击多个敌人， 是近战型职业； 推荐穿戴重甲。\\n    当角色"
+    },
+    {
+      "key": "137",
+      "src": "cn_exact",
+      "before": "Fighter who has trained to strengthen a specific part of her body - fists, feet, shoulders, or shins",
+      "after": "    格斗家， 注重拳、 脚、 肩、 膝等身体部位锻炼并熟练运用它们攻击敌人！\\n    格斗家拥有良好的体力， 善长近攻和灵活的防守。 她们掌握着出神入化的摔技， 往往一招一式就可以抑制对手； 推"
+    },
+    {
+      "key": "138",
+      "src": "cn_exact",
+      "before": "The Gunner's dual gun fighting style can suppress enemies from a distance. He comes from Empyrean ac",
+      "after": "    生活在天界的神枪手， 是善于利用枪械击毙远距离敌人的战士！ 他们拥有高大的体格和健壮的臂膀， 但视力和体力却不如人类。\\n    神枪手熟悉各类枪械和重火武器的使用方法， 可以把火焰、 寒冰等"
+    },
+    {
+      "key": "139",
+      "src": "cn_exact",
+      "before": "The Mage is gifted with a mysterious power called Magic. She appears to be a Human girl, but is actu",
+      "after": "    魔法师是使用魔法力量攻击敌人的魔族！ 她们拥有俏丽可爱的外形， 无需学习便可以掌握初级的魔法， 能远程攻击大范围的敌人。\\n    魔法师的体力和防御力较弱， 但她们掌握的多种魔法技能弥补了她"
+    },
+    {
+      "key": "191",
+      "src": "cn_exact",
+      "before": "Win 1 match to obtain Vagabond 2.",
+      "after": "只要胜1场即可升为青铜1星。 "
+    },
+    {
+      "key": "241",
+      "src": "curated",
+      "before": "Key",
+      "after": "按键"
+    },
+    {
+      "key": "242",
+      "src": "curated",
+      "before": "Key",
+      "after": "按键"
+    },
+    {
+      "key": "265",
+      "src": "curated",
+      "before": "\\n  Error: Unknown error.266",
+      "after": "\\n  错误：未知错误。"
+    },
+    {
+      "key": "266",
+      "src": "curated",
+      "before": "%d %ss Purchased %s",
+      "after": "%d 个 %s 已购买 (%s)"
+    },
+    {
+      "key": "280",
+      "src": "cn_exact",
+      "before": "<< The message contains restricted characters. >>",
+      "after": "『包含无法使用的特殊字符』"
+    },
+    {
+      "key": "281",
+      "src": "cn_exact",
+      "before": "<< This message includes restricted words. ^^ >>",
+      "after": "包含无法使用的文字"
+    },
+    {
+      "key": "282",
+      "src": "cn_exact",
+      "before": "<< Party Chat is only available while in a Party. >>",
+      "after": "『组队聊天只能在队伍中才可使用』"
+    },
+    {
+      "key": "283",
+      "src": "cn_exact",
+      "before": "<< Guild Chat is only available when you are in a Guild. >>",
+      "after": "『公会聊天只能在加入公会后才可使用』"
+    },
+    {
+      "key": "425",
+      "src": "curated",
+      "before": " Fp",
+      "after": " 疲劳"
+    },
+    {
+      "key": "460",
+      "src": "cn_exact",
+      "before": "%s\\nLevel Requirement: %d",
+      "after": "%s\\n限%d级"
+    },
+    {
+      "key": "464",
+      "src": "curated",
+      "before": "Only up to 10 quests can be accepted at a time.",
+      "after": "同时最多只能接取 10 个任务。"
+    },
+    {
+      "key": "473",
+      "src": "cn_exact",
+      "before": "Avatar Bonus EXP:\\nYou receive bonus EXP while equipped with an Avatar item.\\nSingle Play: +2%%\\nTea",
+      "after": "装扮奖励经验值\\n穿戴装扮时， 可以获得额外经验值\\n单人游戏时 : 2%%的奖励经验\\n组队游戏时 : 5%%的奖励经验 "
+    },
+    {
+      "key": "475",
+      "src": "cn_exact",
+      "before": "You cannot attempt again because there is a user with 0 Fatigue Points.",
+      "after": "玩家或某队员的疲劳值为0， 无法再挑战或进入其他地下城， 疲劳值将在每日凌晨6点完全恢复"
+    },
+    {
+      "key": "535",
+      "src": "curated",
+      "before": "You must be at Level %d to enter %s.",
+      "after": "需达到 %d 级才能进入 %s。"
+    },
+    {
+      "key": "548",
+      "src": "curated",
+      "before": "[Cash]",
+      "after": "[点券]"
+    },
+    {
+      "key": "723",
+      "src": "cn_exact",
+      "before": "Your Fatigue Points have reached 0; you cannot enter any dungeons.",
+      "after": "玩家或某队员的疲劳值为0， 无法进入地下城， 疲劳值将在每日凌晨6点完全恢复"
+    },
+    {
+      "key": "724",
+      "src": "cn_exact",
+      "before": "Party Member %s's Fatigue Points have reached 0; you cannot enter any dungeons.",
+      "after": "队员[%s]的疲劳值为0， 无法进入地下城， 疲劳值将在每日凌晨6点完全恢复"
+    },
+    {
+      "key": "751",
+      "src": "curated",
+      "before": "You do not have enough Gold to repair this equipment.",
+      "after": "金币不足，无法修理该装备。"
+    },
+    {
+      "key": "759",
+      "src": "curated",
+      "before": "You are not in the condition to perform item compositions.",
+      "after": "当前状态无法进行道具合成。"
+    },
+    {
+      "key": "767",
+      "src": "cn_exact",
+      "before": "No inventory slot is available\\nfor the item. Empty 1 or more quick slots\\nor empty 1 or more equipm",
+      "after": "栏位空间不足。\\n请将快捷栏整理出一格以上的空间，\\n将装备、 消耗品、 材料\\n各整理出一格以上的空间后再次尝试。"
+    },
+    {
+      "key": "823",
+      "src": "curated",
+      "before": "   You are already in a Guild.",
+      "after": "   您已加入公会。"
+    },
+    {
+      "key": "843",
+      "src": "cn_exact",
+      "before": "It's Rebirth time! You receive 100% more dungeon and monster EXP while confetti is in effect.",
+      "after": "正在下雪， 系统将会奖励20%的经验值"
+    },
+    {
+      "key": "938",
+      "src": "cn_exact",
+      "before": "\\n<tstColor::COLOR_POPUP_LOW>Are you sure you want to remove this character from your Friends/Blocke",
+      "after": "\\n\\n<tstColor::COLOR_POPUP_LOW>确定要删除吗？ "
+    },
+    {
+      "key": "946",
+      "src": "cn_exact",
+      "before": "Guild Level 1  Fee: 100,000 Gold\\n-------------------------------------------\\nBeing a Guild Master ",
+      "after": "起始公会等级 : 1级\\n消耗金币 : 300000金币\\n------------------------------\\n确定要成为公会会长吗？\\n公会会长要拥有非凡的领导力和责任心带领好整个公会。"
+    },
+    {
+      "key": "948",
+      "src": "cn_exact",
+      "before": "Guild Level 2  Fee: 300,000 Gold\\n-------------------------------------------\\n    Are you sure you ",
+      "after": "公会等级升级为2级，\\n消耗金币 : 300万金币\\n------------------------------\\n确定要升级公会吗？"
+    }
+  ]
+}

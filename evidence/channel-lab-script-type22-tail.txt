@@ -1,0 +1,9 @@
+#PVF_File
+[dungeon]
+`[elven_guard]`
+`Local115 Lab` 1 2
+[/dungeon]
+[server]
+1
+1 `Local115 Lab` 22 `[elven_guard]` 10 0 0 0 0 0 0 0 0 0 0 ``
+[/server]

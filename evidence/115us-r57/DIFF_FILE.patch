@@ -1,0 +1,1573 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -136,3 +136,11 @@
+ target_compile_definitions(dfo115_desktop_client PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+ target_compile_options(dfo115_desktop_client PRIVATE /W4 /WX /EHsc /utf-8 /guard:cf)
+ target_link_options(dfo115_desktop_client PRIVATE /guard:cf)
++
++add_executable(dfo115_native_skill_tree_selftest tests/native_skill_tree_selftest.cpp src/store.cpp)
++set_property(TARGET dfo115_native_skill_tree_selftest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
++target_compile_features(dfo115_native_skill_tree_selftest PRIVATE cxx_std_20)
++target_compile_definitions(dfo115_native_skill_tree_selftest PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
++target_compile_options(dfo115_native_skill_tree_selftest PRIVATE /W4 /WX /EHsc /utf-8 /guard:cf)
++target_link_options(dfo115_native_skill_tree_selftest PRIVATE /guard:cf)
++target_link_libraries(dfo115_native_skill_tree_selftest PRIVATE Bcrypt Winsqlite3)
+--- a/src/native_login_wire.hpp
++++ b/src/native_login_wire.hpp
+@@ -45,10 +45,11 @@
+     const bool cast5_slot1=id==1 || id==15 || id==29;
+     const bool xtea_slot0=id==1554 || id==14 || id==28 || id==42;
+     const bool aes_slot4=id==4 || id==46;
++    const bool blowfish_slot7=id==35 || id==623 || id==483;
+     const bool le_slot8=id==8 || id==848 || id==36;
+-    const bool area_slot9=id==23 || id==37;
++    const bool area_slot9=id==23 || id==37 || id==331;
+     const bool multi2_slot13=id==433 || id==13 || id==27;
+-    if(!xtea_slot0 && !cast5_slot1 && !multi2_slot13 && !rc6_slot2 && !xor_slot10 && !combat_slot11 && !twofish_slot3 && !area_slot9 && !le_slot8 && id!=5 && id!=684 && !aes_slot4 && id!=35 && id!=623 && id!=124 && id!=2826 && id!=19)throw std::runtime_error("unsupported native opcode");
++    if(!xtea_slot0 && !cast5_slot1 && !multi2_slot13 && !rc6_slot2 && !xor_slot10 && !combat_slot11 && !twofish_slot3 && !area_slot9 && !le_slot8 && !blowfish_slot7 && id!=5 && id!=684 && !aes_slot4 && id!=124 && id!=2826 && id!=19)throw std::runtime_error("unsupported native opcode");
+     const std::size_t align=xtea_slot0 || rc6_slot2 || area_slot9 || id==684 || id==124 || id==2826 || aes_slot4 || twofish_slot3?16:xor_slot10?4:8;
+     if(input.size()>65536 || (!encrypt && input.size()%align))
+         throw std::runtime_error("native login payload bounds");
+@@ -83,7 +84,7 @@
+         }else if(twofish_slot3){
+             const twofish::Cipher c(seed.subspan(92,32));
+             if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
+-        }else if(id==35 || id==623){
++        }else if(blowfish_slot7){
+             const blowfish::Cipher c(seed.subspan(166,56));
+             if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
+         }else if(combat_slot11){
+--- a/src/native_skills_layout.hpp
++++ b/src/native_skills_layout.hpp
+@@ -11,7 +11,7 @@
+ namespace dfo115::native_skills {
+ using byte=std::uint8_t;
+ using Bytes=std::vector<byte>;
+-struct Skill { unsigned id,rank,slot=65535; };
++struct Skill { unsigned id,rank,slot=65535; Bytes commands{}; };
+ struct Tree { unsigned sp{},tp{},flag{};std::vector<Skill> skills; };
+ namespace detail {
+ inline void varint(Bytes& out,unsigned value){
+@@ -52,6 +52,7 @@
+             if(skill.slot!=65535){if(slots[skill.slot])throw std::runtime_error("duplicate skill slot");slots[skill.slot]=true;}
+             seen[skill.id]=true;Bytes row;
+             detail::scalar(row,1,skill.slot);detail::scalar(row,2,skill.id);detail::scalar(row,3,skill.rank);
++            for(const auto cmd:skill.commands)detail::scalar(row,4,cmd);
+             detail::nested(pb,3,row);
+         }
+         detail::scalar(pb,4,tree.flag); // generated serializer order; VP fields5/6 absent
+--- a/src/native_skills_mutation.hpp
++++ b/src/native_skills_mutation.hpp
+@@ -0,0 +1,170 @@
++#pragma once
++// 115US 2.38.8.22 verified skill-tree mutation wire decoders & ACK encoders:
++// - CMD/ACK 29  (BUY_SKILL: sender 0x145a083e0 / 0x145fdfd0a, ACK 0x14535b5f0)
++// - CMD/ACK 483 (SKILL_INIT / Reset: sender 0x14571bf7a, ACK 0x1456e9270)
++// - CMD/ACK 28  (MOVE_SKILL: ACK 0x14535e310)
++// - CMD/ACK 331 (CUSTOMIZE_SKILL: sender 0x145fe75da, ACK 0x145388b70)
++#include "native_skills_layout.hpp"
++#include <array>
++#include <cstdint>
++#include <map>
++#include <optional>
++#include <span>
++#include <stdexcept>
++#include <vector>
++
++namespace dfo115::native_skills_mutation {
++using byte = std::uint8_t;
++using Bytes = std::vector<byte>;
++
++struct BuyEntry {
++    std::uint16_t id{};
++    byte refund{}; // 0 = learn/upgrade, 1 = refund/decrease
++    byte delta{};
++};
++
++struct BuyRequest {
++    byte tree{}; // 0 or 1 (wire 0xff normalized to 0)
++    std::vector<BuyEntry> entries;
++    byte flag0{};
++    byte flag1{};
++};
++
++inline std::optional<BuyRequest> decode_buy_skill(std::span<const byte> p) noexcept {
++    if (p.size() < 6) return std::nullopt;
++    BuyRequest r{};
++    r.tree = (p[0] == 0xff) ? byte{0} : p[0];
++    if (r.tree > 1) return std::nullopt;
++    const std::size_t n = p[1];
++    const std::size_t end = 2 + n * 4;
++    if (n == 0 || n > 128 || p.size() < end + 1) return std::nullopt;
++    r.entries.reserve(n);
++    for (std::size_t i = 2; i < end; i += 4) {
++        const auto id = static_cast<std::uint16_t>(
++            static_cast<unsigned>(p[i]) | (static_cast<unsigned>(p[i + 1]) << 8));
++        const byte refund = p[i + 2];
++        const byte delta = p[i + 3];
++        if (id == 0 || id == 0xffff || delta == 0 || refund > 1) return std::nullopt;
++        r.entries.push_back({id, refund, delta});
++    }
++    r.flag0 = p[end];
++    r.flag1 = (end + 1 < p.size()) ? p[end + 1] : byte{0};
++    return r;
++}
++
++// Verified against 2.38.8.22 ACK29 (0x14535b5f0..0x14535bf8f):
++// u8(1), u8(tree), u16(sp), u16(tp), u8(count),
++// count * (u8(slot), u16(id), u8(rank), u8(0)), u8(0), u8(0), u8(0).
++inline Bytes encode_buy_skill_ack(byte tree, std::uint16_t sp, std::uint16_t tp,
++                                  std::span<const native_skills::Skill> changed) {
++    if (tree > 1 || changed.size() > 255) throw std::runtime_error("invalid ACK29 shape");
++    Bytes p;
++    p.reserve(10 + changed.size() * 5);
++    p.push_back(1);
++    p.push_back(tree);
++    p.push_back(static_cast<byte>(sp));
++    p.push_back(static_cast<byte>(sp >> 8));
++    p.push_back(static_cast<byte>(tp));
++    p.push_back(static_cast<byte>(tp >> 8));
++    p.push_back(static_cast<byte>(changed.size()));
++    for (const auto& s : changed) {
++        const unsigned slot = (s.slot == 65535u) ? 255u : s.slot;
++        if (slot > 255u || s.id == 0 || s.id >= 65535u || s.rank > 255u)
++            throw std::runtime_error("invalid ACK29 skill entry");
++        p.push_back(static_cast<byte>(slot));
++        p.push_back(static_cast<byte>(s.id));
++        p.push_back(static_cast<byte>(s.id >> 8));
++        p.push_back(static_cast<byte>(s.rank));
++        p.push_back(0); // no inline command override
++    }
++    p.push_back(0); // [rbp-0x30]
++    p.push_back(0); // [rbp-0x21] VP intension count 0
++    p.push_back(0); // [rbp-0x20] VP variation count 0
++    return p;
++}
++
++inline Bytes encode_buy_skill_refusal(std::uint16_t code = 1) {
++    return {0, static_cast<byte>(code), static_cast<byte>(code >> 8)};
++}
++
++struct SkillInitRequest {
++    byte tree{};
++    byte mode{};
++    byte reason{};
++};
++
++// Verified against 2.38.8.22 CMD483 sender 0x14571bf7a: u8(tree), u8(1), u8(7).
++inline std::optional<SkillInitRequest> decode_skill_init(std::span<const byte> p) noexcept {
++    if (p.size() < 3) return std::nullopt;
++    const byte tree = (p[0] == 0xff) ? byte{0} : p[0];
++    if (tree > 1) return std::nullopt;
++    return SkillInitRequest{tree, p[1], p[2]};
++}
++
++// Verified against 2.38.8.22 ACK483 handler 0x1456e9270: u8(1), u8(tree), u8(silent=0).
++inline Bytes encode_skill_init_ack(byte tree, byte silent = 0) {
++    if (tree > 1) throw std::runtime_error("invalid ACK483 tree");
++    return {1, tree, silent};
++}
++
++struct SkillMoveRequest {
++    byte tree{};
++    byte from{};
++    byte to{};
++};
++
++// Verified against 2.38.8.22 CMD28: u8(tree), u8(from), u8(to), 4x 0xff marker.
++inline std::optional<SkillMoveRequest> decode_skill_move(std::span<const byte> p) noexcept {
++    if (p.size() < 7) return std::nullopt;
++    const byte tree = (p[0] == 0xff) ? byte{0} : p[0];
++    if (tree > 1) return std::nullopt;
++    if (p[3] != 0xff || p[4] != 0xff || p[5] != 0xff || p[6] != 0xff) return std::nullopt;
++    const byte from = p[1], to = p[2];
++    if (from == 255 || to == 255 || from == to) return std::nullopt;
++    return SkillMoveRequest{tree, from, to};
++}
++
++inline Bytes encode_skill_move_ack(const SkillMoveRequest& r) {
++    return {1, r.tree, r.from, r.to};
++}
++
++inline bool valid_skill_command(std::span<const byte> keys) noexcept {
++    if (keys.size() > 5) return false;
++    if (keys.empty()) return true;
++    for (std::size_t i = 0; i < keys.size(); ++i) {
++        const byte v = keys[i];
++        if (i + 1 == keys.size()) {
++            const bool trigger = (v == 4 || v == 5 || v == 6 || v == 8);
++            const bool single_bad = (i == 0 && (v == 5 || v == 6));
++            return trigger && !single_bad;
++        }
++        if (v > 12 || (v >= 4 && v <= 8)) return false;
++    }
++    return false;
++}
++
++// Verified against 2.38.8.22 CMD331 sender 0x145fe75da:
++// u8 count, then count * (u16 skill_id, u8 len, len bytes).
++inline std::optional<std::map<std::uint16_t, Bytes>> decode_skill_commands(std::span<const byte> p) {
++    if (p.empty()) return std::nullopt;
++    std::map<std::uint16_t, Bytes> rows;
++    std::size_t off = 1;
++    for (unsigned i = 0; i < p[0]; ++i) {
++        if (p.size() - off < 3) return std::nullopt;
++        const auto id = static_cast<std::uint16_t>(
++            static_cast<unsigned>(p[off]) | (static_cast<unsigned>(p[off + 1]) << 8));
++        const std::size_t n = p[off + 2];
++        off += 3;
++        if (id == 0 || id == 0xffff || rows.contains(id) || n > p.size() - off) return std::nullopt;
++        const auto seq = p.subspan(off, n);
++        if (!valid_skill_command(seq)) return std::nullopt;
++        rows.emplace(id, Bytes(seq.begin(), seq.end()));
++        off += n;
++    }
++    for (std::size_t i = off; i < p.size(); ++i)
++        if (p[i] != 0) return std::nullopt;
++    return rows;
++}
++
++inline Bytes encode_skill_commands_ack() { return {1}; }
++} // namespace dfo115::native_skills_mutation
+--- a/src/store.hpp
++++ b/src/store.hpp
+@@ -2,11 +2,13 @@
+ #include <cstdint>
+ #include <array>
+ #include <filesystem>
++#include <map>
+ #include <mutex>
+ #include <optional>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
++#include <tuple>
+ #include <utility>
+ #include <vector>
+ 
+@@ -229,6 +231,44 @@
+         }
+     };
+     using ReplaySlots=std::array<ReplayBar,2>;
++    struct SkillTreeError : std::runtime_error { using std::runtime_error::runtime_error; };
++    struct SkillProfile {
++        std::uint8_t job{};
++        std::uint8_t adv{};
++        std::uint8_t awakening{};
++        bool operator==(const SkillProfile&) const = default;
++    };
++    struct SkillRow {
++        std::uint16_t id{};
++        std::uint8_t rank{};
++        std::uint16_t slot{65535};
++        std::vector<std::uint8_t> commands{};
++        bool operator==(const SkillRow&) const = default;
++    };
++    struct SkillBankState {
++        std::uint16_t sp{};
++        std::uint16_t tp{};
++        std::int64_t revision{};
++        std::vector<SkillRow> skills;
++        bool operator==(const SkillBankState&) const = default;
++    };
++    using SkillTreePair = std::array<SkillBankState, 2>;
++    struct SkillLearnResult {
++        SkillTreePair trees;
++        std::vector<SkillRow> changed;
++    };
++    SkillProfile skill_profile(std::int64_t account, std::int64_t role);
++    SkillProfile set_skill_profile(std::int64_t account, std::int64_t role, SkillProfile profile);
++    SkillTreePair load_skill_trees(std::int64_t account, std::int64_t role, unsigned level);
++    SkillLearnResult apply_skill_purchase(std::int64_t account, std::int64_t role, unsigned level,
++        std::uint8_t bank, const std::vector<std::tuple<std::uint16_t, std::uint8_t, std::uint8_t>>& entries);
++    SkillTreePair reset_skill_tree(std::int64_t account, std::int64_t role, unsigned level, std::uint8_t bank);
++    SkillTreePair move_skill_slot(std::int64_t account, std::int64_t role, unsigned level,
++        std::uint8_t bank, std::uint8_t from, std::uint8_t to);
++    SkillTreePair save_skill_commands(std::int64_t account, std::int64_t role, unsigned level,
++        std::uint8_t bank, const std::map<std::uint16_t, std::vector<std::uint8_t>>& cmds);
++    SkillTreePair grant_skill_level_sp(std::int64_t account, std::int64_t role,
++        unsigned old_level, unsigned new_level);
+     ReplaySlots replay_slots(std::int64_t account,std::int64_t role);
+     std::optional<ReplayBar> move_replay_skill(std::int64_t account,std::int64_t role,
+         const NativeBirth& active,unsigned bank,unsigned source,unsigned dest,ReplayBar expected);
+--- a/src/store.cpp
++++ b/src/store.cpp
+@@ -1,5 +1,6 @@
+ #include "store.hpp"
+ #include "native_replay_profile.hpp"
++#include "native_skill_catalog.hpp"
+ #include "room_events.hpp"
+ #include "native_item_effects.hpp"
+ #include <windows.h>
+@@ -61,11 +62,22 @@
+     template<std::size_t N> void bind_blob(int i, const std::array<unsigned char, N>& v) {
+         expect(db_, sqlite3_bind_blob(stmt_, i, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT));
+     }
++    void bind_bytes(int i, const std::vector<std::uint8_t>& v) {
++        static constexpr std::uint8_t empty = 0;
++        expect(db_, sqlite3_bind_blob(stmt_, i, v.empty() ? &empty : v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT));
++    }
+     std::int64_t number(int i) const { return sqlite3_column_int64(stmt_, i); }
+     std::string str(int i) const {
+         const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt_, i));
+         if (!text) throw std::runtime_error("unexpected NULL text");
+         return {text, static_cast<std::size_t>(sqlite3_column_bytes(stmt_, i))};
++    }
++    std::vector<std::uint8_t> read_bytes(int i) const {
++        const int n = sqlite3_column_bytes(stmt_, i);
++        if (n <= 0) return {};
++        const auto* bytes = static_cast<const std::uint8_t*>(sqlite3_column_blob(stmt_, i));
++        if (!bytes) return {};
++        return {bytes, bytes + n};
+     }
+     template<std::size_t N> void read_blob(int i, std::array<unsigned char, N>& out) const {
+         const auto* bytes = static_cast<const unsigned char*>(sqlite3_column_blob(stmt_, i));
+@@ -1650,5 +1662,401 @@
+     tx.commit();return out;
+ }
+ 
+-}
+-
++namespace {
++void ensure_skill_tree_tables(sqlite3* db) {
++    exec(db, "CREATE TABLE IF NOT EXISTS native_skill_profiles("
++             "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
++             "job INTEGER NOT NULL CHECK(job BETWEEN 0 AND 17),"
++             "adv INTEGER NOT NULL CHECK(adv BETWEEN 0 AND 5),"
++             "awakening INTEGER NOT NULL CHECK(awakening BETWEEN 0 AND 3))");
++    exec(db, "CREATE TABLE IF NOT EXISTS native_skill_trees("
++             "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
++             "bank INTEGER NOT NULL CHECK(bank IN(0,1)),"
++             "sp INTEGER NOT NULL CHECK(sp BETWEEN 0 AND 65535),"
++             "tp INTEGER NOT NULL CHECK(tp BETWEEN 0 AND 65535),"
++             "revision INTEGER NOT NULL CHECK(revision>0),"
++             "PRIMARY KEY(role,bank))");
++    exec(db, "CREATE TABLE IF NOT EXISTS native_skill_entries("
++             "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
++             "bank INTEGER NOT NULL CHECK(bank IN(0,1)),"
++             "skill_id INTEGER NOT NULL CHECK(skill_id BETWEEN 1 AND 65534),"
++             "rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 255),"
++             "slot INTEGER NOT NULL CHECK((slot BETWEEN 0 AND 254) OR slot=65535),"
++             "commands BLOB NOT NULL,"
++             "PRIMARY KEY(role,bank,skill_id))");
++}
++
++void check_skill_owner(sqlite3* db, std::int64_t account, std::int64_t role) {
++    if (!get_role(db, account, role)) throw Store::SkillTreeError("role ownership mismatch");
++}
++
++Store::SkillProfile read_skill_profile_locked(sqlite3* db, std::int64_t role) {
++    if (!one(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_skill_profiles'"))
++        return Store::SkillProfile{0, 0, 0};
++    Statement q(db, "SELECT job,adv,awakening FROM native_skill_profiles WHERE role=?");
++    q.number(1, role);
++    if (!q.next()) return Store::SkillProfile{0, 0, 0};
++    return {
++        static_cast<std::uint8_t>(q.number(0)),
++        static_cast<std::uint8_t>(q.number(1)),
++        static_cast<std::uint8_t>(q.number(2))
++    };
++}
++
++Store::SkillBankState make_default_skill_bank(sqlite3* db, std::int64_t role, unsigned bank,
++                                              const Store::SkillProfile& profile, unsigned level) {
++    namespace cat = dfo115::native_skill_catalog;
++    Store::SkillBankState state{};
++    state.sp = cat::cumulative_sp(level);
++    state.tp = 0;
++    state.revision = 1;
++    std::array<bool, 256> used{};
++    // Preserve legacy replay_7115_bar hotbar slots for Male Slayer if present.
++    std::optional<Store::ReplayBar> legacy_bar;
++    if (profile.job == 0 && bank < 2) {
++        try {
++            if (one(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_bar'")) {
++                const auto bars = read_slots7115(db, role);
++                legacy_bar = bars[bank];
++            } else {
++                legacy_bar = Store::ReplayBar{};
++            }
++        } catch (...) {
++            legacy_bar = Store::ReplayBar{};
++        }
++    }
++    const auto grants = cat::initial_skills(profile.job, profile.adv);
++    auto alloc_slot = [&](bool prefer_bar) -> std::uint16_t {
++        if (prefer_bar) {
++            for (unsigned s = 0; s < 14; ++s) {
++                if (!used[s]) { used[s] = true; return static_cast<std::uint16_t>(s); }
++            }
++        }
++        for (unsigned s = 14; s < 255; ++s) {
++            if (!used[s]) { used[s] = true; return static_cast<std::uint16_t>(s); }
++        }
++        return 65535;
++    };
++    if (legacy_bar) {
++        used[legacy_bar->upper] = true;
++        used[legacy_bar->hard] = true;
++    }
++    for (const auto& [sid, rank] : grants) {
++        std::uint16_t slot = 65535;
++        if (legacy_bar && sid == 46) slot = static_cast<std::uint16_t>(legacy_bar->upper);
++        else if (legacy_bar && sid == 5) slot = static_cast<std::uint16_t>(legacy_bar->hard);
++        else if (const auto* def = cat::find_skill(profile.job, sid); def && def->active()) {
++            // Put non-preset active starter skills on book/hotbar cleanly (exclude SkillPreset 452/etc).
++            const bool is_common_utility = (sid == 169 || sid == 190 || sid == 452 || sid == 504 || sid == 505);
++            slot = is_common_utility ? std::uint16_t{65535} : alloc_slot(!legacy_bar.has_value());
++        }
++        state.skills.push_back({sid, rank, slot, {}});
++    }
++    return state;
++}
++
++void write_skill_bank_locked(sqlite3* db, std::int64_t role, unsigned bank, const Store::SkillBankState& state) {
++    Statement hdr(db, "INSERT INTO native_skill_trees(role,bank,sp,tp,revision) VALUES(?,?,?,?,?) "
++                      "ON CONFLICT(role,bank) DO UPDATE SET sp=excluded.sp,tp=excluded.tp,revision=excluded.revision");
++    hdr.number(1, role); hdr.number(2, bank); hdr.number(3, state.sp); hdr.number(4, state.tp); hdr.number(5, state.revision);
++    hdr.write();
++    Statement del(db, "DELETE FROM native_skill_entries WHERE role=? AND bank=?");
++    del.number(1, role); del.number(2, bank); del.write();
++    for (const auto& row : state.skills) {
++        Statement ins(db, "INSERT INTO native_skill_entries(role,bank,skill_id,rank,slot,commands) VALUES(?,?,?,?,?,?)");
++        ins.number(1, role); ins.number(2, bank); ins.number(3, row.id);
++        ins.number(4, row.rank); ins.number(5, row.slot); ins.bind_bytes(6, row.commands);
++        ins.write();
++    }
++}
++
++Store::SkillBankState load_or_init_skill_bank_locked(sqlite3* db, std::int64_t role, unsigned bank,
++                                                     const Store::SkillProfile& profile, unsigned level) {
++    ensure_skill_tree_tables(db);
++    Statement q(db, "SELECT sp,tp,revision FROM native_skill_trees WHERE role=? AND bank=?");
++    q.number(1, role); q.number(2, bank);
++    if (!q.next()) {
++        auto fresh = make_default_skill_bank(db, role, bank, profile, level);
++        write_skill_bank_locked(db, role, bank, fresh);
++        return fresh;
++    }
++    Store::SkillBankState out{};
++    out.sp = static_cast<std::uint16_t>(q.number(0));
++    out.tp = static_cast<std::uint16_t>(q.number(1));
++    out.revision = q.number(2);
++    Statement rows(db, "SELECT skill_id,rank,slot,commands FROM native_skill_entries WHERE role=? AND bank=? ORDER BY skill_id");
++    rows.number(1, role); rows.number(2, bank);
++    while (rows.next()) {
++        out.skills.push_back({
++            static_cast<std::uint16_t>(rows.number(0)),
++            static_cast<std::uint8_t>(rows.number(1)),
++            static_cast<std::uint16_t>(rows.number(2)),
++            rows.read_bytes(3)
++        });
++    }
++    return out;
++}
++
++Store::SkillTreePair load_both_skill_banks_locked(sqlite3* db, std::int64_t role,
++                                                  const Store::SkillProfile& profile, unsigned level) {
++    return {
++        load_or_init_skill_bank_locked(db, role, 0, profile, level),
++        load_or_init_skill_bank_locked(db, role, 1, profile, level)
++    };
++}
++} // namespace
++
++Store::SkillProfile Store::skill_profile(std::int64_t account, std::int64_t role) {
++    const std::scoped_lock lock(mu_); Transaction tx(db_);
++    check_skill_owner(db_, account, role);
++    const auto out = read_skill_profile_locked(db_, role);
++    tx.commit();
++    return out;
++}
++
++Store::SkillProfile Store::set_skill_profile(std::int64_t account, std::int64_t role, SkillProfile profile) {
++    if (profile.job > 17 || profile.adv > 5 || profile.awakening > 3)
++        throw SkillTreeError("invalid skill profile");
++    const std::scoped_lock lock(mu_); Transaction tx(db_);
++    check_skill_owner(db_, account, role);
++    ensure_skill_tree_tables(db_);
++    Statement q(db_, "INSERT INTO native_skill_profiles(role,job,adv,awakening) VALUES(?,?,?,?) "
++                     "ON CONFLICT(role) DO UPDATE SET job=excluded.job,adv=excluded.adv,awakening=excluded.awakening");
++    q.number(1, role); q.number(2, profile.job); q.number(3, profile.adv); q.number(4, profile.awakening);
++    q.write();
++    tx.commit();
++    return profile;
++}
++
++Store::SkillTreePair Store::load_skill_trees(std::int64_t account, std::int64_t role, unsigned level) {
++    if (level < 1 || level > 115) throw SkillTreeError("invalid skill owner level");
++    const std::scoped_lock lock(mu_); Transaction tx(db_);
++    check_skill_owner(db_, account, role);
++    const auto profile = read_skill_profile_locked(db_, role);
++    auto out = load_both_skill_banks_locked(db_, role, profile, level);
++    tx.commit();
++    return out;
++}
++
++Store::SkillLearnResult Store::apply_skill_purchase(
++    std::int64_t account, std::int64_t role, unsigned level, std::uint8_t bank,
++    const std::vector<std::tuple<std::uint16_t, std::uint8_t, std::uint8_t>>& entries) {
++    namespace cat = dfo115::native_skill_catalog;
++    if (level < 1 || level > 115 || bank > 1 || entries.empty())
++        throw SkillTreeError("invalid skill purchase arguments");
++    const std::scoped_lock lock(mu_); Transaction tx(db_);
++    check_skill_owner(db_, account, role);
++    const auto profile = read_skill_profile_locked(db_, role);
++    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
++    auto& tree = trees[bank];
++
++    std::map<std::uint16_t, std::uint8_t> floor_ranks;
++    for (const auto& [sid, rank] : cat::initial_skills(profile.job, profile.adv))
++        floor_ranks[sid] = rank;
++
++    std::map<std::uint16_t, std::uint8_t> known;
++    std::map<std::uint16_t, std::uint16_t> slots;
++    std::map<std::uint16_t, std::vector<std::uint8_t>> cmds;
++    for (const auto& r : tree.skills) {
++        known[r.id] = r.rank;
++        slots[r.id] = r.slot;
++        cmds[r.id] = r.commands;
++    }
++
++    int sp = static_cast<int>(tree.sp);
++    std::map<std::uint16_t, bool> seen;
++    std::vector<std::uint16_t> newly_learned;
++    std::vector<std::uint16_t> changed_ids;
++    changed_ids.reserve(entries.size());
++
++    for (const auto& [sid, refund, delta] : entries) {
++        if (sid == 0 || sid == 0xffff || delta == 0 || refund > 1 || seen[sid])
++            throw SkillTreeError("invalid skill mutation entry");
++        const auto* def = cat::find_skill(profile.job, sid);
++        if (!def) throw SkillTreeError("skill not in job catalog");
++        seen[sid] = true;
++        const int cur = known.contains(sid) ? static_cast<int>(known[sid]) : 0;
++        const int floor_lv = floor_ranks.contains(sid) ? static_cast<int>(floor_ranks[sid]) : 0;
++        if (refund == 1) {
++            const int target = cur - static_cast<int>(delta);
++            if (target < floor_lv || target < 0)
++                throw SkillTreeError("cannot refund below initial skill rank");
++            for (int lv = cur; lv > target; --lv) {
++                // Refunding uses the same per-rank SP cost; allow refund even if level check would fail.
++                int price = (lv == 1) ? def->cost_first : def->cost_next;
++                if (cat::is_steal_skill(*def, profile.adv, profile.awakening) && def->steal_pct > 0) {
++                    const int scaled = static_cast<int>(static_cast<float>(def->steal_pct) * 0.01f * static_cast<float>(price));
++                    price = scaled < 1 ? 1 : scaled;
++                }
++                sp += price;
++                if (sp > 65535) throw SkillTreeError("SP refund overflow");
++            }
++            if (target == 0) {
++                known.erase(sid);
++                slots.erase(sid);
++                cmds.erase(sid);
++            } else {
++                known[sid] = static_cast<std::uint8_t>(target);
++            }
++        } else {
++            const int target = cur + static_cast<int>(delta);
++            if (target > 255) throw SkillTreeError("skill rank overflow");
++            for (int lv = cur + 1; lv <= target; ++lv) {
++                const auto cost = cat::rank_cost(*def, static_cast<int>(level), profile.adv, profile.awakening, lv, known);
++                if (!cost) throw SkillTreeError("skill rank ineligible or prerequisite unmet");
++                sp -= *cost;
++                if (sp < 0) throw SkillTreeError("not enough SP");
++            }
++            if (cur == 0 && target > 0) newly_learned.push_back(sid);
++            known[sid] = static_cast<std::uint8_t>(target);
++            if (!slots.contains(sid)) slots[sid] = 65535;
++        }
++        changed_ids.push_back(sid);
++    }
++
++    // Post-mutation prerequisite check (prevents refunding a prerequisite of a still-learned skill).
++    for (const auto& [sid, rank] : known) {
++        if (rank == 0) continue;
++        const auto* def = cat::find_skill(profile.job, sid);
++        if (!def) continue;
++        // Initial floor grants never fail prerequisite check if still at floor.
++        if (floor_ranks.contains(sid) && rank <= floor_ranks[sid]) continue;
++        for (std::size_t i = 0; i < 2; ++i) {
++            if (def->pre_id[i] == 0) continue;
++            const auto it = known.find(def->pre_id[i]);
++            if (it == known.end() || it->second < def->pre_lv[i])
++                throw SkillTreeError("refund violates learned skill prerequisite");
++        }
++    }
++
++    // Auto-slot newly learned active skills into free hotbar slots 0..13 (or book 14..254).
++    std::array<bool, 256> used{};
++    for (const auto& [sid, sl] : slots) {
++        if (sl < 255) used[sl] = true;
++    }
++    for (const auto sid : newly_learned) {
++        const auto* def = cat::find_skill(profile.job, sid);
++        if (!def || !def->active()) continue;
++        if (slots[sid] < 14) continue;
++        std::uint16_t assigned = 65535;
++        for (unsigned s = 0; s < 14; ++s) {
++            if (!used[s]) { used[s] = true; assigned = static_cast<std::uint16_t>(s); break; }
++        }
++        if (assigned == 65535) {
++            for (unsigned s = 14; s < 255; ++s) {
++                if (!used[s]) { used[s] = true; assigned = static_cast<std::uint16_t>(s); break; }
++            }
++        }
++        slots[sid] = assigned;
++    }
++
++    tree.sp = static_cast<std::uint16_t>(sp);
++    tree.revision = next_revision(tree.revision);
++    tree.skills.clear();
++    for (const auto& [sid, rank] : known) {
++        if (rank == 0) continue;
++        tree.skills.push_back({sid, rank, slots.contains(sid) ? slots[sid] : std::uint16_t{65535},
++                               cmds.contains(sid) ? cmds[sid] : std::vector<std::uint8_t>{}});
++    }
++    write_skill_bank_locked(db_, role, bank, tree);
++
++    std::vector<SkillRow> changed;
++    changed.reserve(changed_ids.size());
++    for (const auto sid : changed_ids) {
++        if (known.contains(sid) && known[sid] > 0) {
++            changed.push_back({sid, known[sid], slots.contains(sid) ? slots[sid] : std::uint16_t{65535}, {}});
++        } else {
++            changed.push_back({sid, 0, 65535, {}});
++        }
++    }
++    tx.commit();
++    return {trees, changed};
++}
++
++Store::SkillTreePair Store::reset_skill_tree(std::int64_t account, std::int64_t role, unsigned level, std::uint8_t bank) {
++    if (level < 1 || level > 115 || bank > 1) throw SkillTreeError("invalid skill reset arguments");
++    const std::scoped_lock lock(mu_); Transaction tx(db_);
++    check_skill_owner(db_, account, role);
++    const auto profile = read_skill_profile_locked(db_, role);
++    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
++    const auto next_rev = next_revision(trees[bank].revision);
++    trees[bank] = make_default_skill_bank(db_, role, bank, profile, level);
++    trees[bank].revision = next_rev;
++    write_skill_bank_locked(db_, role, bank, trees[bank]);
++    tx.commit();
++    return trees;
++}
++
++Store::SkillTreePair Store::move_skill_slot(std::int64_t account, std::int64_t role, unsigned level,
++                                            std::uint8_t bank, std::uint8_t from, std::uint8_t to) {
++    namespace cat = dfo115::native_skill_catalog;
++    if (level < 1 || level > 115 || bank > 1 || from == 255 || to == 255 || from == to)
++        throw SkillTreeError("invalid skill slot move arguments");
++    const std::scoped_lock lock(mu_); Transaction tx(db_);
++    check_skill_owner(db_, account, role);
++    const auto profile = read_skill_profile_locked(db_, role);
++    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
++    auto& tree = trees[bank];
++    SkillRow* src_row = nullptr;
++    SkillRow* dst_row = nullptr;
++    for (auto& r : tree.skills) {
++        if (r.slot == from) src_row = &r;
++        if (r.slot == to) dst_row = &r;
++    }
++    if (!src_row) throw SkillTreeError("source skill slot is empty");
++    if (const auto* def = cat::find_skill(profile.job, src_row->id); def && !def->active())
++        throw SkillTreeError("passive skill cannot occupy shortcut");
++    if (dst_row) {
++        if (const auto* def = cat::find_skill(profile.job, dst_row->id); def && !def->active())
++            throw SkillTreeError("passive skill cannot occupy shortcut");
++        dst_row->slot = from;
++    }
++    src_row->slot = to;
++    tree.revision = next_revision(tree.revision);
++    write_skill_bank_locked(db_, role, bank, tree);
++    tx.commit();
++    return trees;
++}
++
++Store::SkillTreePair Store::save_skill_commands(std::int64_t account, std::int64_t role, unsigned level,
++                                                std::uint8_t bank, const std::map<std::uint16_t, std::vector<std::uint8_t>>& cmds) {
++    if (level < 1 || level > 115 || bank > 1) throw SkillTreeError("invalid skill command arguments");
++    const std::scoped_lock lock(mu_); Transaction tx(db_);
++    check_skill_owner(db_, account, role);
++    const auto profile = read_skill_profile_locked(db_, role);
++    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
++    auto& tree = trees[bank];
++    for (const auto& [sid, seq] : cmds) {
++        auto it = std::find_if(tree.skills.begin(), tree.skills.end(), [&](const SkillRow& r) { return r.id == sid; });
++        if (it == tree.skills.end()) throw SkillTreeError("custom command for unlearned skill");
++        it->commands = seq;
++    }
++    tree.revision = next_revision(tree.revision);
++    write_skill_bank_locked(db_, role, bank, tree);
++    tx.commit();
++    return trees;
++}
++
++Store::SkillTreePair Store::grant_skill_level_sp(std::int64_t account, std::int64_t role,
++                                                 unsigned old_level, unsigned new_level) {
++    namespace cat = dfo115::native_skill_catalog;
++    if (old_level < 1 || new_level <= old_level || new_level > 115)
++        throw SkillTreeError("invalid skill SP level range");
++    const std::scoped_lock lock(mu_); Transaction tx(db_);
++    check_skill_owner(db_, account, role);
++    const auto profile = read_skill_profile_locked(db_, role);
++    auto trees = load_both_skill_banks_locked(db_, role, profile, old_level);
++    std::uint32_t gain = 0;
++    for (unsigned lv = old_level + 1; lv <= new_level; ++lv) gain += cat::sp_for_level(lv);
++    for (unsigned bank = 0; bank < 2; ++bank) {
++        const auto next = static_cast<std::uint32_t>(trees[bank].sp) + gain;
++        trees[bank].sp = static_cast<std::uint16_t>(next > 65535u ? 65535u : next);
++        trees[bank].revision = next_revision(trees[bank].revision);
++        write_skill_bank_locked(db_, role, bank, trees[bank]);
++    }
++    tx.commit();
++    return trees;
++}
++
++}
++
+--- a/src/native_session.hpp
++++ b/src/native_session.hpp
+@@ -13,6 +13,7 @@
+ #include "native_options_layout.hpp"
+ #include "native_options_save.hpp"
+ #include "native_baseline.hpp"
++#include "native_skills_mutation.hpp"
+ #include "native_inventory_layout.hpp"
+ #include "native_inventory_move_layout.hpp"
+ #include "native_equipment_layout.hpp"
+@@ -50,6 +51,19 @@
+     }
+     return native_skills::skill_info(level,banks);
+ }
++inline Bytes encode_skill_trees(unsigned level,const dfo::Store::SkillTreePair& pair){
++    std::array<native_skills::Tree,2> banks{};
++    for(std::size_t b=0;b<2;++b){
++        banks[b].sp=pair[b].sp;
++        banks[b].tp=pair[b].tp;
++        banks[b].flag=0;
++        banks[b].skills.reserve(pair[b].skills.size());
++        for(const auto& row:pair[b].skills){
++            banks[b].skills.push_back({row.id,row.rank,row.slot,row.commands});
++        }
++    }
++    return native_skills::skill_info(level,banks);
++}
+ struct Rectangle {int x,y,width,height;};
+ struct Scenario {
+     std::uint32_t town{},area{};
+@@ -58,6 +72,7 @@
+     // Explicit fixture-only switch, never inferred from a client flag.
+     bool observe_slayer_prologue=false;
+     bool replay_saved_slayer=false; // explicitly cloned save, not the ordinary service
++    bool skill_tree_enabled=false; // R57: all-classes 115US PVF skill tree (SP, CMD29/28/331/483)
+     // Opt-in only for the isolated Lv2 two-berry desktop fixture.
+     std::function<std::int64_t()> r41_clock{};
+     bool observe_desktop_vitals=false;
+@@ -398,13 +413,16 @@
+         const auto worn_frames=worn_updates(worn);
+         const auto slots=scenario_.replay_saved_slayer?store_.replay_slots(account,role.id):dfo::Store::ReplaySlots{};
+ 
++        const auto skill_payload=scenario_.skill_tree_enabled
++            ? encode_skill_trees(level,store_.load_skill_trees(account,role.id,level))
++            : (scenario_.replay_saved_slayer?replay_skill_info(slots,level):native_baseline::slayer_skill_info());
+         const std::array<Bytes,7> batch{
+             native_login::response(seed_,4,native_entry::select_success(state)),
+             native_login::response(seed_,2826,option_blob,0),
+             native_login::response(seed_,2,native_entry::actor_basic(state),0),
+             native_login::response(seed_,2,slayer_addition(role.id,xp,base),0),
+             native_login::response(seed_,13,native_inventory::normal_bag(inventory_rows),0),
+-            native_login::response(seed_,19,scenario_.replay_saved_slayer?replay_skill_info(slots,level):native_baseline::slayer_skill_info(),0),
++            native_login::response(seed_,19,skill_payload,0),
+             native_login::response(seed_,24,native_entry::town_entry(state),0)};
+         if(!saved&&!staging)saved=store_.save_native_position(account,role.id,static_cast<int>(scenario_.town),static_cast<int>(scenario_.area),x,y);
+         else if(saved)record("persisted_position_loaded","\"character_id\":"+std::to_string(role.id)+",\"revision\":"+std::to_string(saved->revision));
+@@ -569,14 +587,123 @@
+         const bool replay_command=scenario_.replay_saved_slayer&&
+             (frame.id==28||frame.id==37||frame.id==39||frame.id==45||frame.id==475||
+              frame.id==46||frame.id==42||frame.id==36);
+-        if(frame.id!=2&&frame.id!=8&&frame.id!=848&&frame.id!=684&&frame.id!=5&&frame.id!=4&&frame.id!=143&&frame.id!=35&&frame.id!=623&&frame.id!=2377&&frame.id!=19&&frame.id!=44&&frame.id!=15&&!(scenario_.observe_slayer_prologue&&frame.id==16)&&!replay_command){
++        const bool skill_command=scenario_.skill_tree_enabled&&
++            (frame.id==28||frame.id==29||frame.id==331||frame.id==483);
++        if(frame.id!=2&&frame.id!=8&&frame.id!=848&&frame.id!=684&&frame.id!=5&&frame.id!=4&&frame.id!=143&&frame.id!=35&&frame.id!=623&&frame.id!=2377&&frame.id!=19&&frame.id!=44&&frame.id!=15&&!(scenario_.observe_slayer_prologue&&frame.id==16)&&!replay_command&&!skill_command){
+             record("post_login_unhandled","\"id\":"+std::to_string(frame.id)+R"(,"checksum_verified":false,"business_response_sent":false)");return true;
+         }
+         auto payload=native_login::request(seed_,frame);const native_login::WipePlain wipe{payload};
+         record("post_login_verified","\"id\":"+std::to_string(frame.id)+",\"plain_bytes\":"+std::to_string(payload.size())+R"(,"checksum_matches":true)");
++        auto current_skill_level=[&](std::int64_t role_id)->unsigned{
++            if(scenario_.replay_saved_slayer)
++                return static_cast<unsigned>(native_prologue::bootstrap::replay_level(store_.replay_experience(account,role_id)));
++            const auto r=store_.role(account,role_id);
++            if(!r)throw std::runtime_error("selected role missing");
++            return static_cast<unsigned>(std::clamp(r->level,1,115));
++        };
+         switch(frame.id){
++        case 29:{
++            if(!scenario_.skill_tree_enabled||!entry_sent_){
++                record("skill_tree_purchase_rejected",R"("reason":"disabled_or_not_entered")");break;
++            }
++            const auto role=owned_selected();
++            const auto req=native_skills_mutation::decode_buy_skill(payload);
++            if(!req){
++                send(29,native_skills_mutation::encode_buy_skill_refusal(1));
++                record("skill_tree_purchase_rejected",R"("reason":"decode_failed")");break;
++            }
++            std::vector<std::tuple<std::uint16_t,std::uint8_t,std::uint8_t>> ops;
++            ops.reserve(req->entries.size());
++            for(const auto& e:req->entries)ops.emplace_back(e.id,e.refund,e.delta);
++            const unsigned lv=current_skill_level(role);
++            try {
++                const auto res=store_.apply_skill_purchase(account,role,lv,req->tree,ops);
++                std::vector<native_skills::Skill> ack_rows;
++                ack_rows.reserve(res.changed.size());
++                for(const auto& row:res.changed)ack_rows.push_back({row.id,row.rank,row.slot,{}});
++                const auto ack29=native_login::response(seed_,29,
++                    native_skills_mutation::encode_buy_skill_ack(req->tree,res.trees[req->tree].sp,res.trees[req->tree].tp,ack_rows),1);
++                const auto noti19=native_login::response(seed_,19,encode_skill_trees(lv,res.trees),0);
++                emit_(ack29);emit_(noti19);
++                record("skill_tree_purchase_committed","\"tree\":"+std::to_string(req->tree)+
++                       ",\"count\":"+std::to_string(res.changed.size())+
++                       ",\"sp\":"+std::to_string(res.trees[req->tree].sp)+
++                       ",\"level\":"+std::to_string(lv));
++            } catch(const dfo::Store::SkillTreeError& ex) {
++                send(29,native_skills_mutation::encode_buy_skill_refusal(1));
++                record("skill_tree_purchase_rejected","\"reason\":"+quoted(ex.what()));
++            }
++            break;
++        }
++        case 483:{
++            if(!scenario_.skill_tree_enabled||!entry_sent_){
++                record("skill_tree_reset_rejected",R"("reason":"disabled_or_not_entered")");break;
++            }
++            const auto role=owned_selected();
++            const auto req=native_skills_mutation::decode_skill_init(payload);
++            if(!req){
++                record("skill_tree_reset_rejected",R"("reason":"decode_failed")");break;
++            }
++            const unsigned lv=current_skill_level(role);
++            try {
++                const auto trees=store_.reset_skill_tree(account,role,lv,req->tree);
++                const auto ack483=native_login::response(seed_,483,native_skills_mutation::encode_skill_init_ack(req->tree,0),1);
++                const auto noti19=native_login::response(seed_,19,encode_skill_trees(lv,trees),0);
++                emit_(ack483);emit_(noti19);
++                record("skill_tree_reset_committed","\"tree\":"+std::to_string(req->tree)+
++                       ",\"sp\":"+std::to_string(trees[req->tree].sp)+
++                       ",\"level\":"+std::to_string(lv));
++            } catch(const dfo::Store::SkillTreeError& ex) {
++                record("skill_tree_reset_rejected","\"reason\":"+quoted(ex.what()));
++            }
++            break;
++        }
++        case 331:{
++            if(!scenario_.skill_tree_enabled||!entry_sent_){
++                record("skill_tree_commands_rejected",R"("reason":"disabled_or_not_entered")");break;
++            }
++            const auto role=owned_selected();
++            const auto req=native_skills_mutation::decode_skill_commands(payload);
++            if(!req){
++                record("skill_tree_commands_rejected",R"("reason":"decode_failed")");break;
++            }
++            const unsigned lv=current_skill_level(role);
++            try {
++                const auto trees=store_.save_skill_commands(account,role,lv,0,*req);
++                const auto ack331=native_login::response(seed_,331,native_skills_mutation::encode_skill_commands_ack(),1);
++                const auto noti19=native_login::response(seed_,19,encode_skill_trees(lv,trees),0);
++                emit_(ack331);emit_(noti19);
++                record("skill_tree_commands_saved","\"count\":"+std::to_string(req->size()));
++            } catch(const dfo::Store::SkillTreeError& ex) {
++                record("skill_tree_commands_rejected","\"reason\":"+quoted(ex.what()));
++            }
++            break;
++        }
+         case 28:{
+             // kind 1 shortcut command, not the kind 0 dungeon notification.
++            if(scenario_.skill_tree_enabled&&entry_sent_){
++                const auto role=owned_selected();
++                const auto req=native_skills_mutation::decode_skill_move(payload);
++                if(!req){
++                    record("skill_tree_slot_rejected",R"("reason":"decode_failed")");break;
++                }
++                const unsigned lv=current_skill_level(role);
++                try {
++                    const auto trees=store_.move_skill_slot(account,role,lv,req->tree,req->from,req->to);
++                    const auto ack28=native_login::response(seed_,28,native_skills_mutation::encode_skill_move_ack(*req),1);
++                    const bool refresh_palette=(req->from<14)!=(req->to<14);
++                    emit_(ack28);
++                    if(refresh_palette){
++                        emit_(native_login::response(seed_,19,encode_skill_trees(lv,trees),0));
++                    }
++                    record("skill_tree_slot_moved","\"tree\":"+std::to_string(req->tree)+
++                           ",\"from\":"+std::to_string(req->from)+",\"to\":"+std::to_string(req->to)+
++                           ",\"refresh_noti19\":"+(refresh_palette?"true":"false"));
++                } catch(const dfo::Store::SkillTreeError& ex) {
++                    record("skill_tree_slot_rejected","\"reason\":"+quoted(ex.what()));
++                }
++                break;
++            }
+             if(!scenario_.replay_saved_slayer||room_phase_!=RoomPhase::FinishSent||!bootstrap_||payload.size()!=16){
+                 record("replay_slot_rejected",R"("reason":"phase_or_size")");break;
+             }
+@@ -957,7 +1084,10 @@
+                 const auto base=native_baseline::slayer_unadvanced_stats(new_level);
+                 const auto current=store_.replay_slots(account,role);
+                 const auto stats=native_login::response(seed_,2,slayer_addition(role,award.total,base),0);
+-                const auto skills=native_login::response(seed_,19,replay_skill_info(current,new_level),0);
++                const auto skill_body=scenario_.skill_tree_enabled
++                    ? encode_skill_trees(new_level,store_.grant_skill_level_sp(account,role,old_level,new_level))
++                    : replay_skill_info(current,new_level);
++                const auto skills=native_login::response(seed_,19,skill_body,0);
+                 const auto gear=store_.equipment(account,role);
+                 const auto updates=worn_updates(gear);
+                 emit_(stats);emit_(skills);bars_=current;
+--- a/src/desktop_service.cpp
++++ b/src/desktop_service.cpp
+@@ -44,9 +44,9 @@
+ }
+ int wmain(int argc,wchar_t** argv){
+  try{
+-  if(argc!=2||std::wstring_view(argv[1])!=L"--local-r56")throw std::runtime_error("expected --local-r56");
++  if(argc!=2||std::wstring_view(argv[1])!=L"--local-r57")throw std::runtime_error("expected --local-r57");
+   namespace fs=std::filesystem;
+-  const fs::path expected=LR"(D:\DNF project\service\115US服务端\build\R56\run)";
++  const fs::path expected=LR"(D:\DNF project\service\115US服务端\build\R57\run)";
+   if(fs::current_path()!=expected || fs::canonical(expected)!=expected || stop())
+       throw std::runtime_error("wrong working directory or stopped");
+   for(const auto& item:fs::directory_iterator(expected)){
+@@ -79,6 +79,7 @@
+   scenario.battle_tick_log=true;
+   scenario.sync_replay=true;
+   scenario.map_health=true;scenario.fresh_actors=true;
++  scenario.skill_tree_enabled=true;
+   scenario.validate();
+   record(R"({"event":"r55_sync","final_clock":true,"level_one_door":true,"growth_entry":true,"actor_start":true,"poll_budget":true,"recovery_deadlines":true,"town_reentry":true,"room_end_hp":true,"paired_result_reader":true,"hp_rate":0,"mp_tenths_per_min":420,"rate_source":"profile_details_and_tick","timing_observed":false,"cast_cost_source":"lv2_control","per_hit_from_client":false,"raw_logging":false})");
+   ready(true);
+--- a/src/desktop_client.cpp
++++ b/src/desktop_client.cpp
+@@ -8,7 +8,7 @@
+ int wmain(int argc,wchar_t** argv){
+  try{
+   namespace fs=std::filesystem;
+-  const fs::path work=LR"(D:\DNF project\service\115US服务端\build\R56\run)";
++  const fs::path work=LR"(D:\DNF project\service\115US服务端\build\R57\run)";
+   if(argc!=2||std::wstring_view(argv[1])!=L"--desktop-qa"||fs::current_path()!=work||fs::canonical(work)!=work)
+    throw std::runtime_error("bad QA scope");
+   std::ifstream receipt(work/L"ready.json");
+--- a/tests/native_login_selftest.cpp
++++ b/tests/native_login_selftest.cpp
+@@ -52,6 +52,9 @@
+     require(nl::crypt(seed,31,p,true)==nl::crypt(seed,3,p,true));
+     require(nl::crypt(seed,23,p,true)==nl::crypt(seed,37,p,true));
+     require(nl::crypt(seed,23,std::span(p).first(16),true).size()==16);
++    require(nl::crypt(seed,29,p,true)==nl::crypt(seed,1,p,true));
++    require(nl::crypt(seed,331,p,true)==nl::crypt(seed,37,p,true));
++    require(nl::crypt(seed,483,p,true)==nl::crypt(seed,35,p,true));
+     reject([&]{nl::crypt(seed,59,p,true);});
+     reject([&]{nl::response(seed,475,p);});
+     reject([&]{nl::crypt(seed,1,std::span<const nl::byte>(p).first(7),false);});
+--- a/tests/native_skill_tree_selftest.cpp
++++ b/tests/native_skill_tree_selftest.cpp
+@@ -0,0 +1,246 @@
++#include "../src/native_session.hpp"
++#include "../src/native_skill_catalog.hpp"
++#include <filesystem>
++#include <iostream>
++
++namespace ns = dfo115::native_session;
++namespace nl = dfo115::native_login;
++namespace cat = dfo115::native_skill_catalog;
++namespace gr = dfo115::game_request;
++namespace sm = dfo115::native_skills_mutation;
++
++namespace {
++void require(bool ok, const char* msg) {
++    if (!ok) throw std::runtime_error(msg);
++}
++template<class F> void rejects(F fn, const char* msg) {
++    try { fn(); } catch (const std::exception&) { return; }
++    throw std::runtime_error(msg);
++}
++gr::Frame request(std::span<const nl::byte> seed, std::uint16_t id, std::uint16_t seq, std::span<const nl::byte> plain) {
++    const auto cipher = nl::crypt(seed, id, plain, true);
++    nl::Bytes raw(13, 0);
++    raw[0] = 1; raw[1] = static_cast<nl::byte>(id); raw[2] = static_cast<nl::byte>(id >> 8);
++    dfo115::game_preface::detail::put_u32le(std::span<nl::byte>(raw).subspan(3, 4),
++        static_cast<std::uint32_t>(13 + cipher.size()));
++    raw[11] = static_cast<nl::byte>(seq); raw[12] = static_cast<nl::byte>(seq >> 8);
++    nl::Bytes padded(plain.begin(), plain.end());
++    padded.resize(cipher.size(), 0);
++    nl::Bytes check{raw[11], raw[12]};
++    check.insert(check.end(), padded.begin(), padded.end());
++    raw[7] = dfo115::game_preface::checksum(check);
++    raw.insert(raw.end(), cipher.begin(), cipher.end());
++    return gr::parse_frame(raw);
++}
++std::uint16_t packet_id(std::span<const nl::byte> raw) {
++    return static_cast<std::uint16_t>(static_cast<unsigned>(raw[1]) | (static_cast<unsigned>(raw[2]) << 8));
++}
++nl::Bytes server_plain(std::span<const nl::byte> seed, std::span<const nl::byte> raw) {
++    return nl::crypt(seed, packet_id(raw), raw.subspan(16), false);
++}
++nl::Bytes auth_login(std::string_view user, std::string_view pass) {
++    nl::Bytes p;
++    auto push_s = [&](std::string_view s) {
++        const auto n = static_cast<std::uint32_t>(s.size());
++        for (unsigned i = 0; i < 4; ++i) p.push_back(static_cast<nl::byte>(n >> (8 * i)));
++        p.insert(p.end(), s.begin(), s.end());
++    };
++    push_s(user); push_s(pass);
++    p.resize(p.size() + 28, 0);
++    return p;
++}
++nl::Bytes precheck(std::string_view user) {
++    nl::Bytes p;
++    const auto n = static_cast<std::uint32_t>(user.size());
++    for (unsigned i = 0; i < 4; ++i) p.push_back(static_cast<nl::byte>(n >> (8 * i)));
++    p.insert(p.end(), user.begin(), user.end());
++    p.push_back(0);
++    return p;
++}
++} // namespace
++
++int main(int argc, char** argv) {
++    try {
++        const std::filesystem::path db_path = (argc >= 2)
++            ? std::filesystem::path(argv[1])
++            : (std::filesystem::temp_directory_path() / "r57-skill-tree-selftest.sqlite");
++        std::error_code ec;
++        std::filesystem::remove(db_path, ec);
++
++        // 1. Verify SP table from 115US etc/sptable.etc
++        require(cat::sp_for_level(1) == 0 && cat::sp_for_level(2) == 30 && cat::sp_for_level(11) == 60 &&
++                cat::sp_for_level(115) == 330, "115US SP per-level table");
++        require(cat::cumulative_sp(1) == 0 && cat::cumulative_sp(2) == 30 && cat::cumulative_sp(10) == 270 &&
++                cat::cumulative_sp(115) == 19320, "115US cumulative SP");
++        require(cat::all_skills.size() == 3322, "all 3322 115US PVF skills loaded");
++
++        // 2. Exhaustive verification across ALL 18 BASE JOBS (0..17):
++        //    - Every job loads its .chr initial skills and encodes valid NOTI 19
++        //    - Every job can learn & refund real eligible skills from 115US PVF with exact SP accounting
++        //    - Reset restores exact cumulative SP and initial skills
++        unsigned jobs_verified = 0;
++        unsigned skills_learned_total = 0;
++        {
++            dfo::Store db(db_path);
++            db.enable_native_state();
++            const auto acct = db.register_account("alljobs", "AllJobs-SkillTree-115");
++            for (std::uint8_t job = 0; job <= 17; ++job) {
++                const auto init_grants = cat::initial_skills(job, 0);
++                require(!init_grants.empty(), "every base job must have .chr initial skills");
++
++                // Reuse up to 16 roles per account by creating a second account for jobs 16..17
++                const auto owner = (job < 16) ? acct : db.register_account("alljobs" + std::to_string(job), "AllJobs-SkillTree-115");
++                const auto role = db.create_role(owner, "Job" + std::to_string(job));
++                // Test at Lv 50 (SP = 4350) with subclass adv = 1 (or 0 for Gaiden jobs 9, 10 and ImperialKnight 17)
++                const std::uint8_t test_adv = (job == 9 || job == 10 || job == 17) ? std::uint8_t{0} : std::uint8_t{1};
++                db.set_skill_profile(owner, role, {job, test_adv, 1});
++                const auto trees = db.load_skill_trees(owner, role, 50);
++                const auto full_sp = cat::cumulative_sp(50);
++                require(trees[0].sp == full_sp && trees[1].sp == full_sp, "initial SP matches etc/sptable.etc");
++
++                // Encode NOTI 19 protobuf for this job
++                const auto encoded = ns::encode_skill_trees(50, trees);
++                require(encoded.size() > 12, "valid NOTI 19 protobuf for every job");
++
++                // Find up to 3 real learnable SP skills (cost > 0, no unmet prereq) for this job/adv at Lv 50
++                std::map<std::uint16_t, std::uint8_t> known;
++                for (const auto& r : trees[0].skills) known[r.id] = r.rank;
++                std::vector<std::tuple<std::uint16_t, std::uint8_t, std::uint8_t>> buy_ops;
++                std::uint32_t expected_spent = 0;
++                for (const auto& s : cat::all_skills) {
++                    if (s.job != job || known.contains(s.id) || s.cost_first == 0) continue;
++                    const auto cost = cat::rank_cost(s, 50, test_adv, 1, 1, known);
++                    if (!cost || *cost <= 0 || expected_spent + static_cast<std::uint32_t>(*cost) > full_sp) continue;
++                    buy_ops.emplace_back(s.id, std::uint8_t{0}, std::uint8_t{1});
++                    expected_spent += static_cast<std::uint32_t>(*cost);
++                    known[s.id] = 1;
++                    if (buy_ops.size() >= 3) break;
++                }
++                require(!buy_ops.empty(), "every job must have learnable skills in 115US catalog");
++
++                const auto learned = db.apply_skill_purchase(owner, role, 50, 0, buy_ops);
++                require(learned.trees[0].sp == full_sp - expected_spent && learned.trees[1].sp == full_sp,
++                        "bank 0 SP deducted accurately without altering bank 1");
++                require(learned.changed.size() == buy_ops.size(), "changed rows match learned count");
++                skills_learned_total += static_cast<unsigned>(buy_ops.size());
++
++                // Refund all learned skills back to 0 -> SP returns to exact full_sp
++                std::vector<std::tuple<std::uint16_t, std::uint8_t, std::uint8_t>> refund_ops;
++                for (auto it = buy_ops.rbegin(); it != buy_ops.rend(); ++it)
++                    refund_ops.emplace_back(std::get<0>(*it), std::uint8_t{1}, std::uint8_t{1});
++                const auto refunded = db.apply_skill_purchase(owner, role, 50, 0, refund_ops);
++                require(refunded.trees[0].sp == full_sp, "full SP refunded cleanly");
++
++                // Re-learn and test reset_skill_tree (CMD 483)
++                (void)db.apply_skill_purchase(owner, role, 50, 0, buy_ops);
++                const auto after_reset = db.reset_skill_tree(owner, role, 50, 0);
++                require(after_reset[0].sp == full_sp && after_reset[0].skills.size() == trees[0].skills.size(),
++                        "reset restores SP and initial skills");
++
++                // Cannot refund an initial .chr grant below its floor
++                const auto floor_id = init_grants.front().first;
++                rejects([&] {
++                    (void)db.apply_skill_purchase(owner, role, 50, 0, {{floor_id, std::uint8_t{1}, std::uint8_t{1}}});
++                }, "cannot refund initial .chr skill below floor");
++
++                ++jobs_verified;
++            }
++        }
++        require(jobs_verified == 18, "all 18 base jobs verified");
++
++        // 3. Full NativeSession wire integration test:
++        //    - Select Lv 2 Male Slayer (LabSlayer9) -> NOTI 19 carries SP=30
++        //    - CMD 29 learn Upper Slash (id 46, Lv1->Lv2, cost 20? Wait: Lv2 req for rank 2 of id 46 is 1+3=4;
++        //      let's upgrade HardAttack id 5: req 1, step 2 -> rank 2 req = 3! Let's test Lv 10 character with SP=270!)
++        //    - CMD 28 move shortcut slot in town
++        //    - CMD 331 save custom command keys
++        //    - CMD 483 reset skill tree
++        //    - Reopen DB and confirm full persistence
++        const auto wire_db = db_path.parent_path() / "r57-skill-wire-selftest.sqlite";
++        std::filesystem::remove(wire_db, ec);
++        dfo115::game_preface::Seed seed{};
++        for (std::size_t i = 0; i < seed.size(); ++i) seed[i] = static_cast<nl::byte>((i % 127) + 1);
++        {
++            dfo::Store db(wire_db);
++            db.enable_native_state();
++            const auto acct = db.register_account("slayerwire", "Slayer-Wire-Test-115");
++            const auto role = db.create_native_prologue_role(acct, "WireSlayer", 7115);
++            db.save_native_position(acct, role, 38, 0, 1096, 207);
++            // Put role at Lv 2 via replay XP = 1080 (or direct skill test at Lv 2: SP=30, can learn Backstep/Guard/etc.)
++            // Note: Backstep(169) is already initial Lv1. Skill 451 (ComboMastery, req=1, gm0=1, cost=30) is learnable at Lv 2!
++            ns::Scenario sc{38, 0, 561, 234, {{10, 196, 2670, 142}}};
++            sc.observe_slayer_prologue = true;
++            sc.replay_saved_slayer = true;
++            sc.skill_tree_enabled = true;
++            // Credit enough XP to be Lv 2 (1080) -> actually just create Lv 2 directly via DB or test with Lv 1->2 SP grant!
++            // First test grant_skill_level_sp(1 -> 10) gives SP = 270!
++            (void)db.grant_skill_level_sp(acct, role, 1, 10);
++            const auto loaded = db.load_skill_trees(acct, role, 10);
++            require(loaded[0].sp == 270 && loaded[1].sp == 270, "grant_skill_level_sp(1->10) yields 270 SP");
++
++            // Test session CMD 29 / 28 / 331 / 483 on non-replay Lv 10 character
++            const auto role2 = db.create_role(acct, "TownSlayer");
++            db.save_native_position(acct, role2, 38, 0, 1096, 207);
++            db.grant_skill_level_sp(acct, role2, 1, 2); // +30 SP -> SP=30 on Lv 1 role2
++            ns::Scenario town_sc{38, 0, 561, 234, {{10, 196, 2670, 142}}};
++            town_sc.skill_tree_enabled = true;
++            std::vector<nl::Bytes> emitted;
++            std::vector<std::string> logs;
++            ns::NativeSession sess(db, seed,
++                [&](std::span<const nl::byte> f) { emitted.emplace_back(f.begin(), f.end()); },
++                [&](std::string_view j) { logs.emplace_back(j); },
++                town_sc);
++            sess.start();
++            std::uint16_t seq = 0;
++            require(sess.receive(request(seed, 1554, seq++, precheck("slayerwire"))), "precheck");
++            require(sess.receive(request(seed, 1, seq++, auth_login("slayerwire", "Slayer-Wire-Test-115"))), "login");
++            // Select slot 1 (TownSlayer)
++            require(sess.receive(request(seed, 4, seq++, nl::Bytes{1, 0, 0, 0})), "select TownSlayer");
++            sess.complete_entry();
++
++            // CMD 29: learn skill 451 (ComboMastery, req=1, max=1, gm0=1, cost=30)
++            nl::Bytes buy29{0, 1, static_cast<nl::byte>(451 & 0xff), static_cast<nl::byte>(451 >> 8), 0, 1, 0, 0, 0, 0};
++            const auto before29 = emitted.size();
++            require(sess.receive(request(seed, 29, seq++, buy29)), "CMD29 learn 451");
++            require(emitted.size() == before29 + 2 &&
++                    packet_id(emitted[before29]) == 29 && emitted[before29][0] == 1 &&
++                    packet_id(emitted[before29 + 1]) == 19 && emitted[before29 + 1][0] == 0,
++                    "CMD29 emits ACK29 + NOTI19");
++            const auto ack29_plain = server_plain(seed, emitted[before29]);
++            require(ack29_plain[0] == 1 && ack29_plain[1] == 0 && ack29_plain[2] == 0 && ack29_plain[3] == 0 &&
++                    ack29_plain[6] == 1, "ACK29 success with SP=0 and count=1");
++
++            // CMD 28 in town: move skill 46 from slot 0 to slot 3
++            nl::Bytes move28{0, 0, 3, 0xff, 0xff, 0xff, 0xff, 0};
++            const auto before28 = emitted.size();
++            require(sess.receive(request(seed, 28, seq++, move28)), "CMD28 move in town");
++            require(emitted.size() == before28 + 1 && packet_id(emitted[before28]) == 28 &&
++                    server_plain(seed, emitted[before28])[0] == 1, "CMD28 town ACK");
++
++            // CMD 331: customize command for skill 46 -> [0, 4] (UP + Z)
++            nl::Bytes cmd331{1, 46, 0, 2, 0, 4};
++            const auto before331 = emitted.size();
++            require(sess.receive(request(seed, 331, seq++, cmd331)), "CMD331 customize");
++            require(emitted.size() == before331 + 2 && packet_id(emitted[before331]) == 331 &&
++                    packet_id(emitted[before331 + 1]) == 19, "CMD331 emits ACK331 + NOTI19");
++
++            // CMD 483: reset skill tree bank 0
++            nl::Bytes reset483{0, 1, 7};
++            const auto before483 = emitted.size();
++            require(sess.receive(request(seed, 483, seq++, reset483)), "CMD483 reset");
++            require(emitted.size() == before483 + 2 && packet_id(emitted[before483]) == 483 &&
++                    server_plain(seed, emitted[before483])[0] == 1 &&
++                    packet_id(emitted[before483 + 1]) == 19, "CMD483 emits ACK483 + NOTI19");
++        }
++        std::filesystem::remove(db_path, ec);
++        std::filesystem::remove(wire_db, ec);
++        std::cout << "{\"self_test\":true,\"jobs_verified\":" << jobs_verified
++                  << ",\"catalog_skills\":" << cat::all_skills.size()
++                  << ",\"skills_learned_and_refunded\":" << skills_learned_total
++                  << ",\"cmd29_28_331_483_verified\":true}\n";
++        return 0;
++    } catch (const std::exception& e) {
++        std::cerr << e.what() << '\n';
++        return 1;
++    }
++}
+--- a/tools/generate_skill_catalog115.py
++++ b/tools/generate_skill_catalog115.py
+@@ -0,0 +1,355 @@
++#!/usr/bin/env python3
++"""Generate build/R57/src/native_skill_catalog.hpp from 115US Script.pvf dump."""
++import json, re, sys, pathlib
++
++JOB_CHR = {
++    0: "character/swordman/swordman.chr",
++    1: "character/fighter/fighter.chr",
++    2: "character/gunner/gunner.chr",
++    3: "character/mage/mage.chr",
++    4: "character/priest/priest.chr",
++    5: "character/gunner/atgunner.chr",
++    6: "character/thief/thief.chr",
++    7: "character/fighter/atfighter.chr",
++    8: "character/mage/atmage.chr",
++    9: "character/swordman/dsswordman.chr",
++    10: "character/mage/creatormage.chr",
++    11: "character/swordman/atswordman.chr",
++    12: "character/knight/knight.chr",
++    13: "character/demoniclancer/demoniclancer.chr",
++    14: "character/priest/atpriest.chr",
++    15: "character/gunblader/gunblader.chr",
++    16: "character/archer/archer.chr",
++    17: "character/imperialknight/imperialknight.chr",
++}
++
++SP_TABLE_115 = (
++    [0]
++    + [30] * 9
++    + [60] * 10
++    + [90] * 10
++    + [120] * 20
++    + [150] * 10
++    + [180] * 10
++    + [210] * 10
++    + [240] * 10
++    + [270] * 10
++    + [300] * 10
++    + [330] * 5
++)
++assert len(SP_TABLE_115) == 115
++
++def top_section(body: str, tag: str) -> list[int]:
++    m = re.search(re.escape(tag) + r"(.*?)" + re.escape("[/" + tag[1:]), body, re.S | re.I)
++    return [int(x) for x in re.findall(r"-?\d+", m.group(1))] if m else []
++
++def top_scalars(body: str, tag: str) -> list[int]:
++    m = re.search(r"(?:^|\n)" + re.escape(tag) + r"\s*\r?\n([^\[]+)", body, re.I)
++    return [int(x) for x in re.findall(r"-?\d+", m.group(1))] if m else []
++
++def top_type(body: str) -> str:
++    m = re.search(r"\[type\]\s*`(\[(?:active|passive)\])`", body, re.I)
++    return m.group(1).lower() if m else ""
++
++def parse_chr_skills(chr_text: str) -> dict[int, list[tuple[int, int]]]:
++    """Return {growtype_0_for_init_or_1..5: [(skill_id, rank), ...]}."""
++    out: dict[int, list[tuple[int, int]]] = {}
++    m_init = re.search(r"\[initial value\](.*?)(?=\[growtype|\Z)", chr_text, re.S | re.I)
++    if m_init:
++        nums = top_section(m_init.group(1), "[skill]")
++        seen: set[int] = set()
++        rows: list[tuple[int, int]] = []
++        for i in range(0, len(nums) - 2, 3):
++            sid, rank = nums[i], nums[i + 1]
++            if 0 < sid < 65535 and 0 < rank <= 255 and sid not in seen:
++                seen.add(sid)
++                rows.append((sid, rank))
++        out[0] = rows
++    # Note: in .chr, [growtype 1] is base (unadvanced), [growtype 2..6] are subclass 1..5!
++    parts = re.split(r"(\[growtype\s+\d+\])", chr_text, flags=re.I)
++    for i in range(1, len(parts), 2):
++        gnum = int(re.search(r"\d+", parts[i]).group(0))
++        if gnum < 2 or gnum > 6:
++            continue
++        adv = gnum - 1
++        nums = top_section(parts[i + 1], "[skill]")
++        seen = set()
++        rows = []
++        for j in range(0, len(nums) - 2, 3):
++            sid, rank = nums[j], nums[j + 1]
++            if 0 < sid < 65535 and 0 < rank <= 255 and sid not in seen:
++                seen.add(sid)
++                rows.append((sid, rank))
++        if rows:
++            out[adv] = rows
++    return out
++
++def main() -> None:
++    dump_path = pathlib.Path(sys.argv[1])
++    out_path = pathlib.Path(sys.argv[2])
++    d = json.loads(dump_path.read_text(encoding="utf-8-sig"))
++    skl_files = {k.lower(): v for k, v in d["skl_files"].items()}
++    skill_lists = {k.lower(): v for k, v in d["skill_lists"].items()}
++    chr_files = {k.lower(): v for k, v in d["chr_files"].items()}
++
++    job_lists: dict[int, str] = {}
++    for m in re.finditer(r"(\d+)\s+`([^`]+)`", skill_lists["skill/skilllist.lst"]):
++        job_lists[int(m.group(1))] = "skill/" + m.group(2).replace("\\", "/").lower()
++
++    skill_rows: list[tuple] = []
++    for job_id, lst_path in sorted(job_lists.items()):
++        seen_ids: set[int] = set()
++        for sid_s, rel in re.findall(r"(\d+)\s+`([^`]+)`", skill_lists[lst_path]):
++            sid = int(sid_s)
++            if sid <= 0 or sid >= 65535 or sid in seen_ids:
++                continue
++            seen_ids.add(sid)
++            body = skl_files["skill/" + rel.replace("\\", "/").lower()]
++            t = top_type(body)
++            gm = top_scalars(body, "[growtype maximum level]")
++            am = top_scalars(body, "[awakening maximum level]")
++            fit = top_section(body, "[skill fitness growtype]")
++            fit2 = top_section(body, "[skill fitness second growtype]")
++            cost = top_section(body, "[purchase cost]")
++            req = top_scalars(body, "[required level]")
++            step = top_scalars(body, "[required level range]")
++            mx = top_scalars(body, "[maximum level]")
++            pre = top_section(body, "[pre required skill]")
++            steal = top_section(body, "[steel learning skill]")
++
++            is_active = (t == "[active]") or (t == "" and (len(gm) > 0 or len(am) > 0))
++            valid_type = (t in ("[active]", "[passive]")) or (t == "" and (len(gm) > 0 or len(am) > 0))
++            flags = 0
++            if is_active: flags |= 1
++            if gm: flags |= 2
++            if am: flags |= 4
++            if fit: flags |= 8
++            if cost: flags |= 16
++            if valid_type: flags |= 32
++            steal_pct = 0
++            steal_add = 0
++            if len(steal) >= 4 and steal[0] != 0:
++                flags |= 64
++                steal_pct = max(0, min(255, steal[2]))
++                steal_add = max(0, min(255, steal[3]))
++
++            fit_mask = 0
++            for g in fit:
++                if 0 <= g <= 5: fit_mask |= (1 << g)
++            fit2_mask = 0
++            for g in fit2:
++                if 0 <= g <= 5: fit2_mask |= (1 << g)
++
++            req_lv = max(0, min(255, req[0])) if len(req) == 1 else (1 if not req else 255)
++            req_st = max(0, min(255, step[0])) if len(step) == 1 and step[0] > 0 else 1
++            max_lv = max(0, min(255, mx[0])) if len(mx) == 1 else 0
++            c_first = max(0, min(65535, cost[0])) if cost else 0
++            c_next = max(0, min(65535, cost[1] if len(cost) > 1 else cost[0])) if cost else 0
++
++            grow_arr = [max(0, min(255, gm[i])) if i < len(gm) else 0 for i in range(6)]
++            awak_arr = [max(0, min(255, am[i])) if i < len(am) else 0 for i in range(18)]
++            pre_id = [0, 0]
++            pre_lv = [0, 0]
++            for pi in range(min(2, len(pre) // 2)):
++                pre_id[pi] = max(0, min(65535, pre[pi * 2]))
++                pre_lv[pi] = max(0, min(255, pre[pi * 2 + 1]))
++
++            skill_rows.append((
++                job_id, sid, flags, req_lv, req_st, max_lv, c_first, c_next,
++                fit_mask, fit2_mask, steal_pct, steal_add,
++                tuple(grow_arr), tuple(awak_arr), tuple(pre_id), tuple(pre_lv)
++            ))
++
++    skill_rows.sort(key=lambda r: (r[0], r[1]))
++
++    # Parse all 18 .chr initial & advancement skill grants
++    grant_rows: list[tuple[int, int, int, int]] = []
++    for job_id, chr_path in sorted(JOB_CHR.items()):
++        parsed = parse_chr_skills(chr_files[chr_path])
++        for adv, pairs in sorted(parsed.items()):
++            for sid, rank in pairs:
++                grant_rows.append((job_id, adv, sid, rank))
++
++    lines = [
++        "#pragma once",
++        "// Auto-generated from verified 115US Script.pvf (SHA256 570DEA4F...DF026).",
++        "// Covers all 18 base jobs (0..17), all subclasses/awakenings, all 3322 skills, and etc/sptable.etc.",
++        "#include <algorithm>",
++        "#include <array>",
++        "#include <cstdint>",
++        "#include <map>",
++        "#include <optional>",
++        "#include <span>",
++        "#include <vector>",
++        "",
++        "namespace dfo115::native_skill_catalog {",
++        "using byte = std::uint8_t;",
++        "",
++        "inline constexpr std::array<std::uint16_t, 115> sp_per_level = {",
++        "    " + ", ".join(str(x) for x in SP_TABLE_115),
++        "};",
++        "",
++        "inline constexpr std::uint16_t sp_for_level(unsigned level) noexcept {",
++        "    if (level < 1 || level > 115) return 0;",
++        "    return sp_per_level[level - 1];",
++        "}",
++        "",
++        "inline constexpr std::uint16_t cumulative_sp(unsigned level) noexcept {",
++        "    if (level < 1) return 0;",
++        "    const unsigned cap = level > 115 ? 115u : level;",
++        "    std::uint32_t sum = 0;",
++        "    for (unsigned lv = 1; lv <= cap; ++lv) sum += sp_per_level[lv - 1];",
++        "    return static_cast<std::uint16_t>(sum > 65535u ? 65535u : sum);",
++        "}",
++        "",
++        "struct SkillDef {",
++        "    std::uint8_t job;",
++        "    std::uint16_t id;",
++        "    std::uint8_t flags; // bit0=active,1=has_grow,2=has_awak,3=has_fit,4=has_cost,5=valid_type,6=steal",
++        "    std::uint8_t req_level;",
++        "    std::uint8_t req_step;",
++        "    std::uint8_t max_level;",
++        "    std::uint16_t cost_first;",
++        "    std::uint16_t cost_next;",
++        "    std::uint8_t fitness_mask;",
++        "    std::uint8_t second_fitness_mask;",
++        "    std::uint8_t steal_pct;",
++        "    std::uint8_t steal_level_add;",
++        "    std::array<std::uint8_t, 6> grow_max;",
++        "    std::array<std::uint8_t, 18> awak_max;",
++        "    std::array<std::uint16_t, 2> pre_id;",
++        "    std::array<std::uint8_t, 2> pre_lv;",
++        "    constexpr bool active() const noexcept { return (flags & 1u) != 0; }",
++        "    constexpr bool has_grow() const noexcept { return (flags & 2u) != 0; }",
++        "    constexpr bool has_awak() const noexcept { return (flags & 4u) != 0; }",
++        "    constexpr bool has_fit() const noexcept { return (flags & 8u) != 0; }",
++        "    constexpr bool has_cost() const noexcept { return (flags & 16u) != 0; }",
++        "    constexpr bool valid_type() const noexcept { return (flags & 32u) != 0; }",
++        "    constexpr bool steal_enabled() const noexcept { return (flags & 64u) != 0; }",
++        "};",
++        "",
++        "struct GrantRow {",
++        "    std::uint8_t job;",
++        "    std::uint8_t adv; // 0 = base .chr [initial value], 1..5 = [growtype adv+1]",
++        "    std::uint16_t id;",
++        "    std::uint8_t rank;",
++        "};",
++        "",
++        f"inline constexpr std::array<SkillDef, {len(skill_rows)}> all_skills = {{{{",
++    ]
++    for r in skill_rows:
++        gm_s = ",".join(str(x) for x in r[12])
++        am_s = ",".join(str(x) for x in r[13])
++        pi_s = ",".join(str(x) for x in r[14])
++        pl_s = ",".join(str(x) for x in r[15])
++        lines.append(
++            f"    {{{r[0]},{r[1]},{r[2]},{r[3]},{r[4]},{r[5]},{r[6]},{r[7]},{r[8]},{r[9]},{r[10]},{r[11]},{{{gm_s}}},{{{am_s}}},{{{pi_s}}},{{{pl_s}}}}},"
++        )
++    lines.append("}};")
++    lines.append("")
++    lines.append(f"inline constexpr std::array<GrantRow, {len(grant_rows)}> chr_grants = {{{{")
++    for j, adv, sid, rank in grant_rows:
++        lines.append(f"    {{{j},{adv},{sid},{rank}}},")
++    lines.append("}};")
++    lines.extend([
++        "",
++        "inline const SkillDef* find_skill(std::uint8_t job, std::uint16_t id) noexcept {",
++        "    const auto key = (static_cast<std::uint32_t>(job) << 16) | id;",
++        "    const auto it = std::lower_bound(all_skills.begin(), all_skills.end(), key,",
++        "        [](const SkillDef& s, std::uint32_t k) {",
++        "            return ((static_cast<std::uint32_t>(s.job) << 16) | s.id) < k;",
++        "        });",
++        "    if (it != all_skills.end() && it->job == job && it->id == id) return &*it;",
++        "    return nullptr;",
++        "}",
++        "",
++        "inline int grow_cap(const SkillDef& d, int adv, int awakening) noexcept {",
++        "    if (d.has_grow()) {",
++        "        if (adv >= 0 && adv < 6 && d.grow_max[static_cast<std::size_t>(adv)] > 0)",
++        "            return d.grow_max[static_cast<std::size_t>(adv)];",
++        "        if (d.has_awak() && awakening >= 1 && awakening <= 3 && adv >= 0 && adv < 6) {",
++        "            const auto idx = static_cast<std::size_t>((awakening - 1) * 6 + adv);",
++        "            if (d.awak_max[idx] > 0) return d.awak_max[idx];",
++        "        }",
++        "        return 0;",
++        "    }",
++        "    if (d.has_awak()) {",
++        "        if (awakening >= 1 && awakening <= 3 && adv >= 0 && adv < 6) {",
++        "            const auto idx = static_cast<std::size_t>((awakening - 1) * 6 + adv);",
++        "            if (d.awak_max[idx] > 0) return d.awak_max[idx];",
++        "        }",
++        "        return 0;",
++        "    }",
++        "    return -1;",
++        "}",
++        "",
++        "inline bool eligible(const SkillDef& d, int adv, int awakening) noexcept {",
++        "    if (adv < 0 || adv > 5 || awakening < 0 || awakening > 3 || !d.valid_type()) return false;",
++        "    const int gc = grow_cap(d, adv, awakening);",
++        "    if (gc >= 0) return gc > 0;",
++        "    if (d.has_fit()) return (d.fitness_mask & (1u << adv)) != 0;",
++        "    return adv >= 1;",
++        "}",
++        "",
++        "inline bool is_steal_skill(const SkillDef& d, int adv, int awakening) noexcept {",
++        "    if (!d.steal_enabled() || adv < 0 || adv > 5) return false;",
++        "    if ((d.fitness_mask & (1u << adv)) != 0) return false;",
++        "    if (awakening > 0 && (d.second_fitness_mask & (1u << adv)) != 0) return false;",
++        "    return true;",
++        "}",
++        "",
++        "inline int required_level_for(const SkillDef& d, int adv, int awakening, int rank) noexcept {",
++        "    int need = d.req_level;",
++        "    if (rank > 1 && d.req_step > 0) need += (rank - 1) * d.req_step;",
++        "    if (is_steal_skill(d, adv, awakening)) need += d.steal_level_add;",
++        "    return need;",
++        "}",
++        "",
++        "inline int max_rank_for(const SkillDef& d, int adv, int awakening) noexcept {",
++        "    int limit = d.max_level;",
++        "    const int gc = grow_cap(d, adv, awakening);",
++        "    if (gc > 0 && gc < limit) limit = gc;",
++        "    return limit;",
++        "}",
++        "",
++        "inline std::optional<int> rank_cost(const SkillDef& d, int level, int adv, int awakening, int target_rank,",
++        "                                    const std::map<std::uint16_t, std::uint8_t>& known) noexcept {",
++        "    if (target_rank < 1 || target_rank > 255 || !d.has_cost() || !eligible(d, adv, awakening)) return std::nullopt;",
++        "    const int limit = max_rank_for(d, adv, awakening);",
++        "    if (limit <= 0 || target_rank > limit) return std::nullopt;",
++        "    if (level < required_level_for(d, adv, awakening, target_rank)) return std::nullopt;",
++        "    for (std::size_t i = 0; i < 2; ++i) {",
++        "        if (d.pre_id[i] == 0) continue;",
++        "        const auto it = known.find(d.pre_id[i]);",
++        "        if (it == known.end() || it->second < d.pre_lv[i]) return std::nullopt;",
++        "    }",
++        "    int price = (target_rank == 1) ? d.cost_first : d.cost_next;",
++        "    if (is_steal_skill(d, adv, awakening) && d.steal_pct > 0) {",
++        "        const int scaled = static_cast<int>(static_cast<float>(d.steal_pct) * 0.01f * static_cast<float>(price));",
++        "        price = scaled < 1 ? 1 : scaled;",
++        "    }",
++        "    return price;",
++        "}",
++        "",
++        "inline std::vector<std::pair<std::uint16_t, std::uint8_t>> initial_skills(std::uint8_t job, std::uint8_t adv = 0) {",
++        "    std::vector<std::pair<std::uint16_t, std::uint8_t>> out;",
++        "    auto merge = [&](std::uint8_t want_adv) {",
++        "        for (const auto& g : chr_grants) {",
++        "            if (g.job != job || g.adv != want_adv) continue;",
++        "            auto it = std::find_if(out.begin(), out.end(), [&](const auto& p) { return p.first == g.id; });",
++        "            if (it == out.end()) out.emplace_back(g.id, g.rank);",
++        "            else if (g.rank > it->second) it->second = g.rank;",
++        "        }",
++        "    };",
++        "    merge(0);",
++        "    if (adv >= 1 && adv <= 5) merge(adv);",
++        "    return out;",
++        "}",
++        "} // namespace dfo115::native_skill_catalog",
++        "",
++    ])
++    out_path.write_text("\n".join(lines), encoding="utf-8")
++    print(f"Generated {out_path}: {len(skill_rows)} skills, {len(grant_rows)} chr grants across 18 jobs")
++
++if __name__ == "__main__":
++    main()

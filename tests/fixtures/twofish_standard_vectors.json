@@ -1,0 +1,12 @@
+[
+  {
+    "key": "d43bb7556ea32e46f2a282b7d45b4e0d57ff739d4dc92c1bd7fc01700cc8216f",
+    "plain": "90afe91bb288544f2c32dc239b2635e6",
+    "cipher": "6cb4561c40bf0a9705931cb6d408e7fa"
+  },
+  {
+    "key": "0123456789abcdeffedcba987654321000112233445566778899aabbccddeeff",
+    "plain": "00000000000000000000000000000000",
+    "cipher": "37527be0052334b89f0cfccae87cfa20"
+  }
+]

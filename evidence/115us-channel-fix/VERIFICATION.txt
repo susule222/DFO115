@@ -1,0 +1,44 @@
+{
+  "task": "select-channel-before-character-select-crash-and-blank-page-fix",
+  "root_causes": [
+    "1) Crash: Window 0x146 is the deprecated pre-2017 SelectChannelWindow whose assets are missing in 115US; live SelectChannelWindow2017 is window 0x145 (singleton 0x144E8BC10).",
+    "2) Auto-connect loop: AutoSelectChannel (0x1455F4F90) still called MinimumUserSelectChannel (0x1455F52F0) at RVA 0x55F5190, which accepted 127.0.0.2 channels and opened stray TCP sessions (CMD 1554 -> CMD 3).",
+    "3) Blank page 1/5: PageControl (0x4C4) in 0x145 counts two empty decoration children as PAGE[0]/PAGE[1], placing all 8 channel slots (0..14) on PAGE[2] (cur_page=3) while opening on cur_page=1."
+  ],
+  "patches_in_ngs_stub115": [
+    "RVA 0x55F4FB9: 06 -> 00 (auto_retry_0: skip 6-retry auto-enter loop on frame 0)",
+    "RVA 0x55F5190: E8 5B 01 00 00 -> 31 C0 90 90 90 (auto_skip_min_user: skip MinimumUserSelectChannel TCP probe in AutoSelectChannel)",
+    "RVA 0x55F51C2 & 0x55F52C0: BA 0E 05 00 00 -> BA 45 01 00 00 (auto_open_0x145_a/b: open SelectChannelWindow2017 0x145 instead of 0x50E)",
+    "RVA 0x52C0025: 14B -> lea edx,[rsi-1]; mov [rcx+0x35c],edx; call 0x146C21850 (channel_page_show_slots: select PAGE[2] cur_page=3 immediately)"
+  ],
+  "live_verification": {
+    "ngclient_sha256": "1CA5B6B2A929BBD443180A5EDF9CD69FC67F9AC7D6C033D3229E941C738AB184",
+    "service_pid": 20868,
+    "dfo_pid": 24188,
+    "launcher_rebuilt": true,
+    "directory_completed_zero_stray_sessions": true,
+    "screenshot": "evidence/115us-channel-fix/channel_select_final.jpg"
+  },
+  "changed_files": {
+    "src/native_service.cpp": {
+      "before_sha256": "A961C7C13529784B80AF7BF269F42D7C45C73E49FE596438C6E0DA5909D7636C",
+      "after_sha256": "31213E02FE2AC56051BB0BBFFB3FB4EBC9C62A0567259C12F17D5EEC77A45A3E"
+    },
+    "src/native_login_wire.hpp": {
+      "before_sha256": "9BD64E4365DE0820A282A4B3CEF7466C5E3E0C739E075D462759684B6E77C8B9",
+      "after_sha256": "F3F2D194E35771C9A9F67A4EAB92EBECE4EFF17273773A6EF46787756A6041D0"
+    },
+    "src/native_session.hpp": {
+      "before_sha256": "A364C1997EA6A7389FA262B71669464F5FF758B2E62EBA75980273231272558C",
+      "after_sha256": "304D14FFD4495AC7BBD800BE5CFEA0E68700C1C9861084BD94E04885BE991D7D"
+    },
+    "src/ngs_stub115.cpp": {
+      "before_sha256": "0DCB58F4B3CC8EAAE87D8AAE68307F20F74D09D5E08671A93E3E6B32D55BB254",
+      "after_sha256": "38B05C65AAE1FFFF1D6E2548487BF4C0911B7D52BDD84F18CF2E0C32E46A1154"
+    },
+    "launcher/Services/RuntimeService.cs": {
+      "before_sha256": "7B97C471861A6C4E2EF8B1842ADD4FF8CD50B9AC7F1B2EF1D1A13EEE09F726D3",
+      "after_sha256": "ED95DB25A26BECF79CCD5F588A3F4EFB8A47AE6686D8E93FEE989FD5E539FF54"
+    }
+  }
+}

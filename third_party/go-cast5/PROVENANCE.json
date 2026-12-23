@@ -1,0 +1,8 @@
+{
+  "source": "golang.org/x/crypto@v0.42.0/cast5/cast5.go",
+  "source_sha256": "0cf91b621373f760dafdd5cf1e0350d2b58d427458397dc5a6465de8e0fc5369",
+  "adaptation": "C++20 128-bit-only CAST5 with extracted unmodified S-boxes and key schedule constants",
+  "license": "BSD-3-Clause",
+  "upstream_copyright": "Copyright 2010 The Go Authors. All rights reserved.",
+  "scope": "Legacy protocol interoperability; no upstream code execution"
+}

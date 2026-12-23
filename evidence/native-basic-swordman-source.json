@@ -1,0 +1,70 @@
+{
+  "path": "character/swordman/swordman.chr",
+  "entry_sha256": "1B6DC08C1490AE1E15CD2EDD4AE91AC72AD4C3952098E99FE8B35A26984E6403",
+  "client_build": "2.38.8.22",
+  "job": "swordman",
+  "level": 1,
+  "attributes": {
+    "hp max": 520.0,
+    "mp max": 480.0,
+    "physical attack": 101.5,
+    "physical defense": 101.5,
+    "magical attack": 98.5,
+    "magical defense": 98.5,
+    "dark resistance": 20.0,
+    "light resistance": -20.0,
+    "inventory limit": 48000.0,
+    "mp regen speed": 50.0,
+    "move speed": 850.0,
+    "attack speed": 850.0,
+    "cast speed": 700.0,
+    "hit recovery": 600.0,
+    "jump power": 430.0,
+    "weight": 50000.0,
+    "jump speed": 95.0
+  },
+  "initial_skill_triples": [
+    [
+      179,
+      7,
+      1
+    ],
+    [
+      174,
+      1,
+      1
+    ],
+    [
+      169,
+      1,
+      1
+    ],
+    [
+      46,
+      1,
+      1
+    ],
+    [
+      190,
+      1,
+      1
+    ],
+    [
+      5,
+      1,
+      1
+    ],
+    [
+      511,
+      1,
+      1
+    ],
+    [
+      452,
+      1,
+      1
+    ]
+  ],
+  "create_equipment_section": "\r\n`[weapon]`\r\n0\t401040091\t101010912\t101030782\t401000102\t101010912\t`[shoulder]`\r\n0\t400170168\t400150176\t400180181\t400190158\t14400\t`[coat]`\r\n0\t400070174\t400050187\t400080184\t400090160\t10400\t`[pants]`\r\n0\t400120169\t400100179\t400130181\t400140158\t12400\t`[waist]`\r\n0\t400220168\t400200176\t400230179\t400240158\t16400\t`[shoes]`\r\n0\t400270172\t400250182\t400280186\t400290164\t18400\t\r\n",
+  "note": "source values; wire units and creation column semantics require independent native parser proof"
+}

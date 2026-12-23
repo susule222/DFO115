@@ -1,0 +1,185 @@
+// First persistent native service stage: offline Windows Sandbox only, one
+// authenticated game session at a time. Owns sockets/DB, never game processes.
+#include <winsock2.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <atomic>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <thread>
+#include "native_session.hpp"
+namespace {
+using namespace std::chrono_literals;
+using Clock=std::chrono::steady_clock;
+using Bytes=dfo115::game_request::Bytes;
+std::atomic_bool stopped=false;
+bool prologue_mode=false;
+bool replay_mode=false;
+bool local_loopback_mode=false;
+unsigned short configured_dir_port=31155;
+unsigned short configured_game_port=31156;
+std::filesystem::path custom_stop_flag;
+std::filesystem::path custom_ready_file;
+unsigned short directory_port(){return local_loopback_mode?configured_dir_port:(prologue_mode?31165:31155);}
+unsigned short game_port(){return local_loopback_mode?configured_game_port:(prologue_mode?31166:31156);}
+BOOL WINAPI control(DWORD type){if(type==CTRL_C_EVENT||type==CTRL_BREAK_EVENT||type==CTRL_CLOSE_EVENT){stopped=true;return TRUE;}return FALSE;}
+struct Socket {SOCKET value;explicit Socket(SOCKET s):value(s){if(s==INVALID_SOCKET)throw std::runtime_error("socket failed");}~Socket(){closesocket(value);}Socket(const Socket&)=delete;operator SOCKET()const{return value;}};
+void checked(int rc){if(rc==SOCKET_ERROR)throw std::runtime_error("socket operation failed: "+std::to_string(WSAGetLastError()));}
+bool readable(SOCKET s,int ms=200){fd_set f;FD_ZERO(&f);FD_SET(s,&f);timeval t{ms/1000,(ms%1000)*1000};auto n=select(0,&f,nullptr,nullptr,&t);checked(n);return n!=0;}
+void send_all(SOCKET s,std::span<const unsigned char> b){while(!b.empty()){auto n=send(s,reinterpret_cast<const char*>(b.data()),static_cast<int>(b.size()),0);if(n<=0)throw std::runtime_error("native send failed");b=b.subspan(static_cast<std::size_t>(n));}}
+void offline_guard(){
+ wchar_t user[260]{};DWORD n=260;if(!GetUserNameW(user,&n)||std::wstring_view(user)!=L"WDAGUtilityAccount")throw std::runtime_error("resident stage denied outside Windows Sandbox");
+ ULONG size=16384;std::vector<unsigned char> data(size);auto* a=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());auto rc=GetAdaptersAddresses(AF_UNSPEC,0,nullptr,a,&size);
+ if(rc==ERROR_BUFFER_OVERFLOW){data.resize(size);a=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());rc=GetAdaptersAddresses(AF_UNSPEC,0,nullptr,a,&size);}
+ if(rc!=NO_ERROR&&rc!=ERROR_NO_DATA)throw std::runtime_error("adapter audit failed");
+ if(rc==NO_ERROR)for(;a;a=a->Next)if(a->IfType!=IF_TYPE_SOFTWARE_LOOPBACK&&a->OperStatus==IfOperStatusUp&&a->FirstUnicastAddress)throw std::runtime_error("nonloopback adapter active");
+}
+SOCKET listener(unsigned ip,unsigned short port){
+ SOCKET s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s==INVALID_SOCKET)throw std::runtime_error("listen socket");
+ try{BOOL yes=TRUE;checked(setsockopt(s,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&yes),sizeof(yes)));sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(ip);a.sin_port=htons(port);checked(bind(s,reinterpret_cast<const sockaddr*>(&a),sizeof(a)));checked(listen(s,4));return s;}catch(...){closesocket(s);throw;}
+}
+SOCKET accept_local(SOCKET listener){sockaddr_in peer{};int size=sizeof(peer);Socket s(accept(listener,reinterpret_cast<sockaddr*>(&peer),&size));if((ntohl(peer.sin_addr.s_addr)&0xff000000u)!=0x7f000000u)throw std::runtime_error("nonloopback peer");DWORD ms=3000;checked(setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<const char*>(&ms),sizeof(ms)));auto out=s.value;s.value=INVALID_SOCKET;return out;}
+bool stop(){return stopped||std::filesystem::exists(local_loopback_mode?custom_stop_flag:replay_mode?std::filesystem::path(L"C:\\dfo-evidence\\stop-prologue-replay.flag"):prologue_mode?std::filesystem::path(L"C:\\dfo-evidence\\stop-prologue-observe.flag"):std::filesystem::path(L"C:\\dfo-evidence\\stop-native-service.flag"));}
+// One connection owns one binding request. A ticket delayed across a disconnect
+// cannot block the next request, even if the old watcher finishes late.
+class ReplayRoomCheck {
+ const std::filesystem::path pending_=L"C:\\dfo-evidence\\prologue-room-pending.json";
+ std::filesystem::path ticket_;
+ unsigned session_;
+ bool published_=false;
+ void withdraw() noexcept {
+  if(published_)DeleteFileW(pending_.c_str());
+  published_=false;
+ }
+public:
+ explicit ReplayRoomCheck(unsigned session):session_(session){}
+ ~ReplayRoomCheck(){withdraw();}
+ void poll(dfo115::native_session::NativeSession& s){
+  const auto request=s.pending_replay_room();
+  if(!request){withdraw();return;}
+  const auto pid=GetCurrentProcessId();
+  if(!published_){
+   ticket_=pending_.parent_path()/("release-53127-"+std::to_string(pid)+"-"+std::to_string(session_)+"-"+
+     std::to_string(request->role)+"-"+std::to_string(request->revision)+".flag");
+   auto temp=pending_;temp+=L".tmp";
+   {std::ofstream f(temp);f.exceptions(std::ios::failbit|std::ios::badbit);
+    f<<"{\"service_pid\":"<<pid<<",\"session\":"<<session_<<",\"role\":"<<request->role
+     <<",\"revision\":"<<request->revision<<",\"route\":7115,\"map\":53127,\"name\":\"LabSlayer9\"}";
+    f.close();}
+   if(!MoveFileExW(temp.c_str(),pending_.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+    throw std::runtime_error("could not publish replay check");
+   published_=true;
+  }
+  if(!std::filesystem::exists(ticket_))return;
+  unsigned from=0,sn=0;std::int64_t role=0,rev=0;std::string extra;
+  {std::ifstream in(ticket_);if(!(in>>from>>sn>>role>>rev)||(in>>extra)||from!=pid||sn!=session_||
+      role!=request->role||rev!=request->revision)throw std::runtime_error("invalid replay check");}
+  auto consumed=ticket_;consumed+=L".consumed";std::filesystem::rename(ticket_,consumed);
+  withdraw();
+  if(!s.release_checked_replay_room(role,rev))throw std::runtime_error("expired replay binding");
+ }
+};
+bool consume_entry_control(unsigned session,std::int64_t role){
+ const std::filesystem::path flag=L"C:\\dfo-evidence\\send-entry-complete.flag";
+ unsigned pid=0,which=0;std::int64_t actor=0;std::string extra;
+ {std::ifstream in(flag);if(!(in>>pid>>which>>actor)||(in>>extra)||pid!=GetCurrentProcessId()||which!=session||actor!=role)return false;}
+ // Consume only an explicitly current service/session/role request. Old plain
+ // flags from firstflight experiments intentionally do not authorize this.
+ auto consumed=flag;consumed+=L"."+std::to_wstring(pid)+L"."+std::to_wstring(session)+L"."+std::to_wstring(GetTickCount64())+L".applied";
+ std::filesystem::rename(flag,consumed);return true;
+}
+void ready(bool running){
+ const std::filesystem::path dest=local_loopback_mode?custom_ready_file:replay_mode?std::filesystem::path(L"C:\\dfo-evidence\\prologue-replay-ready.json"):prologue_mode?std::filesystem::path(L"C:\\dfo-evidence\\prologue-observe-ready.json"):std::filesystem::path(L"C:\\dfo-evidence\\native-service-ready.json");
+ auto temp=dest;temp+=L".tmp";
+ {std::ofstream f(temp);f.exceptions(std::ios::failbit|std::ios::badbit);f<<"{\"pid\":"<<GetCurrentProcessId()<<",\"running\":"<<(running?"true":"false")<<",\"directory_port\":"<<directory_port()<<",\"game_port\":"<<game_port()<<'}';f.close();}
+ if(!MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("ready receipt replace failed");
+}
+Bytes read_file(const std::filesystem::path& path){std::ifstream f(path,std::ios::binary|std::ios::ate);if(!f||f.tellg()<=0||f.tellg()>65536)throw std::runtime_error("bounded fixture missing");Bytes b(static_cast<std::size_t>(f.tellg()));f.seekg(0);if(!f.read(reinterpret_cast<char*>(b.data()),static_cast<std::streamsize>(b.size())))throw std::runtime_error("fixture read failed");return b;}
+Bytes directory(){Bytes b;auto u32=[&](unsigned v){for(unsigned i=0;i<4;++i)b.push_back(static_cast<unsigned char>(v>>(8*i)));};auto field=[&](std::string_view s,std::size_t n){b.insert(b.end(),s.begin(),s.end());b.resize(b.size()+n-s.size(),0);};u32(1);field("first",20);u32(1);field("#1",20);u32(100);u32(1);field("127.0.0.2",16);u32(game_port());return b;}
+void channel(SOCKET socket,const Bytes& script){
+ namespace w=dfo115::channel_wire;w::Parser parser;const auto key=w::new_key_text();const auto dir=directory();unsigned stage=0;const auto deadline=Clock::now()+5s;
+ while(!stop()&&stage<3&&Clock::now()<deadline){if(!readable(socket))continue;std::array<unsigned char,4096> b{};const auto n=recv(socket,reinterpret_cast<char*>(b.data()),static_cast<int>(b.size()),0);if(n<=0)throw std::runtime_error("directory connection ended");
+ for(const auto& f:parser.feed(std::span<const unsigned char>(b).first(static_cast<std::size_t>(n)))){constexpr unsigned char ids[]={11,9,1};if(stage>=3||f.id!=ids[stage]||f.body.size()!=(stage==0?32u:0u))throw std::runtime_error("directory request sequence");const auto reply=stage==0?w::key_reply(key):w::encrypted_response(static_cast<unsigned char>(stage==1?10:3),stage==1?script:dir,key);send_all(socket,reply);++stage;}}
+ parser.finish();if(stage!=3)throw std::runtime_error("directory timeout");
+}
+}
+int wmain(int argc,wchar_t** argv){
+ try{
+  if(argc<2)throw std::runtime_error("usage: dfo115_native_service --offline-sandbox | --offline-sandbox-prologue-observe | --offline-sandbox-prologue-replay | --local-loopback <db> <script> <journal> [dir_port] [game_port]");
+  const auto mode=std::wstring_view(argv[1]);
+  local_loopback_mode=mode==L"--local-loopback";
+  replay_mode=mode==L"--offline-sandbox-prologue-replay";
+  const bool prologue_observe=replay_mode||mode==L"--offline-sandbox-prologue-observe";
+  if(!local_loopback_mode&&!prologue_observe&&mode!=L"--offline-sandbox")throw std::runtime_error("unrecognized native service mode");
+  if(!local_loopback_mode&&argc!=2)throw std::runtime_error("sandbox modes take exactly one mode argument");
+  if(local_loopback_mode&&(argc<5||argc>7))throw std::runtime_error("usage: dfo115_native_service --local-loopback <db> <script> <journal> [dir_port] [game_port]");
+  prologue_mode=prologue_observe;
+  std::filesystem::path db,script_path,journal;
+  if(local_loopback_mode){
+   db=argv[2];script_path=argv[3];journal=argv[4];
+   if(argc>=6){const auto p=std::stoul(argv[5]);if(p<1||p>65535)throw std::runtime_error("invalid dir_port");configured_dir_port=static_cast<unsigned short>(p);}
+   if(argc>=7){const auto p=std::stoul(argv[6]);if(p<1||p>65535)throw std::runtime_error("invalid game_port");configured_game_port=static_cast<unsigned short>(p);}
+   const auto dir=journal.parent_path();if(!dir.empty())std::filesystem::create_directories(dir);
+   custom_stop_flag=dir/L"stop-local-native.flag";
+   custom_ready_file=dir/L"native-local-ready.json";
+   if(std::filesystem::exists(custom_stop_flag))std::filesystem::remove(custom_stop_flag);
+  }else{
+   offline_guard();
+   db=replay_mode?L"C:\\dfo-evidence\\prologue-replay.sqlite":prologue_observe?L"C:\\dfo-evidence\\prologue-lab.sqlite":L"C:\\dfo-evidence\\native-lab.sqlite";
+   script_path=L"C:\\dfo-probe\\channel-lab-script.txt";
+   journal=replay_mode?L"C:\\dfo-evidence\\prologue-replay-service.jsonl":prologue_observe?L"C:\\dfo-evidence\\prologue-observe-service.jsonl":L"C:\\dfo-evidence\\native-service.jsonl";
+  }
+  WSADATA ws{};if(WSAStartup(MAKEWORD(2,2),&ws)!=0)throw std::runtime_error("WSAStartup");SetConsoleCtrlHandler(control,TRUE);
+  if(!std::filesystem::is_regular_file(db))throw std::runtime_error("existing mode-specific local account DB required");
+  dfo::Store store(db);store.enable_native_state();const auto script=read_file(script_path);
+  // Frozen independently PVF-checked scenario; not a generic world/quest engine.
+  dfo115::native_session::Scenario scenario{38,0,561,234,{{10,196,2670,142},{1362,332,89,33},{2265,133,109,80},{1418,163,210,80},{2193,149,210,80},{571,172,210,80},{2573,191,109,80}}};scenario.validate();
+  scenario.observe_slayer_prologue=prologue_observe;
+  scenario.replay_saved_slayer=replay_mode;
+  const Socket dir(listener(0x7f000001u,directory_port())),game(listener(0x7f000002u,game_port()));
+  std::ofstream log(journal,std::ios::app);if(!log)throw std::runtime_error("native service journal unavailable");log.exceptions(std::ios::failbit|std::ios::badbit);
+  std::atomic_uint session_id=0;std::mutex log_mutex;auto record=[&](std::string_view body){const std::scoped_lock lock(log_mutex);if(body.empty()||body.front()!='{')throw std::runtime_error("invalid journal object");log<<"{\"service_pid\":"<<GetCurrentProcessId()<<",\"session\":"<<session_id.load()<<",\"utc_ms\":"<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()<<","<<body.substr(1)<<std::endl;if(local_loopback_mode){std::cout<<"[NATIVE] "<<body<<std::endl;}};
+  record("{\"event\":\"resident_ready\",\"directory_port\":"+std::to_string(directory_port())+",\"game_port\":"+std::to_string(game_port())+",\"guest_only\":"+(local_loopback_mode?"false":"true")+",\"client_process_control\":false}");
+  if(replay_mode)record(R"({"event":"prologue_saved_role_replay","expected_role":"LabSlayer9","copy_only":true})");
+  else if(prologue_observe)record(R"({"event":"prologue_observation_mode","fixture_db":true,"native_dungeon_admission":false})");
+  ready(true);
+  // Directory refresh remains available while the one game actor is online.
+  // Bounded five-second exchanges; the worker never touches the account store.
+  std::jthread directory_worker([&](std::stop_token token){
+   try{while(!token.stop_requested()&&!stop()){
+    try{if(!readable(dir))continue;const Socket s(accept_local(dir));channel(s,script);record(R"({"event":"directory_completed"})");}
+    catch(const std::exception&){record(R"({"event":"directory_failed_closed"})");}
+   }}catch(...){stopped=true;}
+  });
+  while(!stop()){
+   try{if(!readable(game,100))continue;
+    const Socket socket(accept_local(game));++session_id;auto seed=dfo115::game_preface::new_seed();
+    dfo115::native_session::NativeSession session(store,seed,[&](auto data){send_all(socket,data);},record,scenario);SecureZeroMemory(seed.data(),seed.size());session.start();
+    dfo115::game_request::Parser parser(65536,65536);const auto auth_deadline=Clock::now()+15s;auto last=Clock::now();
+    ReplayRoomCheck room_check(session_id.load());
+    while(!stop()&&!session.closed()){
+     if(replay_mode)room_check.poll(session);
+     if((!session.authenticated()&&Clock::now()>auth_deadline)||Clock::now()-last>10min){record(R"({"event":"connection_timeout"})");break;}
+     if(!prologue_observe&&session.entry_sent()&&!session.entry_complete_sent()&&consume_entry_control(session_id.load(),*session.selected_role()))session.complete_entry();
+     if(!readable(socket))continue;
+     std::array<unsigned char,4096> b{};const auto n=recv(socket,reinterpret_cast<char*>(b.data()),static_cast<int>(b.size()),0);if(n<=0){parser.finish();break;}last=Clock::now();
+     for(const auto& frame:parser.feed(std::span<const unsigned char>(b).first(static_cast<std::size_t>(n)))){
+      if(!session.receive(frame))break;
+      // Original115 NOTI124 clears OptionManager+0x36 save suppression.
+      // Send only after this session's validated/committed entry batch. The
+      // reusable NativeSession keeps completion explicit for offline A/B tests.
+      if(session.entry_sent()&&!session.entry_complete_sent())session.complete_entry();
+     }
+    }
+    if(replay_mode)record("{\"event\":\"replay_session_end\",\"phase\":\""+std::string(session.replay_phase())+"\"}");
+    session.close();record(R"({"event":"session_closed","service_remains_running":true})");
+   }catch(const std::exception&){record(R"({"event":"connection_failed_closed","service_remains_running":true})");}
+  }
+  directory_worker.request_stop();directory_worker.join();
+  record(R"({"event":"resident_stopped","graceful":true})");
+  ready(false);
+  return 0;
+ }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

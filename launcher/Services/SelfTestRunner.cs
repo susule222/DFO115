@@ -1,0 +1,353 @@
+using System.IO.Compression;
+using System.Text;
+using DFO115USLauncher.Models;
+
+namespace DFO115USLauncher.Services;
+
+public static class SelfTestRunner
+{
+    public static int Run(string serverRoot)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "dfo115us_launcher_selftest_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempRoot);
+        var passed = 0;
+
+        void Assert(bool cond, string name)
+        {
+            if (!cond) throw new Exception($"ASSERTION FAILED: {name}");
+            passed++;
+            Console.WriteLine($"[PASS] {name}");
+        }
+
+        try
+        {
+            var dataDir = Path.Combine(tempRoot, "data");
+            var cfg = new ConfigService(dataDir);
+            var gm = new GmDatabaseService(cfg);
+            var mods = new ModManagerService(cfg);
+
+            // 1. 21-field launch arguments schema verification
+            var launchArgs = new LaunchArgsConfig
+            {
+                AppUniqueId = "9",
+                ChannelServerIp = "127.0.0.1",
+                ChannelServerPort = 31155,
+                UserId = "LAB115_ACCOUNT",
+                UserPassword = "LAB_PASSWORD_1234",
+                BuildInfo = "2"
+            };
+            var dx11 = RuntimeService.BuildLaunchArguments(launchArgs, "dx11");
+            Assert(dx11.Split('?').Length == 21, "21-field launch args count");
+            Assert(dx11.StartsWith("9?127.0.0.1?31155?LAB115_ACCOUNT?LAB_PASSWORD_1234?0?0?0?0?0?2?0?0?0?0?0?0?0?0?0?0"), "21-field exact format");
+
+            var dx9 = RuntimeService.BuildLaunchArguments(launchArgs, "dx9");
+            Assert(dx9.EndsWith(" --graphics-api=dx9"), "DX9 suffix appended");
+
+            bool rejectedIllegal = false;
+            try
+            {
+                RuntimeService.BuildLaunchArguments(new LaunchArgsConfig { UserId = "bad?name" }, "dx11");
+            }
+            catch (ArgumentException) { rejectedIllegal = true; }
+            Assert(rejectedIllegal, "Illegal '?' in launch field rejected");
+
+            // 2. Copy-first GM SQLite test against real native-lab.sqlite snapshot
+            var realDb = Path.Combine(serverRoot, "runtime", "native", "native-lab.sqlite");
+            Assert(File.Exists(realDb), "Real native-lab.sqlite exists");
+            var workDb = Path.Combine(tempRoot, "work-native-lab.sqlite");
+            File.Copy(realDb, workDb, overwrite: true);
+            var origSha = GmDatabaseService.ComputeFileSha256(workDb);
+
+            var snap = gm.InspectDatabase(workDb);
+            Assert(snap.IsSupported115Us && snap.AppId == GmDatabaseService.ExpectedAppId && snap.SchemaVersion == 5,
+                "Inspect native-lab.sqlite app_id=0x44463135 schema=5");
+            Assert(snap.Accounts.Any(a => a.Name == "LAB115_ACCOUNT"), "Existing LAB115_ACCOUNT loaded");
+            Assert(snap.Characters.Any(c => c.Name == "LabSlayer9"), "Existing LabSlayer9 loaded");
+
+            // Create PBKDF2-HMAC-SHA256 600k account and verify constant-time auth
+            var newAccId = gm.CreateAccount(workDb, "GM_TEST_01", "StrongPass123456!");
+            Assert(newAccId > 1, "GM account created");
+            Assert(gm.VerifyAccountPassword(workDb, "GM_TEST_01", "StrongPass123456!"), "PBKDF2 600k password verify pass");
+            Assert(!gm.VerifyAccountPassword(workDb, "GM_TEST_01", "WrongPassword123!"), "PBKDF2 600k wrong password rejected");
+
+            // Reset password
+            gm.ResetPassword(workDb, newAccId, "NewStrongPass9876!");
+            Assert(gm.VerifyAccountPassword(workDb, "GM_TEST_01", "NewStrongPass9876!"), "Reset password verify pass");
+
+            // Create role + teleport + inventory + option198 mirror sync
+            var newRoleId = gm.CreateCharacter(workDb, newAccId, "GmBlade01", false);
+            gm.UpdatePosition(workDb, newRoleId, 38, 0, 561, 234);
+            gm.UpsertInventoryItem(workDb, newRoleId, 65, 1000, 10, 0);
+            gm.SetOption198(workDb, newAccId, 1);
+            gm.SetTutorialFlag(workDb, newRoleId, 30, true);
+
+            var afterSnap = gm.InspectDatabase(workDb);
+            Assert(afterSnap.IntegrityCheck == "ok", "SQLite integrity_check ok after GM writes");
+            Assert(afterSnap.Characters.Any(c => c.Id == newRoleId && c.Town == 38 && c.NativeX == 561 && c.NativeY == 234), "Teleport persisted");
+            Assert(afterSnap.Inventory.Any(i => i.RoleId == newRoleId && i.Slot == 65 && i.TemplateId == 1000 && i.Data == 10), "Inventory GM item persisted");
+            Assert(afterSnap.Accounts.First(a => a.Id == newAccId).Option198 == 1 &&
+                   afterSnap.Options.Any(o => o.AccountId == newAccId && o.Index == 198 && o.Value == 1),
+                "Option198 mirror sync verified");
+            Assert(afterSnap.Backups.Count >= 1, "Auto-backups created");
+
+            // Restore first backup and verify rollback restores original bytes logically
+            var oldestBackup = afterSnap.Backups.Last();
+            gm.RestoreBackup(oldestBackup.Path, workDb);
+            var restoredSnap = gm.InspectDatabase(workDb);
+            Assert(!restoredSnap.Accounts.Any(a => a.Name == "GM_TEST_01"), "Backup restore rolled back GM writes");
+            Assert(GmDatabaseService.ComputeFileSha256(realDb) == origSha, "Original runtime snapshot untouched");
+
+            // 3. MOD Manager copy-first backup, conflict detection, and rollback test
+            var fakeClient = Path.Combine(tempRoot, "fake_client");
+            Directory.CreateDirectory(Path.Combine(fakeClient, "ImagePacks2"));
+            Directory.CreateDirectory(Path.Combine(fakeClient, "plugins"));
+            File.WriteAllText(Path.Combine(fakeClient, "DFO.exe"), "FAKE_EXE");
+            var origNpk = Path.Combine(fakeClient, "ImagePacks2", "sprite_test.npk");
+            File.WriteAllText(origNpk, "ORIGINAL_NPK_BYTES_V1");
+            var origNpkSha = GmDatabaseService.ComputeFileSha256(origNpk);
+
+            var modFile1 = Path.Combine(tempRoot, "sprite_test.npk");
+            File.WriteAllText(modFile1, "MOD_A_NPK_BYTES");
+            var m1 = mods.ImportMod(modFile1, "测试立绘MOD_A", "npk", "单元测试MOD A");
+
+            var zipPath = Path.Combine(tempRoot, "mod_b.zip");
+            using (var za = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                var e = za.CreateEntry("ImagePacks2/sprite_test.npk");
+                using var sw = new StreamWriter(e.Open(), Encoding.UTF8);
+                sw.Write("MOD_B_NPK_BYTES");
+            }
+            var m2 = mods.ImportMod(zipPath, "测试冲突MOD_B", "npk", "单元测试MOD B");
+
+            mods.ToggleMod(fakeClient, m1.Id, true);
+            Assert(File.ReadAllText(origNpk) == "MOD_A_NPK_BYTES", "MOD A deployed over existing NPK");
+            mods.ToggleMod(fakeClient, m2.Id, true);
+            var scanConflict = mods.ScanClientAndMods(fakeClient);
+            Assert(scanConflict.Conflicts.Any(c => c.TargetRelPath.Contains("sprite_test.npk", StringComparison.OrdinalIgnoreCase)),
+                "MOD conflict detected across enabled mods");
+
+            mods.ToggleMod(fakeClient, m2.Id, false);
+            mods.ToggleMod(fakeClient, m1.Id, false);
+            Assert(GmDatabaseService.ComputeFileSha256(origNpk) == origNpkSha, "MOD disable restored exact original NPK SHA-256");
+
+            // 4. ngs_stub.ini 5=0 safety guard
+            bool blockedFlag5 = false;
+            try
+            {
+                mods.SaveNgsStub(fakeClient, new NgsStubConfig { Flag5 = "1", NetIsolate = true });
+            }
+            catch (InvalidOperationException) { blockedFlag5 = true; }
+            Assert(blockedFlag5, "ngs_stub.ini 5=1 rejected by safety guard");
+
+            var savedNgs = mods.SaveNgsStub(fakeClient, new NgsStubConfig
+            {
+                Flag5 = "0",
+                NetIsolate = true,
+                FastChannelSelect = true,
+                ImeFix = true,
+                PluginsEnabled = true,
+                PluginsDir = "plugins"
+            });
+            Assert(savedNgs.Exists && savedNgs.Flag5 == "0" && savedNgs.NetIsolate && savedNgs.ImeFix,
+                "ngs_stub.ini saved with 5=0 and verified");
+
+            // 5. NpkIndex.etc cipher roundtrip check
+            var sampleZlib = new byte[] { 0x78, 0x9C, 0xB4, 0x9D, 0x07, 0x7C, 0x54, 0x55 };
+            var enc = ModManagerService.EncryptNpkIndexBytes(sampleZlib);
+            Assert(enc[0] == 0x78 && enc[1] == 0x97, "NpkIndex.etc encryption matches DFO 0x14711BEC0");
+            var dec = ModManagerService.DecryptNpkIndexBytes(enc);
+            Assert(dec.SequenceEqual(sampleZlib), "NpkIndex.etc encrypt/decrypt roundtrip exact");
+
+            // 6. ItemCatalogService seed & query + GmDatabaseService auto-slot / batch grant
+            var catalog = new ItemCatalogService(cfg);
+            var catStatus = catalog.GetStatus();
+            Assert(catStatus.Ready && catStatus.VerifiedCount >= 2, "ItemCatalogService seeded verified items");
+            var qRes = catalog.Query(new CatalogQueryRequest { Keyword = "草莓", Category = "all" });
+            Assert(qRes.Items.Any(i => i.Id == 1000), "ItemCatalogService Chinese keyword search finds #1000");
+            var qId = catalog.Query(new CatalogQueryRequest { Keyword = "10400", Category = "all" });
+            Assert(qId.Items.FirstOrDefault()?.Id == 10400, "ItemCatalogService numeric ID search prioritizes exact match");
+            var names = catalog.ResolveNames([1000, 10400]);
+            Assert(names.TryGetValue("1000", out var n1000) && n1000 == "草莓", "ItemCatalogService ResolveNames returns Chinese name");
+
+            var slotAssigned = gm.GrantItemAutoSlot(workDb, 1, 1000, 5, 0, null, 65, 104);
+            Assert(slotAssigned is >= 65 and <= 104, "GrantItemAutoSlot assigned valid consumable slot");
+            var preBatchBackups = gm.ListBackups().Count;
+            var batchSlots = gm.BatchGrantItems(workDb, 1, [
+                new GrantItemRequest { TemplateId = 10400, Data = 0, Durability = 60, RangeMin = 9, RangeMax = 48 },
+                new GrantItemRequest { TemplateId = 1000, Data = 8, Durability = 0, RangeMin = 65, RangeMax = 104 }
+            ]);
+            Assert(batchSlots.Count == 2 && batchSlots[0] >= 9 && batchSlots[1] >= 65 && batchSlots[1] != slotAssigned,
+                "BatchGrantItems allocated distinct auto slots");
+            Assert(gm.ListBackups().Count == preBatchBackups + 1, "BatchGrantItems creates exactly one backup");
+
+            // 7. DnfSpriteService pure C# NPK/IMG decoding against real 115US client (if present)
+            var realClient = @"D:\DNF\client\115US\DFO115US";
+            if (Directory.Exists(Path.Combine(realClient, "ImagePacks2")))
+            {
+                var sprites = new DnfSpriteService();
+                var jobs = sprites.GetJobs(realClient);
+                Assert(jobs.Count == 16 && jobs.Count(j => j.Available) >= 12, "DnfSpriteService discovered 16 job defs and real NPKs");
+
+                // Test swordman (v4 skin + v6 coat)
+                var smCoats = sprites.ListParts(realClient, "swordman", "coat", "", 1, 8);
+                Assert(smCoats.Total > 100 && smCoats.Parts.Count > 0, "DnfSpriteService lists swordman coats");
+                var smCoatCode = smCoats.Parts[0].Code;
+                var thumbPng = sprites.RenderPartThumbPng(realClient, "swordman", "coat", smCoatCode, 0);
+                Assert(IsValidPng(thumbPng), "Swordman coat thumb rendered as valid PNG");
+                var compPng = sprites.RenderCompositeFramePng(realClient, "swordman", 0, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 },
+                    new AvatarLayerSpec { Slot = "coat", Code = smCoatCode, Palette = 0 }
+                ]);
+                Assert(IsValidPng(compPng), "Swordman composite avatar frame rendered as valid PNG");
+
+                // Test (tn) prefix job (atswordman) & no-digit skin (gunner gn_body.img)
+                var sgCoats = sprites.ListParts(realClient, "atswordman", "coat", "", 1, 4);
+                Assert(sgCoats.Total > 50, "DnfSpriteService handles (tn) prefix in atswordman coats");
+                var gnSkins = sprites.ListParts(realClient, "gunner", "skin", "", 1, 4);
+                Assert(gnSkins.Total > 0, "DnfSpriteService handles gn_body.img (no digits)");
+                var gnComp = sprites.RenderCompositeFramePng(realClient, "gunner", 0, [
+                    new AvatarLayerSpec { Slot = "skin", Code = gnSkins.Parts[0].Code, Palette = 0 }
+                ]);
+                Assert(IsValidPng(gnComp), "Gunner composite avatar frame rendered as valid PNG");
+
+                // Verify all 16 jobs have distinct real animation presets inside frame bounds
+                bool allJobsAnimsOk = true;
+                foreach (var j in jobs.Where(x => x.Available))
+                {
+                    var presets = sprites.GetDefaultAnimations(j.Id, j.FrameCount);
+                    var need = new[] { "rest", "stay", "move", "dash", "attack" };
+                    if (need.Any(k => !presets.Any(p => p.Action == k && p.Frames.Count > 0 && p.Frames.All(f => f >= 0 && f < j.FrameCount))))
+                    {
+                        allJobsAnimsOk = false;
+                        Console.Error.WriteLine($"BAD ANIMS for {j.Id} (fc={j.FrameCount})");
+                    }
+                }
+                Assert(allJobsAnimsOk, "All 16 jobs have valid real PVF rest/stay/move/dash/attack presets");
+
+                var archerPresets = sprites.GetDefaultAnimations("archer", 252);
+                var arRest = archerPresets.First(p => p.Action == "rest").Frames.ToHashSet();
+                var arAtk = archerPresets.First(p => p.Action == "attack").Frames.ToHashSet();
+                Assert(!arRest.Overlaps(arAtk) && arAtk.Contains(37), "Archer rest and attack frames are distinct and accurate");
+                var arRestPng = sprites.RenderCompositeFramePng(realClient, "archer", 229, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 }
+                ]);
+                var arAtkPng = sprites.RenderCompositeFramePng(realClient, "archer", 37, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 }
+                ]);
+                Assert(IsValidPng(arRestPng) && IsValidPng(arAtkPng), "Archer rest (f229) and attack (f37) render valid PNGs");
+
+                // Test NpkIndex.etc item icon rendering, weapon avatar, and aura dynamic overlay
+                var iconPng = sprites.RenderItemIconPng(realClient, "sprite/item/iconarmor.img", 21);
+                Assert(IsValidPng(iconPng), "RenderItemIconPng decodes real IconArmor.img frame 21");
+
+                var smWeapons = sprites.ListParts(realClient, "swordman", "weapon", "", 1, 8);
+                Assert(smWeapons.Total > 20, "DnfSpriteService lists swordman weapon avatars");
+                var wThumb = sprites.RenderPartThumbPng(realClient, "swordman", "weapon", smWeapons.Parts[0].Code, 0);
+                Assert(IsValidPng(wThumb), "Swordman weapon avatar thumb renders valid PNG");
+
+                var auras = sprites.ListParts(realClient, "swordman", "aura", "", 1, 8);
+                Assert(auras.Total > 20, "DnfSpriteService lists common aura effects");
+                var aThumb = sprites.RenderPartThumbPng(realClient, "swordman", "aura", auras.Parts[0].Code, 0);
+                Assert(IsValidPng(aThumb), "Aura thumb renders valid PNG");
+
+                var fullCombo = sprites.RenderCompositeFramePng(realClient, "swordman", 94, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 },
+                    new AvatarLayerSpec { Slot = "coat", Code = smCoatCode, Palette = 0 },
+                    new AvatarLayerSpec { Slot = "weapon", Code = smWeapons.Parts[0].Code, Palette = 0 },
+                    new AvatarLayerSpec { Slot = "aura", Code = auras.Parts[0].Code, Palette = 0 }
+                ], animStep: 2);
+                Assert(IsValidPng(fullCombo), "Composite frame with coat + weapon avatar + animated aura renders valid PNG");
+
+                // Test catalog ResolveItems + rarity/level filter query
+                var briefMap = catalog.ResolveItems([1000, 10400]);
+                Assert(briefMap.TryGetValue("10400", out var b10400) && b10400.IconPath.Contains("iconarmor", StringComparison.OrdinalIgnoreCase),
+                    "ResolveItems returns icon metadata for #10400");
+                var rarQ = catalog.Query(new CatalogQueryRequest { Category = "all", Rarity = 0, MinLevel = 1, MaxLevel = 50 });
+                Assert(rarQ.Items.Count >= 1 && rarQ.Items.All(i => i.Rarity == 0), "Catalog rarity + level filter works");
+
+                // Regression checks for weapon avatars, (tn) merged coats, and fallback icons
+                var atSkinOnly = sprites.RenderCompositeFramePng(realClient, "atswordman", 13, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 }
+                ]);
+                var atWithWeapon = sprites.RenderCompositeFramePng(realClient, "atswordman", 13, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 },
+                    new AvatarLayerSpec { Slot = "weapon", Code = "hsword:at_lswd4000", Palette = 0 }
+                ]);
+                Assert(atWithWeapon.Length > 200 && !atWithWeapon.AsSpan().SequenceEqual(atSkinOnly),
+                    "atswordman weapon hsword:at_lswd4000 actually composites onto canvas frame 13");
+
+                foreach (var wCode in new[] { "hsword:at_lswd4000", "katana:at_katana2600", "club:at_club6700", "ssword:at_sswd3000" })
+                {
+                    var wt = sprites.RenderPartThumbPng(realClient, "atswordman", "weapon", wCode, 0);
+                    Assert(IsValidPng(wt) && wt.Length > 200, $"atswordman weapon thumb renders non-empty PNG for {wCode}");
+                }
+
+                var atCoat0100 = sprites.RenderPartThumbPng(realClient, "atswordman", "coat", "0100", 0);
+                var atCoat4000 = sprites.RenderPartThumbPng(realClient, "atswordman", "coat", "4000", 0);
+                Assert(IsValidPng(atCoat0100) && atCoat0100.Length > 200 && IsValidPng(atCoat4000) && atCoat4000.Length > 200,
+                    "atswordman (tn) coats 0100 and 4000 render non-empty PNGs");
+
+                var acWeaponThumb = sprites.RenderPartThumbPng(realClient, "archer", "weapon", "sbow:ac_sbow3300", 0);
+                var ikWeaponThumb = sprites.RenderPartThumbPng(realClient, "imperialknight", "weapon", "anchor:ik_anchor3700", 0);
+                Assert(IsValidPng(acWeaponThumb) && acWeaponThumb.Length > 200 && IsValidPng(ikWeaponThumb) && ikWeaponThumb.Length > 200,
+                    "archer sbow:ac_sbow3300 and imperialknight anchor:ik_anchor3700 thumbs render non-empty PNGs");
+
+                var fbThumb = sprites.RenderPartThumbPng(realClient, "atswordman", "weapon", "nonexistent_code_99999", 0, "sprite/item/iconarmor.img", 21);
+                Assert(IsValidPng(fbThumb) && fbThumb.Length > 200,
+                    "RenderPartThumbPng falls back to item icon when sprite is missing");
+
+                // Verify real synced catalog multi-color avatar set variants (A/B/C/D + swatch hex)
+                var liveDataDir = Path.Combine(AppContext.BaseDirectory, "data");
+                if (File.Exists(Path.Combine(liveDataDir, "item_catalog_115us.sqlite")))
+                {
+                    var liveCfg = new ConfigService(liveDataDir);
+                    var liveCat = new ItemCatalogService(liveCfg);
+                    var variants = liveCat.GetAvatarSetVariants("swordman", 10190, sprites, realClient);
+                    Assert(variants.Count >= 4, "Synced catalog set #10190 exposes >= 4 color variants");
+                    Assert(variants.All(v => v.SwatchHex.StartsWith('#') && v.SwatchHex.Length == 7 && v.Pieces.Count >= 2),
+                        "Every set color variant has valid #RRGGBB swatch hex and multi-slot pieces");
+                    Assert(variants[0].Pieces[0].TemplateId != variants[1].Pieces[0].TemplateId,
+                        "Different set color variants map to distinct real template IDs");
+
+                    var wPage = liveCat.QueryAvatarCatalog(new AvatarCatalogQueryRequest
+                    {
+                        Job = "atswordman",
+                        Slot = "weapon",
+                        Page = 1,
+                        PageSize = 24
+                    });
+                    Assert(wPage.Parts.Count > 0, "Synced catalog returns atswordman weapon page 1");
+                    int okThumbs = 0;
+                    foreach (var p in wPage.Parts)
+                    {
+                        var png = sprites.RenderPartThumbPng(realClient, "atswordman", "weapon", p.Code, 0, p.IconPath, p.IconFrame);
+                        if (IsValidPng(png) && png.Length > 200) okThumbs++;
+                    }
+                    double ratio = (double)okThumbs / wPage.Parts.Count;
+                    Assert(ratio >= 0.95, $"atswordman weapon page 1 thumb coverage >= 95% (actual {okThumbs}/{wPage.Parts.Count})");
+                }
+            }
+            else
+            {
+                Console.WriteLine("[SKIP] Real DFO115US client ImagePacks2 not found; skipping sprite decode test.");
+            }
+
+            Console.WriteLine($"ALL {passed} LAUNCHER SELF-TESTS PASSED.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"SELF-TEST FAILED: {ex}");
+            return 1;
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static bool IsValidPng(byte[] bytes)
+        => bytes is { Length: > 100 } &&
+           bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
+           bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A;
+}

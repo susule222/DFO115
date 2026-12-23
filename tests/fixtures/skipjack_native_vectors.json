@@ -1,0 +1,29 @@
+[
+  {
+    "algorithm": "skipjack",
+    "key": "00010203040506070809",
+    "plain": "00070e151c232a31",
+    "cipher": "23f15aa3f9a1bc03",
+    "setup": "0x146d98470",
+    "encrypt": "0x146d97a60",
+    "decrypt": "0x146d97560"
+  },
+  {
+    "algorithm": "skipjack",
+    "key": "0102030405060708090a",
+    "plain": "01080f161d242b32",
+    "cipher": "51b79f7e963a2dd5",
+    "setup": "0x146d98470",
+    "encrypt": "0x146d97a60",
+    "decrypt": "0x146d97560"
+  },
+  {
+    "algorithm": "skipjack",
+    "key": "4748494a4b4c4d4e4f50",
+    "plain": "474e555c636a7178",
+    "cipher": "7ac9cad77677bb3a",
+    "setup": "0x146d98470",
+    "encrypt": "0x146d97a60",
+    "decrypt": "0x146d97560"
+  }
+]

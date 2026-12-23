@@ -1,0 +1,1612 @@
+using System.Collections;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
+using DFO115USLauncher.Models;
+
+namespace DFO115USLauncher.Services;
+
+/// <summary>
+/// Maintains a local SQLite cache of 115US items (Chinese names, categories, job, slot bounds)
+/// and per-job animation frame sequences extracted from Script.pvf via PvfCode.Services.dll.
+/// Gracefully seeds verified built-in items when PVF indexing has not yet run.
+/// </summary>
+public sealed class ItemCatalogService
+{
+    private const int PvfKeyWindow = 4096;
+    private const int PvfSegment = 10 * 1024 * 1024;
+    private const long PvfKeyOffset = 0xb5798c0;
+
+    private readonly ConfigService _config;
+    private readonly string _dbPath;
+    private readonly object _initLock = new();
+    private bool _initialized;
+
+    public ItemCatalogService(ConfigService config)
+    {
+        _config = config;
+        _dbPath = Path.Combine(config.DataDir, "item_catalog_115us.sqlite");
+    }
+
+    public string CatalogDbPath => _dbPath;
+
+    private SqliteConnection OpenDb()
+    {
+        var cs = new SqliteConnectionStringBuilder
+        {
+            DataSource = _dbPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false
+        }.ToString();
+        var conn = new SqliteConnection(cs);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;";
+        cmd.ExecuteNonQuery();
+        return conn;
+    }
+
+    public void EnsureInitialized()
+    {
+        if (_initialized) return;
+        lock (_initLock)
+        {
+            if (_initialized) return;
+            using var conn = OpenDb();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS meta(
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS items(
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    explain TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL,
+                    sub_category TEXT NOT NULL DEFAULT '',
+                    job TEXT NOT NULL DEFAULT 'common',
+                    pvf_path TEXT NOT NULL DEFAULT '',
+                    verified INTEGER NOT NULL DEFAULT 0,
+                    slot_min INTEGER NOT NULL DEFAULT 9,
+                    slot_max INTEGER NOT NULL DEFAULT 48,
+                    default_data INTEGER NOT NULL DEFAULT 0,
+                    default_durability INTEGER NOT NULL DEFAULT 0,
+                    rarity INTEGER NOT NULL DEFAULT 0,
+                    grade INTEGER NOT NULL DEFAULT 0,
+                    min_level INTEGER NOT NULL DEFAULT 0,
+                    part_set_index INTEGER NOT NULL DEFAULT 0,
+                    set_name TEXT NOT NULL DEFAULT '',
+                    icon_path TEXT NOT NULL DEFAULT '',
+                    icon_frame INTEGER NOT NULL DEFAULT 0,
+                    variation_code TEXT NOT NULL DEFAULT '',
+                    avatar_slot TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_items_cat ON items(category, job, sub_category);
+                CREATE INDEX IF NOT EXISTS idx_items_name ON items(name);
+                CREATE TABLE IF NOT EXISTS job_animations(
+                    job TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    frames_json TEXT NOT NULL,
+                    delays_json TEXT NOT NULL,
+                    PRIMARY KEY(job, action)
+                );
+                """;
+            cmd.ExecuteNonQuery();
+
+            EnsureColumnsMigrated(conn);
+            SeedBuiltInVerifiedItems(conn, existingTx: null);
+            _initialized = true;
+        }
+    }
+
+    private static void EnsureColumnsMigrated(SqliteConnection conn)
+    {
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var pragma = conn.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA table_info(items)";
+            using var r = pragma.ExecuteReader();
+            while (r.Read()) cols.Add(r.GetString(1));
+        }
+
+        (string Name, string Def)[] required =
+        [
+            ("rarity", "INTEGER NOT NULL DEFAULT 0"),
+            ("grade", "INTEGER NOT NULL DEFAULT 0"),
+            ("min_level", "INTEGER NOT NULL DEFAULT 0"),
+            ("part_set_index", "INTEGER NOT NULL DEFAULT 0"),
+            ("set_name", "TEXT NOT NULL DEFAULT ''"),
+            ("icon_path", "TEXT NOT NULL DEFAULT ''"),
+            ("icon_frame", "INTEGER NOT NULL DEFAULT 0"),
+            ("variation_code", "TEXT NOT NULL DEFAULT ''"),
+            ("avatar_slot", "TEXT NOT NULL DEFAULT ''")
+        ];
+
+        foreach (var (name, def) in required)
+        {
+            if (cols.Contains(name)) continue;
+            using var alter = conn.CreateCommand();
+            alter.CommandText = $"ALTER TABLE items ADD COLUMN {name} {def};";
+            alter.ExecuteNonQuery();
+        }
+
+        using var idx = conn.CreateCommand();
+        idx.CommandText = """
+            CREATE INDEX IF NOT EXISTS idx_items_rarity_lvl ON items(category, rarity, min_level);
+            CREATE INDEX IF NOT EXISTS idx_items_avatar_set ON items(job, avatar_slot, part_set_index);
+            """;
+        idx.ExecuteNonQuery();
+    }
+
+    private static void SeedBuiltInVerifiedItems(SqliteConnection conn, SqliteTransaction? existingTx = null)
+    {
+        var seeds = new[]
+        {
+            new CatalogItem
+            {
+                Id = 1000, Name = "草莓", Explain = "已核实消耗品（支持 CMD19/ACK19 移动与恢复测试）",
+                Category = "consumable", SubCategory = "恢复消耗品", Job = "common",
+                PvfPath = "stackable/recover/strawberry.stk", Verified = true,
+                SlotMin = 65, SlotMax = 104, DefaultData = 10, DefaultDurability = 0,
+                Rarity = 0, MinLevel = 1, IconPath = "sprite/item/stackable/recover.img", IconFrame = 0
+            },
+            new CatalogItem
+            {
+                Id = 10400, Name = "残破的牛皮背心", Explain = "已核实测试上衣（支持 Schema 7+ 穿戴至装备槽 Slot 14）",
+                Category = "armor", SubCategory = "上衣", Job = "common",
+                PvfPath = "equipment/character/common/jacket/cloth/vest_owool.equ", Verified = true,
+                SlotMin = 9, SlotMax = 48, DefaultData = 0, DefaultDurability = 60,
+                Rarity = 0, Grade = 20, MinLevel = 1, IconPath = "sprite/item/iconarmor.img", IconFrame = 21
+            },
+            new CatalogItem
+            {
+                Id = 1, Name = "复活币", Explain = "常见消耗品模板",
+                Category = "consumable", SubCategory = "特殊消耗品", Job = "common",
+                PvfPath = "stackable/coin.stk", Verified = false,
+                SlotMin = 65, SlotMax = 104, DefaultData = 10, DefaultDurability = 0,
+                Rarity = 2, MinLevel = 1
+            },
+            new CatalogItem
+            {
+                Id = 8, Name = "雷米的援助", Explain = "常见恢复药剂",
+                Category = "consumable", SubCategory = "恢复消耗品", Job = "common",
+                PvfPath = "stackable/cash/hands_remy.stk", Verified = false,
+                SlotMin = 65, SlotMax = 104, DefaultData = 20, DefaultDurability = 0,
+                Rarity = 1, MinLevel = 1
+            }
+        };
+
+        var ownsTx = existingTx == null;
+        var tx = existingTx ?? conn.BeginTransaction();
+        try
+        {
+            foreach (var s in seeds)
+            {
+                using var up = conn.CreateCommand();
+                up.Transaction = tx;
+                up.CommandText = """
+                    INSERT INTO items(id, name, explain, category, sub_category, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability, rarity, grade, min_level, icon_path, icon_frame)
+                    VALUES($id, $name, $exp, $cat, $sub, $job, $path, $ver, $smin, $smax, $data, $dura, $rar, $grd, $lvl, $icon, $ifrm)
+                    ON CONFLICT(id) DO UPDATE SET
+                        verified = MAX(items.verified, excluded.verified),
+                        name = CASE WHEN excluded.verified = 1 THEN excluded.name ELSE items.name END,
+                        explain = CASE WHEN excluded.verified = 1 THEN excluded.explain ELSE items.explain END,
+                        slot_min = excluded.slot_min,
+                        slot_max = excluded.slot_max,
+                        icon_path = CASE WHEN items.icon_path = '' THEN excluded.icon_path ELSE items.icon_path END,
+                        icon_frame = CASE WHEN items.icon_path = '' THEN excluded.icon_frame ELSE items.icon_frame END
+                    """;
+                up.Parameters.AddWithValue("$id", s.Id);
+                up.Parameters.AddWithValue("$name", s.Name);
+                up.Parameters.AddWithValue("$exp", s.Explain);
+                up.Parameters.AddWithValue("$cat", s.Category);
+                up.Parameters.AddWithValue("$sub", s.SubCategory);
+                up.Parameters.AddWithValue("$job", s.Job);
+                up.Parameters.AddWithValue("$path", s.PvfPath);
+                up.Parameters.AddWithValue("$ver", s.Verified ? 1 : 0);
+                up.Parameters.AddWithValue("$smin", s.SlotMin);
+                up.Parameters.AddWithValue("$smax", s.SlotMax);
+                up.Parameters.AddWithValue("$data", s.DefaultData);
+                up.Parameters.AddWithValue("$dura", s.DefaultDurability);
+                up.Parameters.AddWithValue("$rar", s.Rarity);
+                up.Parameters.AddWithValue("$grd", s.Grade);
+                up.Parameters.AddWithValue("$lvl", s.MinLevel);
+                up.Parameters.AddWithValue("$icon", s.IconPath);
+                up.Parameters.AddWithValue("$ifrm", s.IconFrame);
+                up.ExecuteNonQuery();
+            }
+            if (ownsTx) tx.Commit();
+        }
+        finally
+        {
+            if (ownsTx) tx.Dispose();
+        }
+    }
+
+    public bool IsPvfToolAvailable(string serverRootDir, string clientDir)
+    {
+        var lib = Path.Combine(serverRootDir, "build", "115us-isolation", "pvfut-libs", "PvfCode.Services.dll");
+        return File.Exists(lib) &&
+               File.Exists(Path.Combine(clientDir, "DFO.exe")) &&
+               File.Exists(Path.Combine(clientDir, "Script.pvf")) &&
+               File.Exists(Path.Combine(clientDir, "sk.dat"));
+    }
+
+    public CatalogStatus GetStatus()
+    {
+        EnsureInitialized();
+        var status = new CatalogStatus
+        {
+            Ready = true,
+            CatalogDbPath = _dbPath,
+            PvfAvailable = IsPvfToolAvailable(_config.Current.ServerRootDir, _config.Current.ClientDir)
+        };
+
+        using var conn = OpenDb();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT key, value FROM meta";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var k = r.GetString(0);
+                var v = r.GetString(1);
+                if (k == "last_indexed_at") status.LastIndexedAt = v;
+                if (k == "indexed_from_pvf") status.IndexedFromPvf = v == "1";
+            }
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT category, COUNT(*), SUM(verified) FROM items GROUP BY category";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var cat = r.GetString(0);
+                var cnt = r.GetInt32(1);
+                var ver = r.IsDBNull(2) ? 0 : r.GetInt32(2);
+                status.CategoryCounts[cat] = cnt;
+                status.TotalItems += cnt;
+                status.VerifiedCount += ver;
+            }
+        }
+
+        return status;
+    }
+
+    public CatalogQueryResult Query(CatalogQueryRequest req)
+    {
+        EnsureInitialized();
+        var page = Math.Max(1, req.Page);
+        var pageSize = Math.Clamp(req.PageSize, 1, 100);
+        var kw = (req.Keyword ?? "").Trim();
+        var cat = (req.Category ?? "verified").Trim().ToLowerInvariant();
+        var sub = (req.SubCategory ?? "").Trim();
+        var job = (req.Job ?? "").Trim().ToLowerInvariant();
+
+        using var conn = OpenDb();
+
+        var where = new List<string>();
+        var parms = new List<(string, object)>();
+
+        if (req.OnlyVerified || cat == "verified")
+        {
+            where.Add("verified = 1");
+        }
+        else if (cat != "all" && !string.IsNullOrEmpty(cat))
+        {
+            where.Add("category = $cat");
+            parms.Add(("$cat", cat));
+        }
+
+        if (!string.IsNullOrEmpty(sub))
+        {
+            where.Add("sub_category = $sub");
+            parms.Add(("$sub", sub));
+        }
+
+        if (!string.IsNullOrEmpty(job) && job != "all")
+        {
+            where.Add("(job = $job OR job = 'common')");
+            parms.Add(("$job", job));
+        }
+
+        if (req.Rarity >= 0)
+        {
+            where.Add("rarity = $rar");
+            parms.Add(("$rar", req.Rarity));
+        }
+
+        if (req.MinLevel > 0)
+        {
+            where.Add("min_level >= $minLvl");
+            parms.Add(("$minLvl", req.MinLevel));
+        }
+
+        if (req.MaxLevel > 0)
+        {
+            where.Add("min_level <= $maxLvl");
+            parms.Add(("$maxLvl", req.MaxLevel));
+        }
+
+        if (req.PartSetIndex > 0)
+        {
+            where.Add("part_set_index = $psi");
+            parms.Add(("$psi", req.PartSetIndex));
+        }
+
+        long? exactId = null;
+        if (!string.IsNullOrEmpty(kw))
+        {
+            if (long.TryParse(kw, out var parsedId))
+            {
+                exactId = parsedId;
+                where.Add("(id = $eid OR CAST(id AS TEXT) LIKE $kwLike OR name LIKE $kwLike OR pvf_path LIKE $kwLike)");
+                parms.Add(("$eid", parsedId));
+                parms.Add(("$kwLike", $"%{kw}%"));
+            }
+            else
+            {
+                where.Add("(name LIKE $kwLike OR pvf_path LIKE $kwLike OR sub_category LIKE $kwLike OR set_name LIKE $kwLike)");
+                parms.Add(("$kwLike", $"%{kw}%"));
+            }
+        }
+
+        var whereSql = where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "";
+
+        // Fetch available subcategories under current category/job scope
+        var subList = new List<string>();
+        {
+            var subWhere = new List<string>();
+            if (cat is not ("all" or "verified" or "")) subWhere.Add("category = $subCatFilter");
+            using var sc = conn.CreateCommand();
+            sc.CommandText = $"SELECT DISTINCT sub_category FROM items {(subWhere.Count > 0 ? "WHERE " + string.Join(" AND ", subWhere) : "")} ORDER BY sub_category LIMIT 60";
+            if (subWhere.Count > 0) sc.Parameters.AddWithValue("$subCatFilter", cat);
+            using var sr = sc.ExecuteReader();
+            while (sr.Read())
+            {
+                var sv = sr.GetString(0);
+                if (!string.IsNullOrEmpty(sv)) subList.Add(sv);
+            }
+        }
+
+        int total;
+        using (var cntCmd = conn.CreateCommand())
+        {
+            cntCmd.CommandText = $"SELECT COUNT(*) FROM items {whereSql}";
+            foreach (var (k, v) in parms) cntCmd.Parameters.AddWithValue(k, v);
+            total = Convert.ToInt32(cntCmd.ExecuteScalar());
+        }
+
+        var sortTail = (req.SortBy ?? "default").ToLowerInvariant() switch
+        {
+            "rarity_desc" => "rarity DESC, min_level DESC, id ASC",
+            "level_desc" => "min_level DESC, rarity DESC, id ASC",
+            "id_asc" => "id ASC",
+            _ => "verified DESC, id ASC"
+        };
+        var orderSql = exactId.HasValue
+            ? $"ORDER BY CASE WHEN id = $eid THEN 0 ELSE 1 END, {sortTail}"
+            : $"ORDER BY {sortTail}";
+
+        var items = new List<CatalogItem>();
+        using (var q = conn.CreateCommand())
+        {
+            q.CommandText = $"""
+                SELECT id, name, explain, category, sub_category, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability,
+                       rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame, variation_code, avatar_slot
+                FROM items
+                {whereSql}
+                {orderSql}
+                LIMIT $limit OFFSET $offset
+                """;
+            foreach (var (k, v) in parms) q.Parameters.AddWithValue(k, v);
+            q.Parameters.AddWithValue("$limit", pageSize);
+            q.Parameters.AddWithValue("$offset", (page - 1) * pageSize);
+
+            using var r = q.ExecuteReader();
+            while (r.Read())
+            {
+                items.Add(new CatalogItem
+                {
+                    Id = r.GetInt64(0),
+                    Name = r.GetString(1),
+                    Explain = r.GetString(2),
+                    Category = r.GetString(3),
+                    SubCategory = r.GetString(4),
+                    Job = r.GetString(5),
+                    PvfPath = r.GetString(6),
+                    Verified = r.GetInt32(7) != 0,
+                    SlotMin = r.GetInt32(8),
+                    SlotMax = r.GetInt32(9),
+                    DefaultData = r.GetInt64(10),
+                    DefaultDurability = r.GetInt32(11),
+                    Rarity = r.GetInt32(12),
+                    Grade = r.GetInt32(13),
+                    MinLevel = r.GetInt32(14),
+                    PartSetIndex = r.GetInt32(15),
+                    SetName = r.GetString(16),
+                    IconPath = r.GetString(17),
+                    IconFrame = r.GetInt32(18),
+                    VariationCode = r.GetString(19),
+                    AvatarSlot = r.GetString(20)
+                });
+            }
+        }
+
+        return new CatalogQueryResult
+        {
+            Total = total,
+            Page = page,
+            PageSize = pageSize,
+            Items = items,
+            SubCategories = subList
+        };
+    }
+
+    public Dictionary<string, CatalogItemBrief> ResolveItems(IEnumerable<long> ids)
+    {
+        EnsureInitialized();
+        var list = ids.Distinct().Where(x => x > 0).ToList();
+        var map = new Dictionary<string, CatalogItemBrief>();
+        if (list.Count == 0) return map;
+
+        using var conn = OpenDb();
+        for (int i = 0; i < list.Count; i += 200)
+        {
+            var chunk = list.Skip(i).Take(200).ToList();
+            var placeholders = string.Join(",", chunk.Select((_, idx) => $"$p{idx}"));
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT id, name, rarity, icon_path, icon_frame, category, min_level FROM items WHERE id IN ({placeholders})";
+            for (int j = 0; j < chunk.Count; j++)
+                cmd.Parameters.AddWithValue($"$p{j}", chunk[j]);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var id = r.GetInt64(0);
+                map[id.ToString()] = new CatalogItemBrief
+                {
+                    Id = id,
+                    Name = r.GetString(1),
+                    Rarity = r.GetInt32(2),
+                    IconPath = r.GetString(3),
+                    IconFrame = r.GetInt32(4),
+                    Category = r.GetString(5),
+                    MinLevel = r.GetInt32(6)
+                };
+            }
+        }
+        return map;
+    }
+
+    public List<AvatarSetSummary> GetAvatarSets(string jobId, int rarity = -1)
+    {
+        EnsureInitialized();
+        var list = new List<AvatarSetSummary>();
+        using var conn = OpenDb();
+        using var cmd = conn.CreateCommand();
+        var rarSql = rarity >= 0 ? "AND rarity = $rar" : "";
+        cmd.CommandText = $"""
+            SELECT part_set_index,
+                   MAX(CASE WHEN set_name <> '' AND set_name NOT LIKE '套装 #%' THEN set_name ELSE '' END) AS real_sname,
+                   MIN(CASE WHEN name NOT LIKE '%(#%' AND name <> '' THEN name END) AS sample_name,
+                   COUNT(DISTINCT CASE WHEN avatar_slot <> '' THEN avatar_slot END) AS slot_cnt,
+                   COUNT(*) AS cnt,
+                   MAX(rarity) AS rar,
+                   MAX(min_level) AS lvl
+            FROM items
+            WHERE category = 'avatar' AND part_set_index > 0 AND (job = $job OR job = 'common') {rarSql}
+            GROUP BY part_set_index
+            HAVING cnt >= 2
+            ORDER BY slot_cnt DESC, rar DESC, cnt DESC, part_set_index ASC
+            LIMIT 400
+            """;
+        cmd.Parameters.AddWithValue("$job", (jobId ?? "swordman").ToLowerInvariant());
+        if (rarity >= 0) cmd.Parameters.AddWithValue("$rar", rarity);
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var psi = r.GetInt32(0);
+            var realSetName = r.IsDBNull(1) ? "" : r.GetString(1);
+            var sampleName = r.IsDBNull(2) ? "" : r.GetString(2);
+            var slotCnt = r.GetInt32(3);
+            var cnt = r.GetInt32(4);
+            var rar = r.GetInt32(5);
+            var lvl = r.GetInt32(6);
+
+            string displayName = psi switch
+            {
+                1 => "普通装扮套装 (#1)",
+                2 => "高级装扮套装 (#2)",
+                3 => "稀有装扮 / 天空套装 (#3)",
+                _ when !string.IsNullOrWhiteSpace(realSetName) => realSetName,
+                _ when !string.IsNullOrWhiteSpace(sampleName) =>
+                    $"#{psi} · {(sampleName.Length > 22 ? sampleName[..22] + "…" : sampleName)}",
+                _ => $"套装 #{psi}"
+            };
+
+            list.Add(new AvatarSetSummary
+            {
+                PartSetIndex = psi,
+                SetName = displayName,
+                PieceCount = slotCnt > 0 ? slotCnt : cnt,
+                Rarity = rar,
+                MinLevel = lvl
+            });
+        }
+        return list;
+    }
+
+    public List<AvatarPartInfo> GetAvatarSetPieces(string jobId, int partSetIndex)
+    {
+        EnsureInitialized();
+        var list = new List<AvatarPartInfo>();
+        using var conn = OpenDb();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, avatar_slot, variation_code, rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame
+            FROM items
+            WHERE category = 'avatar' AND part_set_index = $psi AND (job = $job OR job = 'common')
+                  AND avatar_slot <> '' AND variation_code <> ''
+            ORDER BY CASE WHEN name NOT LIKE '%(#%' THEN 0 ELSE 1 END, id ASC
+            """;
+        cmd.Parameters.AddWithValue("$psi", partSetIndex);
+        cmd.Parameters.AddWithValue("$job", (jobId ?? "swordman").ToLowerInvariant());
+        var seenSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var slot = r.GetString(2);
+            if (!seenSlots.Add(slot)) continue;
+            list.Add(new AvatarPartInfo
+            {
+                TemplateId = r.GetInt64(0),
+                DisplayName = r.GetString(1),
+                Slot = slot,
+                Code = r.GetString(3),
+                Rarity = r.GetInt32(4),
+                Grade = r.GetInt32(5),
+                MinLevel = r.GetInt32(6),
+                PartSetIndex = r.GetInt32(7),
+                SetName = r.GetString(8),
+                IconPath = r.GetString(9),
+                IconFrame = r.GetInt32(10),
+                PaletteCount = 1
+            });
+        }
+        return list;
+    }
+
+    public List<AvatarSetColorVariant> GetAvatarSetVariants(string jobId, int partSetIndex, DnfSpriteService sprites, string clientDir)
+    {
+        EnsureInitialized();
+        var job = (jobId ?? "swordman").ToLowerInvariant();
+        var rawPieces = new List<AvatarPartInfo>();
+        using (var conn = OpenDb())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT id, name, avatar_slot, variation_code, rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame
+                FROM items
+                WHERE category = 'avatar' AND part_set_index = $psi AND (job = $job OR job = 'common')
+                      AND avatar_slot <> '' AND variation_code <> ''
+                ORDER BY CASE WHEN name NOT LIKE '%(#%' THEN 0 ELSE 1 END, id ASC
+                """;
+            cmd.Parameters.AddWithValue("$psi", partSetIndex);
+            cmd.Parameters.AddWithValue("$job", job);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                rawPieces.Add(new AvatarPartInfo
+                {
+                    TemplateId = r.GetInt64(0),
+                    DisplayName = r.GetString(1),
+                    Slot = r.GetString(2),
+                    Code = r.GetString(3),
+                    Rarity = r.GetInt32(4),
+                    Grade = r.GetInt32(5),
+                    MinLevel = r.GetInt32(6),
+                    PartSetIndex = r.GetInt32(7),
+                    SetName = r.GetString(8),
+                    IconPath = r.GetString(9),
+                    IconFrame = r.GetInt32(10),
+                    PaletteCount = 1
+                });
+            }
+        }
+
+        if (rawPieces.Count == 0) return [];
+
+        static string ExtractSuffix(string code)
+        {
+            if (code.Length >= 4 && code.All(char.IsDigit))
+                return code[^2..];
+            return "00";
+        }
+
+        // Group pieces by variation suffix (00, 01, 02, 03...)
+        var bySuffix = new Dictionary<string, Dictionary<string, AvatarPartInfo>>(StringComparer.Ordinal);
+        foreach (var p in rawPieces)
+        {
+            var suf = ExtractSuffix(p.Code);
+            if (!bySuffix.TryGetValue(suf, out var slotMap))
+            {
+                slotMap = new Dictionary<string, AvatarPartInfo>(StringComparer.OrdinalIgnoreCase);
+                bySuffix[suf] = slotMap;
+            }
+            if (!slotMap.ContainsKey(p.Slot))
+                slotMap[p.Slot] = p;
+        }
+
+        // Keep suffixes covering >= 2 slots when multiple exist (avoids lone odd variants cluttering the bar)
+        var candidateSuffixes = bySuffix
+            .Where(kv => kv.Value.Count >= 2)
+            .Select(kv => kv.Key)
+            .OrderBy(s => s, StringComparer.Ordinal)
+            .ToList();
+        if (candidateSuffixes.Count == 0)
+            candidateSuffixes = bySuffix.Keys.OrderBy(s => s, StringComparer.Ordinal).ToList();
+
+        // Fallback base map (prefer "00", else first suffix) for any missing slot in a color variant
+        var baseMap = bySuffix.TryGetValue("00", out var bm) ? bm : bySuffix[candidateSuffixes[0]];
+        var allSlots = new HashSet<string>(rawPieces.Select(p => p.Slot), StringComparer.OrdinalIgnoreCase);
+
+        // If only 1 variation suffix exists, check if the coat/first piece has IMG v6 multi-palettes
+        if (candidateSuffixes.Count == 1)
+        {
+            var onlySuf = candidateSuffixes[0];
+            var map = bySuffix[onlySuf];
+            var rep = map.TryGetValue("coat", out var c0) ? c0 : map.Values.First();
+            var palCount = sprites.ProbePartPaletteCount(clientDir, job, rep.Slot, rep.Code);
+            if (palCount > 1)
+            {
+                var palVariants = new List<AvatarSetColorVariant>(Math.Min(palCount, 12));
+                var orderedPieces = map.Values.ToList();
+                for (int pi = 0; pi < Math.Min(palCount, 12); pi++)
+                {
+                    palVariants.Add(new AvatarSetColorVariant
+                    {
+                        Key = $"p:{pi}",
+                        Suffix = onlySuf,
+                        PaletteIndex = pi,
+                        Label = $"配色 {pi + 1}",
+                        SwatchHex = sprites.SamplePartSwatchHex(clientDir, job, rep.Slot, rep.Code, pi),
+                        PieceCount = orderedPieces.Count,
+                        Pieces = orderedPieces
+                    });
+                }
+                return palVariants;
+            }
+        }
+
+        // Build multi-variant color options (A款 / B款 / C款 / D款 ...)
+        var result = new List<AvatarSetColorVariant>(Math.Min(candidateSuffixes.Count, 16));
+        foreach (var suf in candidateSuffixes.Take(16))
+        {
+            var map = bySuffix[suf];
+            var merged = new List<AvatarPartInfo>();
+            foreach (var slot in allSlots)
+            {
+                if (map.TryGetValue(slot, out var hit)) merged.Add(hit);
+                else if (baseMap.TryGetValue(slot, out var fb)) merged.Add(fb);
+            }
+
+            // Pick coat (or first visual part) for real swatch sampling
+            var rep = map.TryGetValue("coat", out var coat) ? coat
+                : map.TryGetValue("pants", out var pants) ? pants
+                : map.TryGetValue("hair", out var hair) ? hair
+                : map.Values.First();
+
+            string label = FormatVariantLabel(suf, map.Values);
+            result.Add(new AvatarSetColorVariant
+            {
+                Key = $"v:{suf}",
+                Suffix = suf,
+                PaletteIndex = 0,
+                Label = label,
+                SwatchHex = sprites.SamplePartSwatchHex(clientDir, job, rep.Slot, rep.Code, 0),
+                PieceCount = map.Count,
+                Pieces = merged
+            });
+        }
+        return result;
+    }
+
+    private static string FormatVariantLabel(string suffix, IEnumerable<AvatarPartInfo> pieces)
+    {
+        foreach (var p in pieces)
+        {
+            var m = Regex.Match(p.DisplayName ?? "", @"\[Type\s*([A-Z0-9]+)\]", RegexOptions.IgnoreCase);
+            if (m.Success) return $"{m.Groups[1].Value.ToUpperInvariant()}款";
+        }
+        if (int.TryParse(suffix, out var idx) && idx is >= 0 and <= 25)
+            return $"{(char)('A' + idx)}款";
+        return $"款{suffix}";
+    }
+
+    public AvatarPartListResult QueryAvatarCatalog(AvatarCatalogQueryRequest req)
+    {
+        EnsureInitialized();
+        var page = Math.Max(1, req.Page);
+        var pageSize = Math.Clamp(req.PageSize, 1, 120);
+        var job = (req.Job ?? "swordman").ToLowerInvariant();
+        var slot = (req.Slot ?? "coat").ToLowerInvariant();
+        var kw = (req.Keyword ?? "").Trim();
+
+        using var conn = OpenDb();
+        var where = new List<string> { "category = 'avatar'", "avatar_slot = $slot", "(job = $job OR job = 'common')", "(variation_code <> '' OR icon_path <> '')" };
+        var parms = new List<(string, object)> { ("$slot", slot), ("$job", job) };
+
+        if (req.Rarity >= 0) { where.Add("rarity = $rar"); parms.Add(("$rar", req.Rarity)); }
+        if (req.MinLevel > 0) { where.Add("min_level >= $minLvl"); parms.Add(("$minLvl", req.MinLevel)); }
+        if (req.MaxLevel > 0) { where.Add("min_level <= $maxLvl"); parms.Add(("$maxLvl", req.MaxLevel)); }
+        if (req.PartSetIndex > 0) { where.Add("part_set_index = $psi"); parms.Add(("$psi", req.PartSetIndex)); }
+        if (!string.IsNullOrWhiteSpace(req.ColorSuffix)) { where.Add("variation_code LIKE $csuf"); parms.Add(("$csuf", $"%{req.ColorSuffix.Trim()}")); }
+        if (!string.IsNullOrEmpty(kw))
+        {
+            where.Add("(name LIKE $kw OR variation_code LIKE $kw OR CAST(id AS TEXT) LIKE $kw OR set_name LIKE $kw)");
+            parms.Add(("$kw", $"%{kw}%"));
+        }
+
+        var whereSql = "WHERE " + string.Join(" AND ", where);
+        int total;
+        using (var cnt = conn.CreateCommand())
+        {
+            cnt.CommandText = $"SELECT COUNT(*) FROM items {whereSql}";
+            foreach (var (k, v) in parms) cnt.Parameters.AddWithValue(k, v);
+            total = Convert.ToInt32(cnt.ExecuteScalar());
+        }
+
+        var parts = new List<AvatarPartInfo>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"""
+                SELECT id, name, avatar_slot, variation_code, rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame
+                FROM items
+                {whereSql}
+                ORDER BY CASE WHEN variation_code <> '' THEN 0 ELSE 1 END, rarity DESC, part_set_index DESC, id ASC
+                LIMIT $limit OFFSET $offset
+                """;
+            foreach (var (k, v) in parms) cmd.Parameters.AddWithValue(k, v);
+            cmd.Parameters.AddWithValue("$limit", pageSize);
+            cmd.Parameters.AddWithValue("$offset", (page - 1) * pageSize);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                parts.Add(new AvatarPartInfo
+                {
+                    TemplateId = r.GetInt64(0),
+                    DisplayName = r.GetString(1),
+                    Slot = r.GetString(2),
+                    Code = r.GetString(3),
+                    Rarity = r.GetInt32(4),
+                    Grade = r.GetInt32(5),
+                    MinLevel = r.GetInt32(6),
+                    PartSetIndex = r.GetInt32(7),
+                    SetName = r.GetString(8),
+                    IconPath = r.GetString(9),
+                    IconFrame = r.GetInt32(10),
+                    PaletteCount = 1
+                });
+            }
+        }
+
+        return new AvatarPartListResult
+        {
+            Job = job,
+            Slot = slot,
+            Total = total,
+            Page = page,
+            PageSize = pageSize,
+            FromCatalog = total > 0,
+            Parts = parts
+        };
+    }
+
+    public Dictionary<string, string> ResolveNames(IEnumerable<long> ids)
+    {
+        EnsureInitialized();
+        var list = ids.Distinct().Where(x => x > 0).ToList();
+        var map = new Dictionary<string, string>();
+        if (list.Count == 0) return map;
+
+        using var conn = OpenDb();
+        // Query in chunks of 200 to stay comfortably within SQLite variable limits
+        for (int i = 0; i < list.Count; i += 200)
+        {
+            var chunk = list.Skip(i).Take(200).ToList();
+            var placeholders = string.Join(",", chunk.Select((_, idx) => $"$p{idx}"));
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT id, name FROM items WHERE id IN ({placeholders})";
+            for (int j = 0; j < chunk.Count; j++)
+                cmd.Parameters.AddWithValue($"$p{j}", chunk[j]);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                map[r.GetInt64(0).ToString()] = r.GetString(1);
+        }
+        return map;
+    }
+
+    public List<AvatarAnimationPreset> GetJobAnimations(string jobId, int frameCount)
+    {
+        EnsureInitialized();
+        var fallback = new DnfSpriteService().GetDefaultAnimations(jobId, frameCount);
+        var result = new List<AvatarAnimationPreset>();
+
+        try
+        {
+            using var conn = OpenDb();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT action, frames_json, delays_json FROM job_animations WHERE job = $j";
+            cmd.Parameters.AddWithValue("$j", jobId.ToLowerInvariant());
+            var dbMap = new Dictionary<string, (List<int> Frames, List<int> Delays)>(StringComparer.OrdinalIgnoreCase);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var action = r.GetString(0);
+                var frames = JsonSerializer.Deserialize<List<int>>(r.GetString(1)) ?? [];
+                var delays = JsonSerializer.Deserialize<List<int>>(r.GetString(2)) ?? [];
+                if (frames.Count > 0) dbMap[action] = (frames, delays);
+            }
+
+            foreach (var preset in fallback)
+            {
+                if (dbMap.TryGetValue(preset.Action, out var saved))
+                {
+                    var valid = saved.Frames.Where(f => f >= 0 && f < frameCount).ToList();
+                    if (valid.Count > 0)
+                    {
+                        var dls = saved.Delays.Count == saved.Frames.Count
+                            ? saved.Delays.Take(valid.Count).Select(d => Math.Clamp(d, 40, 800)).ToList()
+                            : Enumerable.Repeat(100, valid.Count).ToList();
+                        result.Add(new AvatarAnimationPreset
+                        {
+                            Action = preset.Action,
+                            Label = preset.Label,
+                            Frames = valid,
+                            Delays = dls
+                        });
+                        continue;
+                    }
+                }
+                result.Add(preset);
+            }
+            return result;
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
+    public async Task<CatalogStatus> BuildFromPvfAsync(Action<int, string>? onProgress = null)
+    {
+        EnsureInitialized();
+        return await Task.Run(() =>
+        {
+            var serverRoot = _config.Current.ServerRootDir;
+            var clientDir = _config.Current.ClientDir;
+            var libDir = Path.Combine(serverRoot, "build", "115us-isolation", "pvfut-libs");
+            var serviceDll = Path.Combine(libDir, "PvfCode.Services.dll");
+            var exe = Path.Combine(clientDir, "DFO.exe");
+            var pvf = Path.Combine(clientDir, "Script.pvf");
+            var sidecar = Path.Combine(clientDir, "sk.dat");
+
+            if (!File.Exists(serviceDll))
+                throw new FileNotFoundException("未找到 PVF 读取组件 PvfCode.Services.dll（请确保 build/115us-isolation/pvfut-libs 完整）", serviceDll);
+            if (!File.Exists(exe) || !File.Exists(pvf) || !File.Exists(sidecar))
+                throw new FileNotFoundException("客户端缺少 DFO.exe / Script.pvf / sk.dat");
+
+            onProgress?.Invoke(5, "正在加载 115US PVF 读取器并派生密钥...");
+
+            var alc = new PvfIsolatedLoadContext(libDir);
+            byte[][]? keys = null;
+            try
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                var asm = alc.LoadFromAssemblyPath(serviceDll);
+                var outer = asm.GetType("Cn100Outer.Cn100", true)!;
+                var archive = asm.GetType("PvfCode.Services.PvfNkpi.NewNkpiArchive", true)!;
+                var codec = asm.GetType("PvfCode.Services.PvfNkpi.NewNkpiScriptCodec", true)!;
+
+                var target = new byte[PvfKeyWindow];
+                using (var f = File.OpenRead(exe))
+                {
+                    f.Position = PvfKeyOffset;
+                    f.ReadExactly(target);
+                }
+                var endMarker = "-----END PRIVATE KEY-----"u8;
+                var finish = target.AsSpan().IndexOf(endMarker);
+                if (finish <= 0 || finish + endMarker.Length > 928)
+                    throw new InvalidDataException("DFO.exe 密钥资源段布局不匹配");
+
+                var side = File.ReadAllBytes(sidecar);
+                var companion = Convert.FromHexString(Encoding.ASCII.GetString(target, 928, 64));
+                var pem = Encoding.ASCII.GetString(target, 0, finish + endMarker.Length);
+                try
+                {
+                    keys = (byte[][]?)outer.GetMethod("DeriveKeys")!.Invoke(null, [side, pem, companion])
+                        ?? throw new InvalidDataException("PVF 密钥派生失败");
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(target);
+                    CryptographicOperations.ZeroMemory(side);
+                    CryptographicOperations.ZeroMemory(companion);
+                }
+
+                var needed = (new FileInfo(pvf).Length + PvfSegment - 1) / PvfSegment;
+                var check = outer.GetMethod("HeadUnwrapsToNkpi", BindingFlags.NonPublic | BindingFlags.Static)!;
+                if (keys.Length < needed || check.Invoke(null, [pvf, keys]) is not true)
+                    throw new InvalidDataException("PVF 密钥头部校验失败");
+
+                BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+                outer.GetField("_keys", flags)!.SetValue(null, keys);
+                outer.GetField("_keyDir", flags)!.SetValue(null, Path.GetDirectoryName(pvf));
+
+                onProgress?.Invoke(15, "正在打开 Script.pvf 索引表...");
+                var opened = archive.GetMethod("Open")!.Invoke(null, [pvf])
+                    ?? throw new InvalidDataException("无法打开 Script.pvf");
+
+                static object GetProp(object obj, string prop) => obj.GetType().GetProperty(prop)!.GetValue(obj)!;
+                var pool = GetProp(opened, "StringPool");
+                var entries = (IList)GetProp(opened, "Entries");
+                var combine = archive.GetMethod("CombinePath")!;
+                var read = archive.GetMethod("GetFileRawData")!;
+                var decode = codec.GetMethod("DecompileNewScript")!;
+
+                // Wanted bulk files in a single pass
+                var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "list/equipment.lst",
+                    "list/stackable.lst",
+                    "string/equipment.uv.str",
+                    "string/equipment.translate.str",
+                    "string/stackable.uv.str",
+                    "string/stackable.translate.str"
+                };
+
+                // Resolve exact .ani paths via each job's .chr definition
+                var chrDefs = new (string JobId, string NpkJob, string ChrPath)[]
+                {
+                    ("swordman", "swordman", "character/swordman/swordman.chr"),
+                    ("atswordman", "swordman", "character/swordman/atswordman.chr"),
+                    ("fighter", "fighter", "character/fighter/fighter.chr"),
+                    ("atfighter", "fighter", "character/fighter/atfighter.chr"),
+                    ("gunner", "gunner", "character/gunner/gunner.chr"),
+                    ("atgunner", "gunner", "character/gunner/atgunner.chr"),
+                    ("mage", "mage", "character/mage/mage.chr"),
+                    ("atmage", "mage", "character/mage/atmage.chr"),
+                    ("priest", "priest", "character/priest/priest.chr"),
+                    ("atpriest", "priest", "character/priest/atpriest.chr"),
+                    ("thief", "thief", "character/thief/thief.chr"),
+                    ("knight", "knight", "character/knight/knight.chr"),
+                    ("demoniclancer", "demoniclancer", "character/demoniclancer/demoniclancer.chr"),
+                    ("gunblader", "gunblader", "character/gunblader/gunblader.chr"),
+                    ("archer", "archer", "character/archer/archer.chr"),
+                    ("imperialknight", "imperialknight", "character/imperialknight/imperialknight.chr")
+                };
+                var chrPathMap = chrDefs.ToDictionary(c => c.ChrPath, StringComparer.OrdinalIgnoreCase);
+
+                var fileTexts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var chrTexts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var aniEntries = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+
+                onProgress?.Invoke(25, "正在单遍扫描 PVF 条目（装备/消耗品/角色定义）...");
+                foreach (object? e in entries)
+                {
+                    if (e == null) continue;
+                    var path = (string)combine.Invoke(null, [GetProp(e, "Path"), GetProp(e, "Name")])!;
+                    bool isBulk = wanted.Contains(path);
+                    bool isChr = chrPathMap.ContainsKey(path);
+                    if (!isBulk && !isChr)
+                    {
+                        if (path.StartsWith("character/", StringComparison.OrdinalIgnoreCase) &&
+                            path.EndsWith(".ani", StringComparison.OrdinalIgnoreCase))
+                        {
+                            aniEntries[path] = e;
+                        }
+                        continue;
+                    }
+
+                    var kind = (int)GetProp(e, "DataType");
+                    var bytes = (byte[])read.Invoke(opened, [e])!;
+                    string? txt = kind == 3 ? Encoding.Unicode.GetString(bytes)
+                        : kind == 1 ? (string)decode.Invoke(null, [bytes, pool])!
+                        : null;
+                    if (string.IsNullOrEmpty(txt)) continue;
+
+                    if (isBulk) fileTexts[path] = txt;
+                    else if (isChr) chrTexts[path] = txt;
+                }
+
+                // Resolve and read exact .ani files referenced by each .chr
+                var aniTexts = new Dictionary<(string JobId, string Action), string>();
+                var motionTags = new (string Action, string Tag)[]
+                {
+                    ("rest", "rest motion"),
+                    ("stay", "waiting motion"),
+                    ("move", "move motion"),
+                    ("dash", "dash motion"),
+                    ("attack", "attack motion")
+                };
+                foreach (var def in chrDefs)
+                {
+                    if (!chrTexts.TryGetValue(def.ChrPath, out var cTxt)) continue;
+                    foreach (var (action, tag) in motionTags)
+                    {
+                        var rel = ExtractFirstAniPathFromChr(cTxt, tag);
+                        if (string.IsNullOrEmpty(rel)) continue;
+                        var full = $"character/{def.NpkJob}/{rel.TrimStart('/')}";
+                        if (!aniEntries.TryGetValue(full, out var ae) && !aniEntries.TryGetValue(rel, out ae)) continue;
+                        var kind = (int)GetProp(ae, "DataType");
+                        var bytes = (byte[])read.Invoke(opened, [ae])!;
+                        string? txt = kind == 3 ? Encoding.Unicode.GetString(bytes)
+                            : kind == 1 ? (string)decode.Invoke(null, [bytes, pool])!
+                            : null;
+                        if (!string.IsNullOrEmpty(txt)) aniTexts[(def.JobId, action)] = txt;
+                    }
+                }
+
+                onProgress?.Invoke(50, "正在解析中英文名称表...");
+                var eqNames = new Dictionary<long, string>();
+                var stkNames = new Dictionary<long, string>();
+
+                if (fileTexts.TryGetValue("string/equipment.translate.str", out var eqEn))
+                    ParseNameStr(eqEn, eqNames, overwriteOnlyIfEmpty: false);
+                if (fileTexts.TryGetValue("string/equipment.uv.str", out var eqZh))
+                    ParseNameStr(eqZh, eqNames, overwriteOnlyIfEmpty: true);
+
+                if (fileTexts.TryGetValue("string/stackable.translate.str", out var stkEn))
+                    ParseNameStr(stkEn, stkNames, overwriteOnlyIfEmpty: false);
+                if (fileTexts.TryGetValue("string/stackable.uv.str", out var stkZh))
+                    ParseNameStr(stkZh, stkNames, overwriteOnlyIfEmpty: true);
+
+                onProgress?.Invoke(65, "正在解析物品元数据（稀有度/等级/套装/图标）并写入缓存...");
+                using var conn = OpenDb();
+                using var tx = conn.BeginTransaction();
+
+                using (var del = conn.CreateCommand())
+                {
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM items WHERE verified = 0; DELETE FROM job_animations;";
+                    del.ExecuteNonQuery();
+                }
+
+                // Map path -> entry object for fast metadata extraction on .equ / .stk
+                var pvfEntryMap = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                var auraAniMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (object? e in entries)
+                {
+                    if (e == null) continue;
+                    var path = (string)combine.Invoke(null, [GetProp(e, "Path"), GetProp(e, "Name")])!;
+                    if (path.EndsWith(".equ", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".stk", StringComparison.OrdinalIgnoreCase))
+                        pvfEntryMap[path] = e;
+                    else if (path.StartsWith("character/common/animation/aura/", StringComparison.OrdinalIgnoreCase) &&
+                             path.EndsWith(".ani", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            var k = (int)GetProp(e, "DataType");
+                            var bs = (byte[])read.Invoke(opened, [e])!;
+                            var at = k == 3 ? Encoding.Unicode.GetString(bs) : k == 1 ? (string)decode.Invoke(null, [bs, pool])! : "";
+                            var imgP = ExtractAuraImgBase(at);
+                            if (!string.IsNullOrEmpty(imgP)) auraAniMap[path] = imgP;
+                        }
+                        catch { }
+                    }
+                }
+
+                int inserted = 0;
+                using (var ins = conn.CreateCommand())
+                {
+                    ins.Transaction = tx;
+                    ins.CommandText = """
+                        INSERT INTO items(
+                            id, name, explain, category, sub_category, job, pvf_path, verified,
+                            slot_min, slot_max, default_data, default_durability,
+                            rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame, variation_code, avatar_slot
+                        )
+                        VALUES(
+                            $id, $name, '', $cat, $sub, $job, $path, 0,
+                            $smin, $smax, $data, $dura,
+                            $rar, $grd, $lvl, $psi, $sname, $icon, $ifrm, $vcode, $aslot
+                        )
+                        ON CONFLICT(id) DO UPDATE SET
+                            name = CASE WHEN items.verified = 1 THEN items.name ELSE excluded.name END,
+                            category = CASE WHEN items.verified = 1 THEN items.category ELSE excluded.category END,
+                            sub_category = CASE WHEN items.verified = 1 THEN items.sub_category ELSE excluded.sub_category END,
+                            job = CASE WHEN items.verified = 1 THEN items.job ELSE excluded.job END,
+                            pvf_path = excluded.pvf_path,
+                            rarity = excluded.rarity,
+                            grade = excluded.grade,
+                            min_level = excluded.min_level,
+                            part_set_index = excluded.part_set_index,
+                            set_name = excluded.set_name,
+                            icon_path = excluded.icon_path,
+                            icon_frame = excluded.icon_frame,
+                            variation_code = excluded.variation_code,
+                            avatar_slot = excluded.avatar_slot
+                        """;
+                    var pId = ins.Parameters.Add("$id", SqliteType.Integer);
+                    var pName = ins.Parameters.Add("$name", SqliteType.Text);
+                    var pCat = ins.Parameters.Add("$cat", SqliteType.Text);
+                    var pSub = ins.Parameters.Add("$sub", SqliteType.Text);
+                    var pJob = ins.Parameters.Add("$job", SqliteType.Text);
+                    var pPath = ins.Parameters.Add("$path", SqliteType.Text);
+                    var pSMin = ins.Parameters.Add("$smin", SqliteType.Integer);
+                    var pSMax = ins.Parameters.Add("$smax", SqliteType.Integer);
+                    var pData = ins.Parameters.Add("$data", SqliteType.Integer);
+                    var pDura = ins.Parameters.Add("$dura", SqliteType.Integer);
+                    var pRar = ins.Parameters.Add("$rar", SqliteType.Integer);
+                    var pGrd = ins.Parameters.Add("$grd", SqliteType.Integer);
+                    var pLvl = ins.Parameters.Add("$lvl", SqliteType.Integer);
+                    var pPsi = ins.Parameters.Add("$psi", SqliteType.Integer);
+                    var pSName = ins.Parameters.Add("$sname", SqliteType.Text);
+                    var pIcon = ins.Parameters.Add("$icon", SqliteType.Text);
+                    var pIFrm = ins.Parameters.Add("$ifrm", SqliteType.Integer);
+                    var pVCode = ins.Parameters.Add("$vcode", SqliteType.Text);
+                    var pASlot = ins.Parameters.Add("$aslot", SqliteType.Text);
+
+                    void WriteLst(string lstText, bool isEquipment, Dictionary<long, string> names, bool parseMeta)
+                    {
+                        var lines = lstText.Split('\n');
+                        int totalLines = lines.Length;
+                        int step = 0;
+                        foreach (var raw in lines)
+                        {
+                            step++;
+                            var line = raw.Trim();
+                            if (line.Length < 4 || line[0] == '#') continue;
+                            int tab = line.IndexOf('\t');
+                            if (tab <= 0) continue;
+                            if (!long.TryParse(line.AsSpan(0, tab), out var id) || id <= 0) continue;
+                            var pathPart = line[(tab + 1)..].Trim().Trim('`', '"', '\'').Replace('\\', '/');
+                            if (string.IsNullOrEmpty(pathPart)) continue;
+
+                            names.TryGetValue(id, out var displayName);
+                            if (string.IsNullOrWhiteSpace(displayName))
+                            {
+                                var leaf = Path.GetFileNameWithoutExtension(pathPart);
+                                displayName = $"{leaf} (#{id})";
+                            }
+
+                            var (cat, sub, job, avatarSlot) = ClassifyItem(pathPart, isEquipment);
+                            int rarity = 0, grade = 0, minLevel = 0, partSetIdx = 0, iconFrame = 0;
+                            string iconPath = "", varCode = "", setName = "";
+
+                            // Parse detailed PVF script metadata for key visual items (all avatars/auras/weapons/armor/consumables)
+                            if (parseMeta && pvfEntryMap.TryGetValue(pathPart, out var entryObj))
+                            {
+                                try
+                                {
+                                    var kind = (int)GetProp(entryObj, "DataType");
+                                    if (kind == 1)
+                                    {
+                                        var bs = (byte[])read.Invoke(opened, [entryObj])!;
+                                        var script = (string)decode.Invoke(null, [bs, pool])!;
+                                        if (!string.IsNullOrEmpty(script))
+                                        {
+                                            ParseItemScriptMeta(script, cat, avatarSlot, auraAniMap,
+                                                out rarity, out grade, out minLevel, out partSetIdx,
+                                                out iconPath, out iconFrame, out varCode);
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+
+                            if (partSetIdx > 0 && string.IsNullOrEmpty(setName))
+                                setName = $"套装 #{partSetIdx}";
+
+                            pId.Value = id;
+                            pName.Value = displayName;
+                            pCat.Value = cat;
+                            pSub.Value = sub;
+                            pJob.Value = job;
+                            pPath.Value = pathPart;
+                            pSMin.Value = isEquipment ? 9 : 65;
+                            pSMax.Value = isEquipment ? 48 : 104;
+                            pData.Value = isEquipment ? 0 : 10;
+                            pDura.Value = isEquipment ? 30 : 0;
+                            pRar.Value = rarity;
+                            pGrd.Value = grade;
+                            pLvl.Value = minLevel;
+                            pPsi.Value = partSetIdx;
+                            pSName.Value = setName;
+                            pIcon.Value = iconPath;
+                            pIFrm.Value = iconFrame;
+                            pVCode.Value = varCode;
+                            pASlot.Value = avatarSlot;
+                            ins.ExecuteNonQuery();
+                            inserted++;
+
+                            if (inserted % 20000 == 0)
+                            {
+                                int pct = isEquipment ? 65 + (int)(22.0 * step / Math.Max(1, totalLines)) : 87 + (int)(10.0 * step / Math.Max(1, totalLines));
+                                onProgress?.Invoke(Math.Min(97, pct), $"已收录 {inserted:N0} 条（含稀有度/等级/套装/图标）...");
+                            }
+                        }
+                    }
+
+                    if (fileTexts.TryGetValue("list/equipment.lst", out var eqLst))
+                        WriteLst(eqLst, true, eqNames, parseMeta: true);
+                    if (fileTexts.TryGetValue("list/stackable.lst", out var stkLst))
+                        WriteLst(stkLst, false, stkNames, parseMeta: true);
+                }
+
+                // Store parsed job animations
+                foreach (var ((jobId, action), aniText) in aniTexts)
+                {
+                    var (frames, delays) = ParseAniFile(aniText);
+                    if (frames.Count == 0) continue;
+                    using var aCmd = conn.CreateCommand();
+                    aCmd.Transaction = tx;
+                    aCmd.CommandText = """
+                        INSERT OR REPLACE INTO job_animations(job, action, frames_json, delays_json)
+                        VALUES($j, $a, $f, $d)
+                        """;
+                    aCmd.Parameters.AddWithValue("$j", jobId);
+                    aCmd.Parameters.AddWithValue("$a", action);
+                    aCmd.Parameters.AddWithValue("$f", JsonSerializer.Serialize(frames));
+                    aCmd.Parameters.AddWithValue("$d", JsonSerializer.Serialize(delays));
+                    aCmd.ExecuteNonQuery();
+                }
+
+                // Fix: pass active transaction instead of starting a nested transaction!
+                SeedBuiltInVerifiedItems(conn, existingTx: tx);
+
+                using (var mCmd = conn.CreateCommand())
+                {
+                    mCmd.Transaction = tx;
+                    mCmd.CommandText = """
+                        INSERT OR REPLACE INTO meta(key, value) VALUES('indexed_from_pvf', '1');
+                        INSERT OR REPLACE INTO meta(key, value) VALUES('last_indexed_at', $ts);
+                        INSERT OR REPLACE INTO meta(key, value) VALUES('item_count', $cnt);
+                        """;
+                    mCmd.Parameters.AddWithValue("$ts", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                    mCmd.Parameters.AddWithValue("$cnt", inserted.ToString());
+                    mCmd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+                onProgress?.Invoke(100, $"索引完成！共收录 {inserted:N0} 个 115US 物品");
+            }
+            finally
+            {
+                if (keys != null)
+                {
+                    foreach (var k in keys) CryptographicOperations.ZeroMemory(k);
+                }
+                alc.Unload();
+                GC.Collect();
+            }
+
+            return GetStatus();
+        });
+    }
+
+    private static void ParseNameStr(string strContent, Dictionary<long, string> target, bool overwriteOnlyIfEmpty)
+    {
+        var lines = strContent.Split('\n');
+        foreach (var raw in lines)
+        {
+            if (!raw.StartsWith("name_", StringComparison.OrdinalIgnoreCase)) continue;
+            int gt = raw.IndexOf('>');
+            if (gt <= 5) continue;
+            if (!long.TryParse(raw.AsSpan(5, gt - 5), out var id)) continue;
+            var val = raw[(gt + 1)..].Trim('\r', ' ', '\t');
+            if (string.IsNullOrEmpty(val)) continue;
+            if (overwriteOnlyIfEmpty || !target.ContainsKey(id))
+                target[id] = val;
+        }
+    }
+
+    private static string ExtractFirstAniPathFromChr(string chrText, string tag)
+    {
+        var lines = chrText.Split('\n');
+        bool inTag = false;
+        foreach (var raw in lines)
+        {
+            var line = raw.Trim();
+            if (string.IsNullOrEmpty(line)) continue;
+            if (line.Equals($"[{tag}]", StringComparison.OrdinalIgnoreCase)) { inTag = true; continue; }
+            if (line.Equals($"[/{tag}]", StringComparison.OrdinalIgnoreCase)) break;
+            if (!inTag) continue;
+            if (line.StartsWith('[') && !line.StartsWith("[/")) break;
+            var parts = line.Split('`', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var p in parts)
+            {
+                var clean = p.Trim().Replace('\\', '/');
+                if (clean.EndsWith(".ani", StringComparison.OrdinalIgnoreCase))
+                    return clean;
+            }
+        }
+        return "";
+    }
+
+    private static (List<int> Frames, List<int> Delays) ParseAniFile(string aniText)
+    {
+        var frames = new List<int>();
+        var delays = new List<int>();
+        var lines = aniText.Split('\n');
+        int currentDelay = 100;
+        int? pendingFrame = null;
+        bool inImageEx = false;
+        bool inImage = false;
+        bool inDelay = false;
+
+        foreach (var raw in lines)
+        {
+            var line = raw.Trim();
+            if (string.IsNullOrEmpty(line)) continue;
+            if (line.StartsWith("[FRAME", StringComparison.OrdinalIgnoreCase) && !line.Contains("MAX", StringComparison.OrdinalIgnoreCase))
+            {
+                if (pendingFrame.HasValue)
+                {
+                    frames.Add(pendingFrame.Value);
+                    delays.Add(Math.Clamp(currentDelay, 40, 800));
+                }
+                pendingFrame = null;
+                currentDelay = 100;
+                inImageEx = inImage = inDelay = false;
+                continue;
+            }
+            if (line.Equals("[IMAGE EX]", StringComparison.OrdinalIgnoreCase))
+            {
+                inImageEx = true; inImage = inDelay = false; continue;
+            }
+            if (line.Equals("[IMAGE]", StringComparison.OrdinalIgnoreCase))
+            {
+                inImage = true; inImageEx = inDelay = false; continue;
+            }
+            if (line.Equals("[DELAY]", StringComparison.OrdinalIgnoreCase))
+            {
+                inDelay = true; inImageEx = inImage = false; continue;
+            }
+            if (line.StartsWith('['))
+            {
+                inImageEx = inImage = inDelay = false; continue;
+            }
+            if (inImageEx)
+            {
+                var parts = line.Split(['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && int.TryParse(parts[0], out var pi) && int.TryParse(parts[1], out var fi) && pi == 0)
+                    pendingFrame = fi;
+                else if (parts.Length == 1 && int.TryParse(parts[0], out var fi2))
+                    pendingFrame = fi2;
+                inImageEx = false;
+            }
+            else if (inImage)
+            {
+                if (line.StartsWith('`')) continue;
+                var parts = line.Split(['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 1 && int.TryParse(parts[0], out var fi))
+                {
+                    pendingFrame = fi;
+                    inImage = false;
+                }
+            }
+            else if (inDelay)
+            {
+                var parts = line.Split(['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 1 && int.TryParse(parts[0], out var d))
+                    currentDelay = d;
+                inDelay = false;
+            }
+        }
+        if (pendingFrame.HasValue)
+        {
+            frames.Add(pendingFrame.Value);
+            delays.Add(Math.Clamp(currentDelay, 40, 800));
+        }
+        return (frames, delays);
+    }
+
+    private static string ExtractAuraImgBase(string aniText)
+    {
+        if (string.IsNullOrEmpty(aniText)) return "";
+        foreach (var raw in aniText.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.Contains(".img", StringComparison.OrdinalIgnoreCase)) continue;
+            var clean = line.Trim('`', '"', '\t', ' ').Replace('\\', '/');
+            if (!clean.EndsWith(".img", StringComparison.OrdinalIgnoreCase)) continue;
+            var leaf = Path.GetFileNameWithoutExtension(clean).ToLowerInvariant();
+            var m = Regex.Match(leaf, @"^(.+?)_(front|back)(?:_(dodge|normal|effect|eff|\d+))?$");
+            return m.Success ? m.Groups[1].Value : leaf;
+        }
+        return "";
+    }
+
+    private static void ParseItemScriptMeta(
+        string script, string category, string avatarSlot, Dictionary<string, string> auraAniMap,
+        out int rarity, out int grade, out int minLevel, out int partSetIndex,
+        out string iconPath, out int iconFrame, out string variationCode)
+    {
+        rarity = -1; grade = 0; minLevel = 0; partSetIndex = 0; iconFrame = 0;
+        iconPath = ""; variationCode = "";
+        int varA = -1, varB = 0;
+        string expandPath = "", layerPrefix = "";
+
+        var lines = script.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i].Trim();
+            if (line.Length < 4 || line[0] != '[') continue;
+
+            if (line.Equals("[rarity]", StringComparison.OrdinalIgnoreCase) && i + 1 < lines.Length)
+            {
+                if (int.TryParse(FirstToken(lines[i + 1]), out var rv)) rarity = Math.Clamp(rv, 0, 8);
+            }
+            else if (line.Equals("[grade]", StringComparison.OrdinalIgnoreCase) && i + 1 < lines.Length)
+            {
+                if (int.TryParse(FirstToken(lines[i + 1]), out var gv)) grade = gv;
+            }
+            else if (line.Equals("[minimum level]", StringComparison.OrdinalIgnoreCase) && i + 1 < lines.Length)
+            {
+                if (int.TryParse(FirstToken(lines[i + 1]), out var lv)) minLevel = Math.Max(0, lv);
+            }
+            else if (line.Equals("[part set index]", StringComparison.OrdinalIgnoreCase) && i + 1 < lines.Length)
+            {
+                if (int.TryParse(FirstToken(lines[i + 1]), out var pv)) partSetIndex = Math.Max(0, pv);
+            }
+            else if (line.Equals("[icon]", StringComparison.OrdinalIgnoreCase) && i + 2 < lines.Length)
+            {
+                var p = lines[i + 1].Trim().Trim('`', '"').Replace('\\', '/');
+                if (p.EndsWith(".img", StringComparison.OrdinalIgnoreCase))
+                {
+                    iconPath = p.StartsWith("sprite/", StringComparison.OrdinalIgnoreCase) ? p : "sprite/" + p;
+                    if (int.TryParse(FirstToken(lines[i + 2]), out var fv)) iconFrame = Math.Max(0, fv);
+                }
+            }
+            else if (line.Equals("[variation]", StringComparison.OrdinalIgnoreCase) && i + 1 < lines.Length && varA < 0)
+            {
+                var toks = lines[i + 1].Trim().Split(['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+                if (toks.Length >= 1 && int.TryParse(toks[0], out var va)) varA = va;
+                if (toks.Length >= 2 && int.TryParse(toks[1], out var vb)) varB = vb;
+            }
+            else if (line.Equals("[expand path]", StringComparison.OrdinalIgnoreCase) && i + 1 < lines.Length && string.IsNullOrEmpty(expandPath))
+            {
+                expandPath = lines[i + 1].Trim().Trim('`', '"').Replace('\\', '/').TrimEnd('/');
+            }
+            else if (line.Equals("[layer variation]", StringComparison.OrdinalIgnoreCase) && i + 1 < lines.Length && string.IsNullOrEmpty(layerPrefix))
+            {
+                var toks = lines[i + 1].Trim().Split(['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+                if (toks.Length >= 2) layerPrefix = toks[1].Trim('`', '"').ToLowerInvariant();
+            }
+            else if (avatarSlot == "aura" && line.Equals("[aurora graphic effects]", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(variationCode))
+            {
+                for (int j = i + 1; j < Math.Min(lines.Length, i + 8); j++)
+                {
+                    var al = lines[j].Trim();
+                    if (al.StartsWith("[/")) break;
+                    var tick = al.IndexOf('`');
+                    if (tick >= 0)
+                    {
+                        var ap = al[tick..].Trim('`', ' ', '\t').Replace('\\', '/');
+                        if (auraAniMap.TryGetValue(ap, out var baseName))
+                        {
+                            variationCode = baseName;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rarity < 0)
+        {
+            rarity = category == "avatar"
+                ? (grade >= 4 ? 3 : grade >= 3 ? 2 : grade >= 2 ? 1 : 0)
+                : 0;
+        }
+
+        if (string.IsNullOrEmpty(variationCode) && varA >= 0)
+        {
+            if (avatarSlot == "weapon")
+            {
+                var wType = !string.IsNullOrEmpty(expandPath) ? Path.GetFileName(expandPath).ToLowerInvariant() : "";
+                var pfx = layerPrefix.Length > 1 ? layerPrefix[..^1] : layerPrefix;
+                variationCode = $"{wType}:{pfx}{varA:D2}{varB:D2}";
+            }
+            else
+            {
+                variationCode = varA >= 100 ? $"{varA}{varB:D2}" : $"{varA:D2}{varB:D2}";
+            }
+        }
+    }
+
+    private static string FirstToken(string line)
+    {
+        var s = line.Trim();
+        int sp = s.IndexOfAny(['\t', ' ']);
+        return sp > 0 ? s[..sp] : s;
+    }
+
+    private static (string Category, string SubCategory, string Job, string AvatarSlot) ClassifyItem(string path, bool isEquipment)
+    {
+        var low = path.ToLowerInvariant();
+        if (!isEquipment)
+        {
+            if (low.Contains("/recover") || low.Contains("/potion") || low.Contains("/food") || low.Contains("/hp") || low.Contains("/mp"))
+                return ("consumable", "恢复药剂", "common", "");
+            if (low.Contains("/cash/"))
+                return ("consumable", "商城/礼盒", "common", "");
+            if (low.Contains("/material/"))
+                return ("consumable", "材料", "common", "");
+            if (low.Contains("/recipe/"))
+                return ("consumable", "设计图", "common", "");
+            return ("consumable", "消耗品", "common", "");
+        }
+
+        string job = "common";
+        bool isAt = low.Contains("/at_avatar/") || low.Contains("/at_weapon/") || low.Contains("/atequipment/");
+        if (low.Contains("/swordman/")) job = isAt ? "atswordman" : "swordman";
+        else if (low.Contains("/fighter/")) job = isAt ? "atfighter" : "fighter";
+        else if (low.Contains("/gunner/")) job = isAt ? "atgunner" : "gunner";
+        else if (low.Contains("/mage/")) job = isAt ? "atmage" : "mage";
+        else if (low.Contains("/priest/")) job = isAt ? "atpriest" : "priest";
+        else if (low.Contains("/thief/")) job = "thief";
+        else if (low.Contains("/knight/")) job = "knight";
+        else if (low.Contains("/demoniclancer/")) job = "demoniclancer";
+        else if (low.Contains("/gunblader/")) job = "gunblader";
+        else if (low.Contains("/archer/")) job = "archer";
+        else if (low.Contains("/imperialknight/")) job = "imperialknight";
+
+        if (low.Contains("/creature/")) return ("creature", "宠物", "common", "");
+        if (low.Contains("/title/")) return ("title", "称号", "common", "");
+
+        if (low.Contains("/avatar/") || low.Contains("/at_avatar/"))
+        {
+            var (sub, aslot) = low switch
+            {
+                _ when low.Contains("/cap/") => ("帽子", "cap"),
+                _ when low.Contains("/hair/") => ("头发", "hair"),
+                _ when low.Contains("/face/") => ("脸部", "face"),
+                _ when low.Contains("/neck/") => ("胸部", "neck"),
+                _ when low.Contains("/coat/") => ("上衣", "coat"),
+                _ when low.Contains("/pants/") => ("下装", "pants"),
+                _ when low.Contains("/belt/") => ("腰部", "belt"),
+                _ when low.Contains("/shoes/") => ("鞋子", "shoes"),
+                _ when low.Contains("/skin/") => ("皮肤", "skin"),
+                _ when low.Contains("/aura/") => ("光环", "aura"),
+                _ when low.Contains("/weapon/") => ("武器装扮", "weapon"),
+                _ => ("时装", "")
+            };
+            return ("avatar", sub, job, aslot);
+        }
+
+        if (low.Contains("/weapon/")) return ("weapon", "武器", job, "");
+        if (low.Contains("/jacket/") || low.Contains("/coat/")) return ("armor", "上衣", job, "");
+        if (low.Contains("/pants/")) return ("armor", "下装", job, "");
+        if (low.Contains("/shoulder/")) return ("armor", "头肩", job, "");
+        if (low.Contains("/waist/") || low.Contains("/belt/")) return ("armor", "腰带", job, "");
+        if (low.Contains("/shoes/")) return ("armor", "鞋", job, "");
+        if (low.Contains("/amulet/") || low.Contains("/necklace/")) return ("accessory", "项链", "common", "");
+        if (low.Contains("/wrist/") || low.Contains("/bracelet/")) return ("accessory", "手镯", "common", "");
+        if (low.Contains("/ring/")) return ("accessory", "戒指", "common", "");
+        if (low.Contains("/support/")) return ("special", "辅助装备", "common", "");
+        if (low.Contains("/magicstone/") || low.Contains("/magic_stone/")) return ("special", "魔法石", "common", "");
+        if (low.Contains("/earring/")) return ("special", "耳环", "common", "");
+        return ("other", "其他装备", job, "");
+    }
+
+    private sealed class PvfIsolatedLoadContext : AssemblyLoadContext
+    {
+        private readonly string _libDir;
+        public PvfIsolatedLoadContext(string libDir) : base("PvfCatalog115", isCollectible: true)
+            => _libDir = libDir;
+
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            var path = Path.Combine(_libDir, assemblyName.Name + ".dll");
+            return File.Exists(path) ? LoadFromAssemblyPath(path) : null;
+        }
+    }
+}

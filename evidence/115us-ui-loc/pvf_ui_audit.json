@@ -1,0 +1,656 @@
+﻿{
+  "entries": 5724509,
+  "search": null,
+  "path_hits": [
+    "etc/(f)serverparameter.etc",
+    "etc/(r)serverparameter.etc",
+    "etc/channel_info.etc",
+    "etc/channelingnexon.etc",
+    "etc/channelingnhn.etc",
+    "etc/channelmovereservablelist.etc",
+    "etc/channelrecommendlevel.etc",
+    "etc/channelslotinfo.etc",
+    "etc/channeluiinfo.etc",
+    "etc/characservermigration.etc",
+    "etc/chn_server_limititemusageinfo.etc",
+    "etc/chn_servercheckschedule.etc",
+    "etc/clientchannelinfo.etc",
+    "etc/enterablespecialchannel.etc",
+    "etc/firstservercopyitem.etc",
+    "etc/jumpingserver/jumpingserver.etc",
+    "etc/jumpingserver/raid/anton.etc",
+    "etc/jumpingserver/raid/antonstatusboard.etc",
+    "etc/jumpingserver/raid/singleraidlinksystem.etc",
+    "etc/matchchannel.etc",
+    "etc/newfairpvp/pvpobservercustom.etc",
+    "etc/pvpchannellist.etc",
+    "etc/seasonserver/season.etc",
+    "etc/seasonserver/seasontutorial.etc",
+    "etc/seasonserver/seasontutorial_creator.etc",
+    "etc/serverparameter_chn.etc",
+    "skill/channelbalanceskilldata/barrierskilldata.etc",
+    "skill/channelbalanceskilldata/buffawakeningskilldata.etc",
+    "skill/channelbalanceskilldata/default.etc",
+    "skill/channelbalanceskilldata/healskilldata.etc",
+    "skill/channelbalanceskilldata/multiplayerhealskilldata.etc",
+    "etc/jumpingserver/town/jumping_town.lst",
+    "etc/jumpingserver/worldmap/jumping_worldmap.lst",
+    "skill/channelbalanceskilldata.lst",
+    "ui/channel/channelchange9.xui",
+    "ui/pvp/pvp_observer/redslot.xui",
+    "ui/party/integratechannelparty/registwaiting.xui",
+    "ui/selectcharacter/level51baninstartserver.xui",
+    "etc/jumpingserver/worldmap/ui/arad_territorycombat.xui",
+    "ui/pvp/pvp_observer/pvpobserver.xui",
+    "ui/selectcharacter/selectcharacterover_jumpingserver.xui",
+    "ui/event/eventserver/notice6_bonusbox.xui",
+    "ui/selectcharacter/selectcharacterover_eventserver.xui",
+    "ui/raid/common/jumpingserverraidareaselectwindow.xui",
+    "etc/jumpingserver/worldmap/ui/lufthafen.xui",
+    "ui/chat/chatwhisperselectserverwindow.xui",
+    "ui/selectserver/selectserver.xui",
+    "ui/party/integratechannelparty/registwaitinglist.xui",
+    "etc/jumpingserver/worldmap/ui/luke_raid.xui",
+    "etc/jumpingserver/worldmap/ui/behemoth.xui",
+    "etc/jumpingserver/worldmap/ui/abnoba.xui",
+    "etc/jumpingserver/worldmap/ui/ancient.xui",
+    "ui/event/jumpingserverevent/lockscreen.xui",
+    "ui/event/movechannel.xui",
+    "ui/event/jumpingserverevent/clearalter.xui",
+    "etc/jumpingserver/worldmap/ui/common/common.xui",
+    "ui/event/starterserver/starterserverinfodatalist.xui",
+    "etc/jumpingserver/worldmap/ui/jumping_skycastle.xui",
+    "etc/jumpingserver/worldmap/ui/lorien.xui",
+    "contents/2022/dimensioncloister/xui/channelmoveconfirmwindow.xui",
+    "etc/jumpingserver/worldmap/ui/charnak.xui",
+    "contents/2021/ozma_raid/xui/ozmaraidchannelmovewindow.xui",
+    "ui/event/jumpingserverevent/step3.xui",
+    "ui/event/eventserver/eventservereventpopupwindow.xui",
+    "etc/jumpingserver/worldmap/ui/legend.xui",
+    "etc/jumpingserver/worldmap/ui/arad_backupsystem.xui",
+    "ui/event/jumpingserverevent/step0.xui",
+    "ui/channel/selectchannelbytype.xui",
+    "ui/event/eventserver/notice5_levelupticket.xui",
+    "ui/channel/channelchange10.xui",
+    "ui/specialdungeon/nightofrevelation/nightofrevelationchannelmovewindow.xui",
+    "etc/jumpingserver/worldmap/ui/towers.xui",
+    "contents/2022/bakalraid/xui/observer/observerwindow.xui",
+    "ui/raidwindow/channel/window.xui",
+    "ui/observersystem/raidbattleinfosyncobservermainwindow.xui",
+    "ui/seasonserver/seasonserverwindow.xui",
+    "ui/pvp/channel/channellist.xui",
+    "etc/jumpingserver/worldmap/ui/timegate.xui",
+    "contents/2022/stolenlandispins/xui/channelmoveconfirmwindow.xui",
+    "ui/event/jumpingserverevent/migrationstartconfirm.xui",
+    "contents/2024/aeternarenew/xui/aeternachannelmovenotiwindow.xui",
+    "ui/pvp/pvp_observer/blueslot.xui",
+    "live/event/chn/2025/0612_anniversarycontent/ui/scene/channelmoveconfirm.xui",
+    "ui/channel/channelchange8.xui",
+    "ui/event/starterserver/noticeclasschange.xui",
+    "ui/event/jumpingserverevent/ceraalter.xui",
+    "etc/jumpingserver/worldmap/ui/aradcartel.xui",
+    "ui/event/jumpingserverevent/rewardslot.xui",
+    "ui/raidwindow/channel/tab_01.xui",
+    "etc/jumpingserver/worldmap/ui/driftcave.xui",
+    "ui/specialdungeon/darkdimension/darkdimension_channelmoveconfirm.xui",
+    "ui/channel/channelbase2_popup.xui",
+    "etc/jumpingserver/worldmap/ui/granflorishillside.xui",
+    "etc/jumpingserver/worldmap/ui/180201_wildforest.xui",
+    "ui/event/eventserver/notice3_gotooriginserver.xui",
+    "etc/jumpingserver/worldmap/ui/dimensiongate.xui",
+    "etc/jumpingserver/worldmap/ui/darkelf_temple.xui",
+    "ui/pvp02/channel/pvpselectchannelwindow.xui",
+    "etc/jumpingserver/worldmap/ui/returneecare.xui",
+    "etc/jumpingserver/worldmap/ui/northmyre.xui",
+    "ui/channel/channelchange2.xui",
+    "etc/jumpingserver/worldmap/ui/poongjintraining.xui",
+    "etc/jumpingserver/worldmap/ui/spacetrain.xui",
+    "ui/party/integratechannelparty/partymembermannervaluate.xui",
+    "contents/2022/bakalraid/xui/movechannel/raidchannelmovewindow.xui",
+    "etc/jumpingserver/worldmap/ui/guilddungeon.xui",
+    "ui/pvp/channel/buttons_02.xui",
+    "ui/event/jumpingserverevent/step1.xui",
+    "ui/channel/inspectionexitnotiwindow.xui",
+    "ui/channel/channelchange3.xui",
+    "ui/tag/eg_channelmoveconfirm.xui",
+    "ui/event/jumpingserverevent/step4.xui",
+    "ui/channel/legionslot.xui",
+    "etc/jumpingserver/worldmap/ui/noirpera.xui",
+    "etc/jumpingserver/worldmap/ui/antonnormal.xui",
+    "ui/seasonserver/tabdeathinfo.xui",
+    "ui/event/dfo/2020/0609/simulator/simulator_channel.xui",
+    "ui/party/integratechannelparty/integratepartycreate.xui",
+    "etc/jumpingserver/worldmap/ui/jumping_granfloris.xui",
+    "etc/jumpingserver/worldmap/ui/antberr.xui"
+  ],
+  "content_hits": [],
+  "xui_total": 10040,
+  "xui_with_untranslated_str": 2990,
+  "string_files": [
+    {
+      "path": "string/adventurecollection.kor.str",
+      "bytes": 56180,
+      "lines": 253,
+      "cjk": 1,
+      "en_only": 13
+    },
+    {
+      "path": "string/aicharacter.kor.str",
+      "bytes": 322442,
+      "lines": 5719,
+      "cjk": 31,
+      "en_only": 368
+    },
+    {
+      "path": "string/ani.kor.str",
+      "bytes": 14908,
+      "lines": 269,
+      "cjk": 0,
+      "en_only": 4
+    },
+    {
+      "path": "string/aradadventure.kor.str",
+      "bytes": 53276,
+      "lines": 872,
+      "cjk": 0,
+      "en_only": 16
+    },
+    {
+      "path": "string/character.kor.str",
+      "bytes": 46474,
+      "lines": 839,
+      "cjk": 105,
+      "en_only": 291
+    },
+    {
+      "path": "string/chatemoticon.kor.str",
+      "bytes": 16454,
+      "lines": 293,
+      "cjk": 0,
+      "en_only": 10
+    },
+    {
+      "path": "string/chronology.kor.str",
+      "bytes": 159850,
+      "lines": 1594,
+      "cjk": 11,
+      "en_only": 464
+    },
+    {
+      "path": "string/cinematic.kor.str",
+      "bytes": 6247446,
+      "lines": 47567,
+      "cjk": 30,
+      "en_only": 39882
+    },
+    {
+      "path": "string/clientonly.kor.str",
+      "bytes": 44744,
+      "lines": 604,
+      "cjk": 0,
+      "en_only": 25
+    },
+    {
+      "path": "string/common.kor.str",
+      "bytes": 58,
+      "lines": 4,
+      "cjk": 0,
+      "en_only": 0
+    },
+    {
+      "path": "string/cos.kor.str",
+      "bytes": 32108,
+      "lines": 210,
+      "cjk": 0,
+      "en_only": 49
+    },
+    {
+      "path": "string/creature.kor.str",
+      "bytes": 391572,
+      "lines": 7069,
+      "cjk": 3,
+      "en_only": 977
+    },
+    {
+      "path": "string/dungeon.kor.str",
+      "bytes": 501130,
+      "lines": 5489,
+      "cjk": 16,
+      "en_only": 258
+    },
+    {
+      "path": "string/epicquest.kor.str",
+      "bytes": 121160,
+      "lines": 1198,
+      "cjk": 1,
+      "en_only": 41
+    },
+    {
+      "path": "string/etc.kor.str",
+      "bytes": 1860634,
+      "lines": 21094,
+      "cjk": 56,
+      "en_only": 2175
+    },
+    {
+      "path": "string/event.kor.str",
+      "bytes": 4480530,
+      "lines": 32372,
+      "cjk": 32,
+      "en_only": 4543
+    },
+    {
+      "path": "string/gameservermsg.kor.str",
+      "bytes": 648,
+      "lines": 10,
+      "cjk": 0,
+      "en_only": 0
+    },
+    {
+      "path": "string/itemshop.kor.str",
+      "bytes": 52466,
+      "lines": 1100,
+      "cjk": 1,
+      "en_only": 31
+    },
+    {
+      "path": "string/live_quest.kor.str",
+      "bytes": 153778,
+      "lines": 862,
+      "cjk": 0,
+      "en_only": 385
+    },
+    {
+      "path": "string/map.kor.str",
+      "bytes": 39060,
+      "lines": 797,
+      "cjk": 1,
+      "en_only": 10
+    },
+    {
+      "path": "string/mission.kor.str",
+      "bytes": 32802,
+      "lines": 676,
+      "cjk": 0,
+      "en_only": 21
+    },
+    {
+      "path": "string/monster.kor.str",
+      "bytes": 1674504,
+      "lines": 24692,
+      "cjk": 24,
+      "en_only": 1204
+    },
+    {
+      "path": "string/newrandomoption.kor.str",
+      "bytes": 1048140,
+      "lines": 7127,
+      "cjk": 18,
+      "en_only": 2676
+    },
+    {
+      "path": "string/npc.kor.str",
+      "bytes": 3348168,
+      "lines": 19030,
+      "cjk": 19,
+      "en_only": 9306
+    },
+    {
+      "path": "string/passiveobject.kor.str",
+      "bytes": 744622,
+      "lines": 11684,
+      "cjk": 9,
+      "en_only": 638
+    },
+    {
+      "path": "string/pet.kor.str",
+      "bytes": 426,
+      "lines": 15,
+      "cjk": 0,
+      "en_only": 0
+    },
+    {
+      "path": "string/quest.kor.str",
+      "bytes": 16062470,
+      "lines": 66318,
+      "cjk": 415,
+      "en_only": 15882
+    },
+    {
+      "path": "string/randomoption.kor.str",
+      "bytes": 76664,
+      "lines": 1784,
+      "cjk": 0,
+      "en_only": 736
+    },
+    {
+      "path": "string/region.kor.str",
+      "bytes": 34530,
+      "lines": 683,
+      "cjk": 0,
+      "en_only": 79
+    },
+    {
+      "path": "string/setequipment.kor.str",
+      "bytes": 1387042,
+      "lines": 2941,
+      "cjk": 62,
+      "en_only": 1286
+    },
+    {
+      "path": "string/skin.kor.str",
+      "bytes": 137558,
+      "lines": 2455,
+      "cjk": 0,
+      "en_only": 183
+    },
+    {
+      "path": "string/storybookquest.kor.str",
+      "bytes": 2772,
+      "lines": 52,
+      "cjk": 1,
+      "en_only": 0
+    },
+    {
+      "path": "string/town.kor.str",
+      "bytes": 32446,
+      "lines": 707,
+      "cjk": 0,
+      "en_only": 271
+    },
+    {
+      "path": "string/ui.kor.str",
+      "bytes": 3483964,
+      "lines": 35312,
+      "cjk": 89,
+      "en_only": 3399
+    },
+    {
+      "path": "string/worldmap.kor.str",
+      "bytes": 7528,
+      "lines": 194,
+      "cjk": 0,
+      "en_only": 0
+    },
+    {
+      "path": "string/adventurecollection.uv.str",
+      "bytes": 40402,
+      "lines": 253,
+      "cjk": 237,
+      "en_only": 0
+    },
+    {
+      "path": "string/aicharacter.uv.str",
+      "bytes": 300870,
+      "lines": 5767,
+      "cjk": 4589,
+      "en_only": 80
+    },
+    {
+      "path": "string/ani.uv.str",
+      "bytes": 14058,
+      "lines": 269,
+      "cjk": 194,
+      "en_only": 2
+    },
+    {
+      "path": "string/aradadventure.uv.str",
+      "bytes": 46916,
+      "lines": 873,
+      "cjk": 797,
+      "en_only": 0
+    },
+    {
+      "path": "string/chronology.uv.str",
+      "bytes": 125532,
+      "lines": 1594,
+      "cjk": 906,
+      "en_only": 262
+    },
+    {
+      "path": "string/cinematic.uv.str",
+      "bytes": 5319168,
+      "lines": 47607,
+      "cjk": 40378,
+      "en_only": 1703
+    },
+    {
+      "path": "string/clientonly.uv.str",
+      "bytes": 41546,
+      "lines": 614,
+      "cjk": 524,
+      "en_only": 33
+    },
+    {
+      "path": "string/epicquest.uv.str",
+      "bytes": 96648,
+      "lines": 1203,
+      "cjk": 607,
+      "en_only": 9
+    },
+    {
+      "path": "string/live_quest.uv.str",
+      "bytes": 188950,
+      "lines": 905,
+      "cjk": 116,
+      "en_only": 481
+    },
+    {
+      "path": "string/map.uv.str",
+      "bytes": 40940,
+      "lines": 874,
+      "cjk": 653,
+      "en_only": 27
+    },
+    {
+      "path": "string/mission.uv.str",
+      "bytes": 30694,
+      "lines": 675,
+      "cjk": 504,
+      "en_only": 39
+    },
+    {
+      "path": "string/monster.uv.str",
+      "bytes": 1585608,
+      "lines": 25484,
+      "cjk": 22023,
+      "en_only": 1030
+    },
+    {
+      "path": "string/newrandomoption.uv.str",
+      "bytes": 1047700,
+      "lines": 7506,
+      "cjk": 5905,
+      "en_only": 335
+    },
+    {
+      "path": "string/passiveobject.uv.str",
+      "bytes": 732522,
+      "lines": 11992,
+      "cjk": 9608,
+      "en_only": 1167
+    },
+    {
+      "path": "string/randomoption.uv.str",
+      "bytes": 77744,
+      "lines": 1790,
+      "cjk": 1262,
+      "en_only": 319
+    },
+    {
+      "path": "string/worldmap.uv.str",
+      "bytes": 8370,
+      "lines": 224,
+      "cjk": 129,
+      "en_only": 11
+    },
+    {
+      "path": "string/gameservermsg.uv.str",
+      "bytes": 622,
+      "lines": 10,
+      "cjk": 0,
+      "en_only": 0
+    },
+    {
+      "path": "string/itemshop.uv.str",
+      "bytes": 73846,
+      "lines": 1581,
+      "cjk": 420,
+      "en_only": 338
+    },
+    {
+      "path": "string/npc.uv.str",
+      "bytes": 2992576,
+      "lines": 22150,
+      "cjk": 11638,
+      "en_only": 3581
+    },
+    {
+      "path": "string/equipment.translate.str",
+      "bytes": 4749320,
+      "lines": 54430,
+      "cjk": 99,
+      "en_only": 5648
+    },
+    {
+      "path": "string/character.uv.str",
+      "bytes": 40972,
+      "lines": 844,
+      "cjk": 359,
+      "en_only": 10
+    },
+    {
+      "path": "string/chatemoticon.uv.str",
+      "bytes": 20796,
+      "lines": 391,
+      "cjk": 241,
+      "en_only": 24
+    },
+    {
+      "path": "string/dungeon.uv.str",
+      "bytes": 466628,
+      "lines": 5931,
+      "cjk": 3905,
+      "en_only": 391
+    },
+    {
+      "path": "string/event.uv.str",
+      "bytes": 4851394,
+      "lines": 35449,
+      "cjk": 10884,
+      "en_only": 10515
+    },
+    {
+      "path": "string/skill.kor.str",
+      "bytes": 4556814,
+      "lines": 29645,
+      "cjk": 321,
+      "en_only": 2065
+    },
+    {
+      "path": "string/region.uv.str",
+      "bytes": 33210,
+      "lines": 690,
+      "cjk": 464,
+      "en_only": 47
+    },
+    {
+      "path": "string/setequipment.uv.str",
+      "bytes": 1420444,
+      "lines": 2956,
+      "cjk": 2159,
+      "en_only": 239
+    },
+    {
+      "path": "string/skill.uv.str",
+      "bytes": 5360398,
+      "lines": 33896,
+      "cjk": 24129,
+      "en_only": 4962
+    },
+    {
+      "path": "string/etc.uv.str",
+      "bytes": 2050800,
+      "lines": 25060,
+      "cjk": 11928,
+      "en_only": 5374
+    },
+    {
+      "path": "string/stackable.translate.str",
+      "bytes": 18121606,
+      "lines": 161880,
+      "cjk": 170,
+      "en_only": 36534
+    },
+    {
+      "path": "string/skin.uv.str",
+      "bytes": 225476,
+      "lines": 3649,
+      "cjk": 691,
+      "en_only": 1650
+    },
+    {
+      "path": "string/common.uv.str",
+      "bytes": 50,
+      "lines": 2,
+      "cjk": 0,
+      "en_only": 0
+    },
+    {
+      "path": "string/cos.uv.str",
+      "bytes": 30108,
+      "lines": 210,
+      "cjk": 160,
+      "en_only": 0
+    },
+    {
+      "path": "string/creature.uv.str",
+      "bytes": 528710,
+      "lines": 8666,
+      "cjk": 2782,
+      "en_only": 2858
+    },
+    {
+      "path": "string/dnf.uv.str",
+      "bytes": 2398592,
+      "lines": 41562,
+      "cjk": 28656,
+      "en_only": 4852
+    },
+    {
+      "path": "string/pet.uv.str",
+      "bytes": 418,
+      "lines": 13,
+      "cjk": 1,
+      "en_only": 0
+    },
+    {
+      "path": "string/quest.uv.str",
+      "bytes": 12451234,
+      "lines": 68045,
+      "cjk": 43712,
+      "en_only": 5352
+    },
+    {
+      "path": "string/storybookquest.uv.str",
+      "bytes": 2448,
+      "lines": 51,
+      "cjk": 35,
+      "en_only": 0
+    },
+    {
+      "path": "string/town.uv.str",
+      "bytes": 32482,
+      "lines": 810,
+      "cjk": 337,
+      "en_only": 30
+    },
+    {
+      "path": "string/ui.uv.str",
+      "bytes": 3616240,
+      "lines": 38566,
+      "cjk": 24827,
+      "en_only": 6039
+    }
+  ]
+}
