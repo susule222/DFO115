@@ -1,5 +1,6 @@
 #include "../src/native_session.hpp"
 #include <iostream>
+#include <winsqlite/winsqlite3.h>
 namespace ns=dfo115::native_session;
 namespace nl=dfo115::native_login;
 namespace gr=dfo115::game_request;
@@ -25,6 +26,50 @@ Bytes server_plain(std::span<const byte> seed,const Bytes& raw){
     return nl::crypt(seed,gr::detail::u16le(std::span<const byte>(raw).subspan(1,2)),std::span<const byte>(raw).subspan(16),false);
 }
 std::uint16_t packet_id(const Bytes& raw){return gr::detail::u16le(std::span<const byte>(raw).subspan(1,2));}
+using Bar=dfo::Store::ReplayBar;
+using Bars=dfo::Store::ReplaySlots;
+void verify_skills(std::span<const byte> seed,const Bytes& raw,bool replay,Bars slots={},unsigned level=1){
+    require(packet_id(raw)==19&&raw[0]==0,"skill notification not inventory ACK");
+    std::array<dfo115::native_skills::Tree,2> banks{};
+    for(std::size_t b=0;b<banks.size();++b){
+        banks[b].skills={{179,7},{174,1},{169,1},{46,1,replay?slots[b].upper:65535u},
+                         {190,1},{5,1,replay?slots[b].hard:65535u},{511,1},{452,1}};
+    }
+    const auto expected=dfo115::native_skills::skill_info(level,banks);
+    const auto actual=server_plain(seed,raw);
+    require(actual.size()>=expected.size()&&std::equal(expected.begin(),expected.end(),actual.begin()),
+            "preserve all ranks, both banks and ordinary slots");
+}
+void bar_fixture_sql(const std::filesystem::path& test_path,const char* sql){
+    sqlite3* handle=nullptr;
+    const auto filename=test_path.u8string();
+    require(sqlite3_open_v2(reinterpret_cast<const char*>(filename.c_str()),&handle,
+                            SQLITE_OPEN_READWRITE,nullptr)==SQLITE_OK,"open bar fixture");
+    const int result=sqlite3_exec(handle,sql,nullptr,nullptr,nullptr);
+    sqlite3_close(handle);
+    require(result==SQLITE_OK,"bar fixture SQL");
+}
+void verify_selection(std::span<const byte> seed,const Bytes& raw,std::int64_t role,unsigned total){
+    require(packet_id(raw)==2&&raw[0]==0,"XP uses the actor addition notification");
+    const auto p=server_plain(seed,raw);
+    require(p.size()==512&&p[0]==1&&gr::detail::u16le(std::span(p).subspan(255,2))==role&&
+            gr::detail::u32le(std::span(p).subspan(257,4))==total&&
+            gr::detail::u32le(std::span(p).subspan(261,4))==0&&
+            gr::detail::u32le(std::span(p).subspan(269,4))==(total<1000?5200u:5750u),"actor, 64-bit XP and health");
+    if(total==1020||total==1080){
+        auto expected=dfo115::native_baseline::slayer_level1_stats();
+        expected.hp=5750;expected.mp=5150;expected.core={1073,1073,1037,1037};
+        expected.inventory=483000;expected.regeneration[1]=525;expected.recovery_jump[0]=6015;
+        const auto bytes=dfo115::native_stats::packed(expected);
+        require(bytes.size()==91&&std::equal(bytes.begin(),bytes.end(),p.begin()+269),"Lv2 wire without equipment duplication");
+    }
+}
+void verify_xp(std::span<const byte> seed,const Bytes& raw,unsigned total,byte level=1){
+    require(packet_id(raw)==37&&raw[0]==0,"NOTI37, not command ACK37 or actor reinitialization");
+    const auto p=server_plain(seed,raw);
+    require(p.size()==96&&p[0]==level&&gr::detail::u32le(std::span(p).subspan(1,4))==total&&
+            std::all_of(p.begin()+5,p.end(),[](byte b){return !b;}),"absolute XP only; no bonus rows");
+}
 struct Captured {std::vector<Bytes> emitted;std::vector<std::string> journal;};
 ns::Scenario scenario(){return {38,0,700,220,{{10,196,2670,142},{1362,332,89,33},{2265,133,109,80},{1418,163,210,80},{2193,149,210,80},{571,172,210,80},{2573,191,109,80}}};}
 ns::NativeSession::Emit sink(Captured& c){return [&](auto frame){c.emitted.emplace_back(frame.begin(),frame.end());};}
@@ -75,6 +120,7 @@ int wmain(int argc,wchar_t** argv){try{
         require(capture.emitted.size()==count+7,"entry exactly7 packets");
         require(packet_id(capture.emitted[count])==4&&packet_id(capture.emitted[count+1])==2826&&packet_id(capture.emitted[count+2])==2&&packet_id(capture.emitted[count+3])==2&&packet_id(capture.emitted[count+4])==13&&packet_id(capture.emitted[count+5])==19&&packet_id(capture.emitted[count+6])==24,"entry order 4/2826/2basic/2stats/13/19/24");
         require(server_plain(seed,capture.emitted[count+1])==dfo115::native_options::account_options(),"original defaults before actor entry, not force-hide");
+        verify_skills(seed,capture.emitted.at(count+5),false);
         const auto addition=server_plain(seed,capture.emitted[count+3]);
         require(addition.size()==512&&addition[0]==1&&gr::detail::u32le(std::span<const byte>(addition).subspan(265))==91&&gr::detail::u32le(std::span<const byte>(addition).subspan(269))==5200,"stats body and source HP units");
         require(server_plain(seed,capture.emitted[count+4])==Bytes(8,0),"empty persisted inventory baseline, not fabricated item grants");
@@ -334,7 +380,16 @@ int wmain(int argc,wchar_t** argv){try{
             require(next.emitted.size()==before&&again.replay_phase()=="awaiting_binding","duplicate select and early load do not reset or release");
             require(!again.release_checked_replay_room(role,previous),"late ticket from disconnected client denied");
             previous=fresh->revision;
-            if(pass==0){again.close();require(!again.pending_replay_room(),"closed connection loses pending scope");continue;}
+            require(!again.desktop_room_ready(),"no intro on reconnect");
+            if(pass==0){
+                again.receive(request(seed,143,7,Bytes{0,1,0,0,0,1}));
+                again.receive(request(seed,143,8,Bytes{0,30,0,0,0,1}));
+                require(!again.desktop_room_ready(),"out of order tutorial ack");
+                again.receive(request(seed,143,9,Bytes{0,1,0,0,0,1}));
+                const auto allowed=again.desktop_room_ready();
+                require(allowed&&allowed->role==role&&allowed->revision==previous,"desktop progress for this revision");
+                again.close();require(!again.pending_replay_room()&&!again.desktop_room_ready(),"closed connection loses pending scope");continue;
+            }
             require(again.release_checked_replay_room(role,previous)&&again.replay_phase()=="awaiting_cmd37","new binding accepted");
             if(pass==1){
                 rejects([&]{again.receive(request(seed,37,7,Bytes(8)));});
@@ -354,6 +409,12 @@ int wmain(int argc,wchar_t** argv){try{
         room.receive(request(seed,15,3,gate));room.receive(request(seed,16,4,chosen));
         const auto active=db.native_birth(account,role);
         require(active&&room.release_checked_replay_room(role,active->revision),"new combat attempt");
+        rejects([&]{db.credit_replay_spawn(account,role,*check,0,0);});
+        rejects([&]{db.credit_replay_spawn(alice,role,*active,0,0);});
+        rejects([&]{db.credit_replay_spawn(account,role,*active,0,3);});
+        rejects([&]{db.credit_replay_spawn(account,role,*active,3,16);});
+        rejects([&]{db.credit_replay_spawn(account,role,*active,4,11);});
+        require(db.replay_experience(account,role)==0,"invalid XP requests leave balance alone");
         // Stand-in values reproduce the measured R27 tail mask (0x0f),
         // without embedding raw user traffic or interpreting the four bytes.
         Bytes report(125);report[30]=1;
@@ -379,12 +440,19 @@ int wmain(int argc,wchar_t** argv){try{
         Bytes step(160);step[0]=1;
         room.receive(request(seed,45,seq++,step));
         require(fight.emitted.size()==count,"no door before all three reports");
+        namespace replay=dfo115::native_prologue::bootstrap;
+        rejects([]{(void)replay::solo_experience(-30);});
+        rejects([]{(void)replay::solo_experience(31);});
+        rejects([]{(void)replay::solo_experience(510);});
+        unsigned expected_xp=0;
         for(byte uid:{byte{2},byte{0},byte{1}}){
             report[0]=uid;room.receive(request(seed,39,seq++,report));
             const auto& ack=fight.emitted.at(count);const auto& notice=fight.emitted.at(count+1);
             require(ack[0]==1&&packet_id(ack)==39&&server_plain(seed,ack)==Bytes({1,0,0,0,0,0,0,0}),"ACK39");
             require(notice[0]==0&&packet_id(notice)==38&&server_plain(seed,notice)==Bytes({uid,0,0,0,0,0,255,0}),"NOTI38 uid; no items");
-            room.receive(request(seed,39,seq++,report));count+=3;
+            expected_xp+=30;
+            verify_xp(seed,fight.emitted.at(count+2),expected_xp);
+            room.receive(request(seed,39,seq++,report));count+=4;
             require(fight.emitted.size()==count&&packet_id(fight.emitted.back())==39,"no repeated death or reward");
         }
         require(db.native_birth(account,role)==active&&db.native_inventory(account,role).empty(),"reports cannot grant loot or clear");
@@ -414,12 +482,15 @@ int wmain(int argc,wchar_t** argv){try{
         room.receive(request(seed,39,seq++,report));
         require(fight.emitted.size()==count,"previous room ID does not exist in next room");
         report[0]=3;room.receive(request(seed,39,seq++,report));
-        count+=2;
-        require(fight.emitted.size()==count&&packet_id(fight.emitted.back())==38&&db.native_birth(account,role)==active,"second room combat does not clear dungeon");
+        count+=3;expected_xp+=30;
+        require(fight.emitted.size()==count&&packet_id(fight.emitted[count-2])==38&&db.native_birth(account,role)==active,"second room combat does not clear dungeon");
+        verify_xp(seed,fight.emitted.back(),expected_xp);
         const auto finish_one=[&](byte id){
-            report[0]=id;room.receive(request(seed,39,seq++,report));count+=2;
-            require(fight.emitted.size()==count&&packet_id(fight.emitted.back())==38&&
-                server_plain(seed,fight.emitted.back()).at(0)==id,"death matches active UID");
+            report[0]=id;room.receive(request(seed,39,seq++,report));count+=3;
+            require(fight.emitted.size()==count&&packet_id(fight.emitted[count-2])==38&&
+                server_plain(seed,fight.emitted[count-2]).at(0)==id,"death matches active UID");
+            expected_xp+=30;
+            verify_xp(seed,fight.emitted.back(),expected_xp);
         };
         const auto request_clear=[&](std::uint16_t sequence){
             Bytes raw(13);
@@ -473,42 +544,1104 @@ int wmain(int argc,wchar_t** argv){try{
         room.receive(request(seed,36,seq++,destination));
         room.receive(request(seed,42,seq++,Bytes{}));
         room.receive(request(seed,46,seq++,Bytes(112)));
-        require(fight.emitted.size()==count&&room.replay_phase()=="noti31_sent","no early town or short result");
+        require(fight.emitted.size()==count&&room.replay_phase()=="noti31_sent"&&
+                db.native_birth(account,role)==active&&db.native_position(account,role)->x==1096,
+                "no early town or short result");
         room.receive(request(seed,46,seq++,Bytes(128)));
+        const auto done=db.native_birth(account,role);
+        require(done&&done->stage==dfo::NativeBirth::Stage::Completed&&done->revision==active->revision+1&&
+                done->clear_event_id=="clear-7115-"+active->attempt_id,"verified instance committed before return");
+        const auto saved_revision=db.native_position(account,role)->revision;
+        {
+            // Reopen before ACK42/ACK36. Losing the return connection cannot
+            // strand a committed role in the tutorial or grant a second clear.
+            dfo::Store viewer(path);
+            require(viewer.native_birth(account,role)==done&&viewer.native_position(account,role)->x==1677&&
+                    viewer.native_position(account,role)->y==222,"atomic commit before return packets");
+            Captured after;ns::NativeSession retry(viewer,seed,sink(after),log(after),r);
+            authenticate(retry,seed,"replay22","Replay-Test-password9");
+            retry.receive(request(seed,4,2,select_slot(0)));retry.complete_entry();
+            const auto n_after=after.emitted.size();
+            retry.receive(request(seed,15,3,gate));retry.receive(request(seed,16,4,chosen));
+            require(!retry.pending_replay_room()&&retry.replay_phase()=="noti24_sent"&&
+                    after.emitted.size()==n_after&&viewer.native_birth(account,role)==done,"no dungeon after clear");
+        }
         room.receive(request(seed,46,seq++,Bytes(128)));
         room.receive(request(seed,42,seq++,Bytes{1}));
         require(fight.emitted.size()==count&&room.replay_phase()=="cmd46_received","no result ack or long return");
-        room.receive(request(seed,42,seq++,Bytes{}));++count;
+        room.receive(request(seed,42,seq++,Bytes{}));count+=2;
         room.receive(request(seed,42,seq++,Bytes{}));
-        require(fight.emitted.size()==count&&packet_id(fight.emitted.back())==42&&
-                fight.emitted.back()[0]==1&&server_plain(seed,fight.emitted.back())[0]==1,"single ACK42");
+        require(fight.emitted.size()==count&&
+                packet_id(fight.emitted[count-2])==42&&fight.emitted[count-2][0]==1&&
+                server_plain(seed,fight.emitted[count-2])[0]==1&&
+                packet_id(fight.emitted.back())==3&&fight.emitted.back()[0]==0,"ACK42 followed by town NOTI3");
+        {
+            const auto town_state=server_plain(seed,fight.emitted.back());
+            require(town_state[0]==1&&gr::detail::u16le(std::span(town_state).subspan(1,2))==role&&
+                    town_state[3]==0,"NOTI3 resets CharacterInfo+0x2c to town state 0");
+        }
         destination[4]=1;room.receive(request(seed,36,seq++,destination));destination[4]=0;
         destination[0]=39;room.receive(request(seed,36,seq++,destination));destination[0]=38;
         destination.push_back(1);room.receive(request(seed,36,seq++,destination));destination.pop_back();
         require(fight.emitted.size()==count,"wrong return location or trailing data");
-        room.receive(request(seed,36,seq++,destination));count+=2;
+        room.receive(request(seed,36,seq++,destination));count+=3;
         room.receive(request(seed,36,seq++,destination));
         require(fight.emitted.size()==count&&room.replay_phase()=="noti24_sent"&&
-                packet_id(fight.emitted[count-2])==36&&fight.emitted[count-2][0]==1&&
-                server_plain(seed,fight.emitted[count-2])[0]==1&&
-                packet_id(fight.emitted.back())==24&&fight.emitted.back()[0]==0,"single ACK36 and NOTI24");
+                packet_id(fight.emitted[count-3])==36&&fight.emitted[count-3][0]==1&&
+                server_plain(seed,fight.emitted[count-3])[0]==1&&
+                packet_id(fight.emitted[count-2])==23&&fight.emitted[count-2][0]==0&&
+                packet_id(fight.emitted.back())==24&&fight.emitted.back()[0]==0,"single ACK36, NOTI23 and NOTI24");
+        {
+            const auto ua=server_plain(seed,fight.emitted[count-2]);
+            require(ua.size()==16&&gr::detail::u16le(std::span(ua).subspan(0,2))==role&&
+                    ua[2]==38&&ua[6]==0&&gr::detail::u16le(std::span(ua).subspan(10,2))==1677&&
+                    gr::detail::u16le(std::span(ua).subspan(12,2))==222&&ua[14]==0&&ua[15]==1,
+                    "NOTI23 user_area matches server-owned destination");
+        }
         const auto town=server_plain(seed,fight.emitted.back());
         require(town.size()==20&&town[0]==38&&town[4]==0&&
                 gr::detail::u16le(std::span(town).subspan(10,2))==role&&
                 gr::detail::u16le(std::span(town).subspan(12,2))==1677&&
                 gr::detail::u16le(std::span(town).subspan(14,2))==222,"server-owned destination");
-        require(fight.emitted.size()==count&&db.native_birth(account,role)==active&&
-                db.native_position(account,role)->x==1096&&db.native_position(account,role)->y==207&&
-                db.native_inventory(account,role).empty(),"no fifth room, rewards, checkpoint mutation or fake completion");
-        db.begin_native_birth(account,role,"test-newer-attempt",active->revision);
+        require(fight.emitted.size()==count&&db.native_birth(account,role)==done&&
+                db.native_position(account,role)->x==1677&&db.native_position(account,role)->y==222&&
+                db.native_position(account,role)->revision==saved_revision&&
+                db.native_inventory(account,role).empty(),"duplicate result and return do not grant loot or teleport");
+        require(expected_xp==480&&db.replay_experience(account,role)==480,"16 base awards");
+        rejects([&]{db.begin_native_birth(account,role,"test-newer-attempt",done->revision);});
+        rejects([&]{db.credit_replay_spawn(account,role,*active,0,1);});
         room.receive(request(seed,39,seq++,report));
         require(fight.emitted.size()==count,"stale room denied");
         auto invalid=request(seed,39,seq,report);invalid.raw[7]^=1;
         rejects([&]{room.receive(invalid);});
         require(room.closed()&&fight.emitted.size()==count,"bad CMD39 checksum closes without reply");
     }
+    { // Reopen the DB through a new Store and inspect the actual roster selection frame.
+        dfo::Store db(path);Captured c;auto r=scenario();r.observe_slayer_prologue=true;r.replay_saved_slayer=true;
+        ns::NativeSession restored(db,seed,sink(c),log(c),r);
+        authenticate(restored,seed,"replay22","Replay-Test-password9");
+        const auto before=c.emitted.size();
+        restored.receive(request(seed,4,2,select_slot(0)));
+        verify_selection(seed,c.emitted.at(before+3),*restored.selected_role(),480);
+        verify_skills(seed,c.emitted.at(before+5),true);
+        const auto home=server_plain(seed,c.emitted.at(before+6));
+        require(packet_id(c.emitted.at(before+6))==24&&restored.replay_phase()=="noti24_sent"&&
+                gr::detail::u16le(std::span(home).subspan(12,2))==1677&&gr::detail::u16le(std::span(home).subspan(14,2))==222,
+                "completed connection restored town");
+
+    }
+    { // R56: mid-tutorial abandon (CMD42 + CMD36 during FinishSent) resets NOTI3
+      // state=0 and sends NOTI23+NOTI24 to the saved town point without marking clear.
+        auto abandon_path=path;abandon_path+=L".r56-abandon";
+        if(std::filesystem::exists(abandon_path))throw std::runtime_error("need a fresh abandon database");
+        {
+            dfo::Store db(abandon_path);db.enable_native_state();
+            const auto account=db.register_account("replay22","Replay-Test-password9");
+            const auto role=db.create_native_prologue_role(account,"LabSlayer9",7115);
+            db.save_native_position(account,role,38,0,1096,207);
+            auto r=scenario();r.observe_slayer_prologue=true;r.replay_saved_slayer=true;
+            Captured c;ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            std::uint16_t seq=2;
+            conn.receive(request(seed,4,seq++,select_slot(0)));conn.complete_entry();
+            Bytes gate{0xcb,0x1b,0,0};
+            Bytes chosen(26,0);chosen[0]=0xcb;chosen[1]=0x1b;chosen[8]=0xff;chosen[9]=0xff;
+            conn.receive(request(seed,15,seq++,gate));
+            conn.receive(request(seed,16,seq++,chosen));
+            const auto active=db.native_birth(account,role);
+            require(active&&conn.release_checked_replay_room(role,active->revision),"R56 release room 0");
+            conn.receive(request(seed,37,seq++,Bytes(16,0)));
+            require(conn.replay_phase()=="noti30_sent","R56 in room 0");
+            const auto before42=c.emitted.size();
+            conn.receive(request(seed,42,seq++,Bytes{}));
+            require(c.emitted.size()==before42+2&&conn.replay_phase()=="ack42_abandon_sent"&&
+                    packet_id(c.emitted[before42])==42&&c.emitted[before42][0]==1&&
+                    packet_id(c.emitted[before42+1])==3&&c.emitted[before42+1][0]==0&&
+                    server_plain(seed,c.emitted[before42+1])[3]==0,"R56 abandon emits ACK42 and town NOTI3(0)");
+            Bytes dest(21);dest[0]=38;
+            const auto before36=c.emitted.size();
+            conn.receive(request(seed,36,seq++,dest));
+            require(c.emitted.size()==before36+3&&conn.replay_phase()=="noti24_sent"&&
+                    packet_id(c.emitted[before36])==36&&c.emitted[before36][0]==1&&
+                    packet_id(c.emitted[before36+1])==23&&c.emitted[before36+1][0]==0&&
+                    packet_id(c.emitted[before36+2])==24&&c.emitted[before36+2][0]==0,"R56 abandon emits ACK36+NOTI23+NOTI24");
+            const auto ua=server_plain(seed,c.emitted[before36+1]);
+            require(ua.size()==16&&gr::detail::u16le(std::span(ua).subspan(10,2))==1096&&
+                    gr::detail::u16le(std::span(ua).subspan(12,2))==207,"R56 abandon NOTI23 uses saved town coords");
+            const auto still=db.native_birth(account,role);
+            require(still&&still->stage==dfo::NativeBirth::Stage::Begun,"R56 abandon does not forge prologue clear");
+        }
+        std::filesystem::remove(abandon_path);
+    }
+    { // Failure delivering the XP snapshot must not strand or duplicate a committed receipt.
+        auto fault_path=path;fault_path+=L".xp-fault";
+        if(std::filesystem::exists(fault_path))throw std::runtime_error("need a fresh XP fault database");
+        dfo::Store db(fault_path);db.enable_native_state();
+        const auto account=db.register_account("replay22","Replay-Test-password9");
+        const auto role=db.create_native_prologue_role(account,"LabSlayer9",7115);
+        db.save_native_position(account,role,38,0,1096,207);
+        auto r=scenario();r.observe_slayer_prologue=true;r.replay_saved_slayer=true;
+        dfo::Store observer(fault_path);
+        for(int pass=0;pass<2;++pass){
+            Captured c;bool during_death=false,committed_before_ack=false,failed_xp=false;
+            ns::NativeSession conn(db,seed,[&](auto frame){
+                if(during_death&&frame[0]==1&&frame[1]==39)
+                    committed_before_ack=observer.replay_experience(account,role)==30;
+                if(during_death&&pass==0&&frame[0]==0&&frame[1]==37){
+                    failed_xp=true;throw std::runtime_error("simulated XP write failure");
+                }
+                c.emitted.emplace_back(frame.begin(),frame.end());
+            },log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            const auto before=c.emitted.size();
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            verify_selection(seed,c.emitted.at(before+3),role,pass==0?0u:30u);
+            verify_skills(seed,c.emitted.at(before+5),true,Bars{Bar{static_cast<unsigned>(pass),2},Bar{}});
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,3,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,4,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(role,pending->revision),"XP test binding");
+            conn.receive(request(seed,37,5,Bytes(16)));
+            if(pass==1)verify_xp(seed,c.emitted.back(),30);
+            const auto initial=c.emitted.size();
+            const Bytes change{0,0,1,255,255,255,255,1,2,3,4,0,0,0,0,0}; // synthetic nonzero suffix
+            if(pass==0){
+                Bytes invalid=change;invalid[3]=0;
+                conn.receive(request(seed,28,6,invalid));
+                require(c.emitted.size()==initial&&observer.replay_slots(account,role)==Bars{},"invalid marker");
+                conn.receive(request(seed,28,7,change));
+                require(c.emitted.size()==initial+1&&observer.replay_slots(account,role)==Bars{Bar{1,2},Bar{}},"S slot saved separately");
+                Bytes ok{1,0,0,1};ok.resize(16);
+                require(c.emitted.back()[0]==1&&packet_id(c.emitted.back())==28&&server_plain(seed,c.emitted.back())==ok,"ACK28 body");
+                conn.receive(request(seed,28,8,change));
+                require(c.emitted.size()==initial+1,"stale source");
+                auto active=*db.native_birth(account,role);
+                require(!db.move_replay_skill(account,role,active,2,1,0,Bar{1,2}),"unknown bank");
+                require(!db.move_replay_skill(account,role,active,0,1,14,Bar{1,2}),"unknown slot");
+                require(!db.move_replay_skill(account,role,active,0,1,1,Bar{1,2}),"no-op");
+                ++active.revision;
+                require(!db.move_replay_skill(account,role,active,0,1,0,Bar{1,2}),"stale attempt");
+            }else{
+                conn.receive(request(seed,28,6,Bytes{0,1,0,255,255,255,255}));
+                require(c.emitted.size()==initial+1&&observer.replay_slots(account,role)==Bars{},"reverse S to A");
+            }
+            Bytes report(125);report[30]=1;during_death=true;
+            const auto n=c.emitted.size();
+            if(pass==0){
+                rejects([&]{conn.receive(request(seed,39,9,report));});
+                require(failed_xp&&conn.closed(),"XP transport failure closes session");
+            }else conn.receive(request(seed,39,7,report));
+            require(committed_before_ack&&c.emitted.size()==n+2&&packet_id(c.emitted.back())==38&&
+                    observer.replay_experience(account,role)==30,"reconnect: visible death, no repeated XP");
+        }
+    }
+    // Independent expected permutation, including empties and both directions.
+    for(unsigned i=0;i<14;++i)for(unsigned j=0;j<14;++j)if(i!=j){
+        for(unsigned a=0;a<=14;++a)for(unsigned b=0;b<=14;++b){
+            Bar before{i,j},after=before;
+            const bool ok=a<14&&b<14&&a!=b&&(a==i||a==j);
+            require(after.move(a,b)==ok,"14-slot acceptance");
+            if(!ok){require(after==before,"no rejected mutation");continue;}
+            for(unsigned k=0;k<14;++k){
+                const unsigned origin=k==a?b:k==b?a:k;
+                const unsigned id=origin==i?46u:origin==j?5u:0u;
+                require(after.skill(k)==id,"14-slot layout");
+            }
+            require(after.move(b,a)&&after==before,"reverse movement");
+        }
+    }
+    {
+        auto p=path;p+=L".bar";
+        if(std::filesystem::exists(p))throw std::runtime_error("bar test requires fresh path");
+        std::int64_t owner=0,actor=0;
+        {
+            dfo::Store db(p);db.enable_native_state();
+            owner=db.register_account("replay22","Replay-Test-password9");
+            actor=db.create_native_prologue_role(owner,"LabSlayer9",7115);
+            db.save_native_position(owner,actor,38,0,1096,207);
+        }
+        bar_fixture_sql(p,"CREATE TABLE replay_7115_upper(role INTEGER,bank INTEGER,slot INTEGER,PRIMARY KEY(role,bank));"
+                          "INSERT INTO replay_7115_upper SELECT id,0,1 FROM characters WHERE name='LabSlayer9';");
+        auto r=scenario();r.observe_slayer_prologue=true;r.replay_saved_slayer=true;
+        const Bars legacy{Bar{1,2},Bar{}},swapped{Bar{2,1},Bar{}};
+        const Bars final_layout{Bar{2,7},Bar{13,2}};
+        {
+            dfo::Store db(p),observer(p);
+            require(observer.replay_slots(owner,actor)==legacy,"R36b legacy S, new D");
+            rejects([&]{observer.replay_slots(owner+1,actor);});
+            Captured c;unsigned acks=0;
+            ns::NativeSession conn(db,seed,[&](auto frame){
+                if(frame[0]==1&&frame[1]==28){
+                    ++acks;
+                    const auto saved=observer.replay_slots(owner,actor);
+                    if(acks==1)require(saved==swapped,"swap persisted before ACK");
+                    if(acks==3){
+                        require(saved==final_layout,"both trees committed before third ACK");
+                        throw std::runtime_error("simulated shortcut ACK failure");
+                    }
+                }
+                c.emitted.emplace_back(frame.begin(),frame.end());
+            },log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            const auto before=c.emitted.size();
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            verify_skills(seed,c.emitted.at(before+5),true,legacy);
+            const Bytes swap{0,1,2,255,255,255,255,1,2,3,4};
+            conn.receive(request(seed,28,3,swap));
+            require(acks==0&&observer.replay_slots(owner,actor)==legacy,"unloaded room rejected");
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,4,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,5,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"bar room binding");
+            conn.receive(request(seed,37,6,Bytes(16)));
+            conn.receive(request(seed,28,7,swap));
+            Bytes ok{1,0,1,2};ok.resize(16);
+            require(acks==1&&server_plain(seed,c.emitted.back())==ok,"occupied swap ACK28");
+            const auto birth=*db.native_birth(owner,actor);
+            require(!db.move_replay_skill(owner,actor,birth,0,1,2,legacy[0]),"outdated bar is stale");
+            conn.receive(request(seed,28,8,Bytes{0,1,7,255,255,255,255}));
+            require(acks==2&&observer.replay_slots(owner,actor)[0]==Bar{2,7},"upper-row move");
+            conn.receive(request(seed,28,9,Bytes{0,1,2,255,255,255,255}));
+            conn.receive(request(seed,28,10,Bytes{0,2,14,255,255,255,255}));
+            require(acks==2,"empty source and out-of-range slot rejected");
+            rejects([&]{conn.receive(request(seed,28,11,Bytes{1,0,13,255,255,255,255}));});
+            require(acks==3&&conn.closed()&&observer.replay_slots(owner,actor)==final_layout,"lost ACK recovery");
+        }
+        {
+            dfo::Store db(p);Captured c;
+            ns::NativeSession restored(db,seed,sink(c),log(c),r);
+            authenticate(restored,seed,"replay22","Replay-Test-password9");
+            const auto before=c.emitted.size();
+            restored.receive(request(seed,4,2,select_slot(0)));
+            verify_skills(seed,c.emitted.at(before+5),true,final_layout);
+            bar_fixture_sql(p,"CREATE TRIGGER abort_swap AFTER UPDATE ON replay_7115_bar "
+                              "BEGIN SELECT RAISE(ABORT,'simulated bar write failure'); END;");
+            const auto birth=*db.native_birth(owner,actor);
+            rejects([&]{db.move_replay_skill(owner,actor,birth,0,2,7,final_layout[0]);});
+            require(db.replay_slots(owner,actor)==final_layout,"failed swap rolled back");
+        }
+    }
+    for(const bool initially_worn:{false,true}){
+        namespace lv=dfo115::native_prologue::bootstrap;
+        static_assert(lv::replay_level(999)==1 && lv::replay_level(1000)==2 && lv::replay_level(2034)==2);
+        namespace prog=dfo115::native_progression;
+        namespace base=dfo115::native_baseline;
+        static_assert(lv::replay_level(2035)==3&&lv::replay_level(3315)==4);
+        static_assert(prog::from_total(1080).within==80&&prog::from_total(1080).required==1035);
+        static_assert(prog::from_total(19472548).level==40);
+        rejects([]{(void)lv::replay_level(-1);});
+        rejects([]{(void)lv::replay_level(19472549);});
+        rejects([]{(void)base::slayer_unadvanced_stats(0);});
+        rejects([]{(void)base::slayer_unadvanced_stats(116);});
+        for(unsigned i=0;i<prog::thresholds.size();++i){
+            const auto t=prog::thresholds[i];
+            require(lv::replay_level(t-1)==i+1,"threshold just below");
+            if(i+1<prog::thresholds.size())require(lv::replay_level(t)==i+2,"threshold exact");
+        }
+        require(dfo115::native_stats::packed(base::slayer_unadvanced_stats(1))==
+                dfo115::native_stats::packed(base::slayer_level1_stats()),"Lv1 unchanged");
+        const auto third=base::slayer_unadvanced_stats(3);
+        require(third.hp==6300&&third.mp==5500&&third.core[0]==1131&&third.core[3]==1089,"no per-level rounding");
+        const auto naked=dfo115::native_item_effects::slayer_town_fixture(2,false);
+        const auto coat=dfo115::native_item_effects::slayer_town_fixture(2,true);
+        require(naked.vitality==107&&naked.physical_defense==535&&naked.maxima.hp==1520&&
+                coat.vitality==108&&coat.physical_defense==577&&coat.maxima.hp==1532&&
+                coat.spirit==103&&coat.magical_defense==515&&coat.maxima.mp==1319,"Lv2 coat projection");
+        rejects([]{(void)lv::solo_experience(1410);});
+        require(lv::solo_experience(1380)[0]==2,"max QA balance");
+        auto p=path;p+=(initially_worn?L".level-worn":L".level");
+        if(std::filesystem::exists(p))throw std::runtime_error("level test requires fresh copy");
+        std::int64_t owner=0,actor=0;
+        {
+            dfo::Store db(p);db.enable_native_state();
+            owner=db.register_account("replay22","Replay-Test-password9");
+            actor=db.create_native_prologue_role(owner,"LabSlayer9",7115);
+            db.save_native_position(owner,actor,38,0,1096,207);
+        }
+        bar_fixture_sql(p,
+            "CREATE TABLE replay_7115_bar(role INTEGER,bank INTEGER,upper_slot INTEGER,hard_slot INTEGER,PRIMARY KEY(role,bank));"
+            "INSERT INTO replay_7115_bar VALUES(1,0,2,7);"
+            "CREATE TABLE replay_7115_xp(role INTEGER,slot INTEGER,revision INTEGER,amount INTEGER,PRIMARY KEY(role,slot));"
+            "INSERT INTO replay_7115_xp VALUES(1,0,1,30),(1,1,1,30),(1,2,1,30);"
+            "CREATE TABLE replay_7115_seed(role INTEGER PRIMARY KEY,amount INTEGER,label TEXT);"
+            "INSERT INTO replay_7115_seed VALUES(1,901,'r38-level-test');");
+        {
+            dfo::Store db(p);
+            rejects([&]{(void)db.replay_experience(owner,actor);});
+        }
+        bar_fixture_sql(p,"UPDATE replay_7115_seed SET amount=900;");
+        if(initially_worn){
+            dfo::Store db(p);
+            db.put_native_inventory(owner,actor,9,10400,0,60);
+            db.equip_native_coat(owner,actor,9);
+        }
+        auto r=scenario();r.observe_slayer_prologue=true;r.replay_saved_slayer=true;
+        // R53: Lv.1 first room, real threshold crossed *after* a room transition.
+        if(initially_worn){
+            auto copy=p;copy+=L".growth53";
+            require(!std::filesystem::exists(p.wstring()+L"-wal")&&
+                    !std::filesystem::exists(p.wstring()+L"-journal")&&
+                    std::filesystem::copy_file(p,copy),"R53 closed 990 fixture");
+            auto live=r;
+            std::int64_t at=100000;
+            live.r41_clock=[&](){return at;};
+            live.replay_rates=dfo::ReplayRates{0,dfo115::room_events::coated_lv2_mp_per_min,0};
+            live.sync_replay=live.map_health=live.battle_tick_log=live.fresh_actors=true;
+            dfo::Store db(copy),observer(copy);
+            auto read=[&](){return observer.native_vitals(owner,actor);};
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),live);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));
+            conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"R53 first room");
+            auto load=[&](){conn.receive(request(seed,37,seq++,Bytes(16)));};
+            auto defeat=[&](byte uid){
+                Bytes report(125);report[0]=uid;report[30]=1;
+                conn.receive(request(seed,39,seq++,report));
+            };
+            auto door=[&](byte x,unsigned hp){
+                Bytes step(160);step[0]=x;step[63]=static_cast<byte>(hp);step[64]=static_cast<byte>(hp>>8);
+                conn.receive(request(seed,45,seq++,step));
+                at+=45000;load();
+            };
+            load();defeat(0);defeat(1);defeat(2);door(1,1309);
+            auto logged54=[&](std::string_view what){
+                return std::count_if(c.journal.begin(),c.journal.end(),[&](const auto& line){
+                    return line.find(what)!=std::string::npos;
+                });
+            };
+            require(logged54("r54_l1_door_hp")==1&&logged54("r54_l1_carry_hp")==1,
+                    "R54 missing Lv1 door HP or room carry");
+            require(logged54("r45b_resolved_hit")==0&&logged54("r46_map_hp")==0,
+                    "R54 checkpoint is neither hit nor Lv2");
+            require(!read()&&observer.replay_experience(owner,actor)==990,"R53 no early Lv2 clock");
+            defeat(3);
+            require(observer.replay_experience(owner,actor)==1020,"R53 threshold");
+            const auto entered=read();
+            defeat(3);require(entered==read(),"R53 duplicate death touched vitals");
+            Bytes ghost{0,5,0,112,23,0x33,0x44,0,1,0,0,5,3,9,0x44,3};
+            conn.receive(request(seed,38,seq++,ghost));
+            const auto paid=read();
+            at+=400;
+            defeat(4);defeat(5);
+            at+=600;door(2,1516);
+            require(entered&&entered->revision==1&&entered->hp==1532&&entered->mp==1319,"R53 missing level actor");
+            require(paid&&paid->hp==1532&&paid->mp==1300,"R53 no immediate skill debit");
+            auto v=read().value();
+            require(v.hp==1516&&v.mp==1300&&v.revision==3,"R53 no heal or free MP on entry");
+            at+=428;conn.settle_due();require(read()==v,"R53 no early point");
+            ++at;conn.settle_due();
+            require(read()->hp==1516&&read()->mp==1301,"R53 fractional recovery across loaded rooms");
+        }
+        for(unsigned pass=0;pass<2;++pass){
+            const unsigned balance=pass?1020u:990u;
+            const byte expected_level=pass?byte{2}:byte{1};
+            dfo::Store db(p),observer(p);
+            require(db.replay_experience(owner,actor)==static_cast<int>(balance),"derived replay balance on open");
+            rejects([&]{(void)db.replay_experience(owner+1,actor);});
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,8,2,Bytes{255,255,2}));
+            const auto list=server_plain(seed,c.emitted.back());
+            constexpr auto name_size=sizeof("LabSlayer9")-1;
+            require(list.at(15+2+4+name_size+3)==expected_level,"Lv on roster");
+            const auto before=c.emitted.size();
+            conn.receive(request(seed,4,3,select_slot(0)));conn.complete_entry();
+            require(server_plain(seed,c.emitted.at(before+2)).at(173+name_size)==expected_level,"Lv on actor");
+            verify_selection(seed,c.emitted.at(before+3),actor,balance);
+            verify_skills(seed,c.emitted.at(before+5),true,Bars{Bar{2,7},Bar{}},expected_level);
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,4,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,5,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"level room binding");
+            conn.receive(request(seed,37,6,Bytes(16)));
+            verify_xp(seed,c.emitted.back(),balance,expected_level);
+            std::uint16_t seq=7;
+            Bytes report(125);report[30]=1;
+            for(byte uid=0;uid<3;++uid){
+                const auto size=c.emitted.size();
+                report[0]=uid;conn.receive(request(seed,39,seq++,report));
+                require(c.emitted.size()==size+2&&packet_id(c.emitted.back())==38,"prior credit never pays twice");
+            }
+            Bytes step(160);step[0]=1;
+            conn.receive(request(seed,45,seq++,step));
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            report[0]=3;
+            const auto gearBefore=observer.equipment(owner,actor);
+            const auto bagBefore=observer.native_inventory(owner,actor);
+            const auto effectStart=c.emitted.size();
+            conn.receive(request(seed,39,seq++,report));
+            require(observer.replay_experience(owner,actor)==1020,"one effective award across restarts");
+            if(!pass){
+                require(c.emitted.size()==effectStart+(initially_worn?6u:5u),"growth refresh missing or extra worn slot update");
+                require(packet_id(c.emitted.at(effectStart))==39&&packet_id(c.emitted.at(effectStart+1))==38,"death frames precede growth");
+                verify_xp(seed,c.emitted.at(effectStart+2),1020,2);
+                verify_selection(seed,c.emitted.at(effectStart+3),actor,1020);
+                verify_skills(seed,c.emitted.at(effectStart+4),true,Bars{Bar{2,7},Bar{}},2);
+                if(initially_worn){
+                    const auto& login=c.emitted.at(before+7);
+                    const auto& last=c.emitted.back();
+                    require(packet_id(login)==14&&packet_id(last)==14&&
+                        server_plain(seed,last)==server_plain(seed,login),"same worn slot as login; no bag grant");
+                }
+            }
+            else require(packet_id(c.emitted.back())==38,"restored award not repeated");
+            conn.receive(request(seed,39,seq++,report));
+            require(packet_id(c.emitted.back())==39&&observer.replay_experience(owner,actor)==1020,"duplicate ignored");
+            require(observer.equipment(owner,actor)==gearBefore&&observer.native_inventory(owner,actor)==bagBefore,
+                    "no write to gear or bag on crossing or duplicate");
+            unsigned refresh=0;
+            for(const auto& event:c.journal)if(event.find("replay_growth_sent")!=std::string::npos)++refresh;
+            require(refresh==(pass?0u:1u),"no duplicate level-up sheet or skill refresh");
+            unsigned crossed=0;
+            for(const auto& event:c.journal)if(event.find("replay_level_up")!=std::string::npos)++crossed;
+            require(crossed==(pass?0u:1u),"threshold once");
+        }
+        // Independent DB only: match all six earned rows in the R38 snapshot.
+        bar_fixture_sql(p,"INSERT INTO replay_7115_xp VALUES(1,4,2,30),(1,5,2,30);");
+        if(!initially_worn){
+            dfo::Store db(p);
+            db.put_native_inventory(owner,actor,9,10400,0,60);
+            db.equip_native_coat(owner,actor,9);
+        }
+        for(int pass=0;pass<2;++pass){
+            dfo::Store db(p);Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            const auto before=c.emitted.size();
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            verify_selection(seed,c.emitted.at(before+3),actor,1080);
+            verify_skills(seed,c.emitted.at(before+5),true,Bars{Bar{2,7},Bar{}},2);
+            require(packet_id(c.emitted.at(before+7))==14,"restore one worn coat");
+            if(!pass){
+                conn.receive(request(seed,19,3,coat_request(false,9)));
+                require(c.journal.back().find("\"hp_max\":1520")!=std::string::npos,"Lv2 unwear baseline");
+                conn.receive(request(seed,19,4,coat_request(true)));
+                require(c.journal.back().find("\"hp_max\":1532")!=std::string::npos,"Lv2 wear once");
+            }
+            require(db.replay_experience(owner,actor)==1080&&db.equipment(owner,actor).size()==1,"no replay grant or gear duplication");
+        }
+        if(!initially_worn)continue;
+        // Separate level-worn DB, deterministic time and no real client.
+        std::int64_t now=10000;
+        r.r41_clock=[&](){return now;};
+        {dfo::Store db(p);db.put_native_inventory(owner,actor,67,1000,2,0);}
+        for(int round=0;round<2;++round){
+            dfo::Store db(p),observer(p);
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            auto use=[&](byte marker,bool accepted){
+                Bytes req{67,0,0,marker,0,0,0,0xe8,3,0,0,0,0,0,0};
+                const auto count=c.emitted.size();
+                require(conn.receive(request(seed,44,seq++,req)),"berry request kept connection");
+                if(!accepted){require(c.emitted.size()==count,"no ACK on refusal");return;}
+                auto expected=dfo115::native_inventory_use::success_ack(
+                    dfo115::native_inventory_use::decode_exact(req));
+                expected.resize(16);
+                require(c.emitted.size()==count+1&&packet_id(c.emitted.back())==44&&
+                    server_plain(seed,c.emitted.back())==expected,"berry ACK body");
+            };
+            use(1,false);
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"berry room");
+            use(2,false);
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            auto hp=[&](){return observer.native_vitals(owner,actor).value();};
+            auto items=[&](){return observer.native_inventory(owner,actor);};
+            const auto birth=db.native_birth(owner,actor).value();
+            require(hp().hp_max==1532&&hp().mp_max==1319,"init using Lv2 gear projection");
+            if(round==0){
+                now=11000;conn.settle_due();
+                use(3,false);
+                require(c.journal.back().find("full_hp")!=std::string::npos&&items().front().data==2,"full HP");
+                auto rev=hp().revision;
+                require(!conn.observe_qa_hp(actor,pending->revision+1,0,rev,1440,1532)&&
+                    !conn.observe_qa_hp(actor,pending->revision,0,rev,1440,1520),"wrong attempt and max");
+                require(conn.observe_qa_hp(actor,pending->revision,0,rev,1440,1532)&&hp().hp==1440,"checked observed loss");
+                rejects([&]{(void)db.damage_replay_actor(owner,actor,birth,rev,92,now);});
+                rejects([&]{(void)db.damage_replay_actor(owner+1,actor,birth,hp().revision,3,now);});
+                require(hp().hp==1440,"stale or foreign damage ignored");
+                use(4,true);
+                require(items().size()==1&&items().front().data==1&&hp().hp==1440,"committed once before heal");
+                use(4,false);require(c.journal.back().find("duplicate")!=std::string::npos,"duplicate without second ACK");
+                now=11500;
+                require(db.refresh_native_recovery(owner,actor,now).hp==1470,"half of 60");
+                use(5,false);
+                now=12100; // leave first recovery unfinished on disconnect
+            }else{
+                require(hp().hp==1500&&items().size()==1&&items().front().data==1,"reopen recovers once");
+                now=20999;conn.settle_due();use(6,false);
+                require(c.journal.back().find("cooldown_active")!=std::string::npos,"one ms before expiry");
+                now=21000;use(7,true);
+                require(items().empty(),"last berry removed");
+                now=22000;conn.settle_due();conn.settle_due();
+                require(hp().hp==1532&&hp().mp==1319,"recovery capped without affecting MP");
+                require(db.damage_replay_actor(owner,actor,birth,hp().revision,12,now).hp==1520,"second hit");
+                require(db.refresh_native_recovery(owner,actor,now+50).hp==1520,"wasted HP never credited later");
+            }
+            require(db.replay_experience(owner,actor)==1080&&db.equipment(owner,actor).size()==1,"berry no XP or gear side effect");
+        }
+        // QA observations must not mutate health, inventory, skills or progression.
+        {
+            now=30000;
+            r.observe_desktop_vitals=true;
+            dfo::Store db(p),observer(p);
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"QA room");
+            require(!conn.qa_scope(),"no telemetry during room entry");
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            require(!conn.qa_scope(),"no samples during initial recovery");
+            now+=1100;conn.settle_due();
+            const auto scope=conn.qa_scope();
+            require(scope.has_value()&&scope->room==0,"QA confined to loaded first room");
+            const auto before=observer.native_vitals(owner,actor).value();
+            const auto out=c.emitted.size(),entries=c.journal.size();
+            auto sample=[&](int h,int m){now+=90;return conn.sample_qa(*scope,now,h,1532,m,1319);};
+            auto other=*scope;++other.attempt;
+            require(!conn.sample_qa(other,now,1520,1532,1319,1319),"reject stale attempt");
+            other=*scope;++other.room;
+            require(!conn.sample_qa(other,now,1520,1532,1319,1319),"reject unrelated room");
+            require(!conn.sample_qa(*scope,now-501,1520,1532,1319,1319)&&
+                !conn.sample_qa(*scope,now+1,1520,1532,1319,1319),"reject delayed/future");
+            require(!conn.sample_qa(*scope,now,1520,1520,1319,1319),"reject incorrect maxima");
+            require(!sample(0,1319)&&!sample(1550,1319)&&!sample(1520,1320)&&!sample(1520,-1),"invalid readings");
+            require(!sample(1520,1319)&&!conn.sample_qa(*scope,now,1520,1532,1319,1319)&&sample(1520,1319),
+                "two distinct samples required");
+            require(c.journal.back().find("r42_vitals_baseline")!=std::string::npos,"QA initial pair");
+            require(!sample(1520,1319)&&!sample(1510,1319)&&!sample(1520,1319),"dedup and transient filtering");
+            require(!sample(1520,1300)&&sample(1520,1300)&&
+                c.journal.back().find("\"delta_mp\":-19")!=std::string::npos,"MP only");
+            require(!sample(1513,1300)&&sample(1513,1300)&&
+                c.journal.back().find("\"delta_hp\":-7")!=std::string::npos,"HP only");
+            require(!sample(1520,1319)&&sample(1520,1319)&&!sample(1520,1319),"recovery and duplicate");
+            require(c.journal.size()==entries+4&&c.emitted.size()==out,"only four log records; no network messages");
+            require(!conn.observe_qa_hp(actor,scope->attempt,0,before.revision,1440,1532),"manual change disabled");
+            const auto after=observer.native_vitals(owner,actor).value();
+            require(before.hp==after.hp&&before.mp==after.mp&&before.revision==after.revision&&
+                observer.replay_experience(owner,actor)==1080&&observer.equipment(owner,actor).size()==1&&
+                observer.native_inventory(owner,actor).empty(),"read-only comparison");
+        }
+        // Explicit synthetic values: exercise the authoritative path without
+        // inferring costs, packet semantics or regeneration rates from the UI.
+        {
+            r.observe_desktop_vitals=false;
+            r.replay_rates=dfo::ReplayRates{60,120};
+            r.battle_tick_log=true;
+            now=60000;
+            dfo::Store db(p),observer(p);
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"QA room");
+            require(!conn.qa_scope(),"no telemetry during room entry");
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            using K=dfo::ReplayBattle::Kind;
+            const auto packets=c.emitted.size();
+            auto hp=[&](){return observer.native_vitals(owner,actor).value();};
+            const auto baseline=hp();
+            require(baseline.hp==1520&&baseline.mp==1319,"battle initial HP/MP");
+            auto apply=[&](K kind,std::int64_t seq,std::int64_t amount){
+                return conn.resolve_battle(pending->revision,0,{kind,seq,amount});
+            };
+            auto invalid=[&](auto&& f){
+                try{f();}catch(const dfo::BattleRejected&){return;}
+                throw std::runtime_error("unexpected battle acceptance");
+            };
+            invalid([&]{conn.resolve_battle(pending->revision,1,{K::Hit,1,2});});
+            invalid([&]{conn.resolve_battle(pending->revision-1,0,{K::Hit,1,2});});
+            invalid([&]{apply(K::Enter,0,0);});
+            invalid([&]{apply(K::Cast,1,0);});
+            require(!conn.observe_qa_hp(actor,pending->revision,0,baseline.revision,1400,1532),"manual disabled");
+            require(apply(K::Cast,1,31).vitals.mp==1288,"trusted cost");
+            invalid([&]{apply(K::Cast,1,31);});
+            invalid([&]{apply(K::Hit,3,16);});
+            require(apply(K::Hit,2,16).vitals.hp==1504,"trusted hit");
+            now+=1000;conn.settle_due();
+            require(hp().hp==1505&&hp().mp==1290,"timer updates both");
+            const auto entry=c.journal.back();
+            require(entry.find("r43b_db_tick")!=std::string::npos&&
+                    entry.find("\"hp\":1505")!=std::string::npos&&
+                    entry.find("\"mp\":1290")!=std::string::npos&&
+                    entry.find("\"room\":0")!=std::string::npos,"battle log reflects stored values");
+            const auto rows_before=c.journal.size();
+            conn.settle_due();
+            require(c.journal.size()==rows_before,"same clock no second tick");
+            const auto denied=apply(K::Cast,3,1319);
+            require(denied.state==dfo::BattleResult::State::InsufficientMP&&hp().mp==1290,"insufficient MP");
+            invalid([&]{apply(K::Cast,3,1);});
+            require(c.emitted.size()==packets,"no unverified notifications");
+            conn.close();
+            now+=2000;conn.settle_due();
+            invalid([&]{apply(K::Hit,4,50);});
+            require(hp().hp==1505&&hp().mp==1290,"no offline ticks");
+        }
+        {
+            now+=90000;
+            dfo::Store db(p),observer(p);
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"QA room");
+            require(!conn.qa_scope(),"no telemetry during room entry");
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            const auto saved=observer.native_vitals(owner,actor).value();
+            require(saved.hp==1505&&saved.mp==1290,"relogin no free heal or mana");
+            require(observer.replay_experience(owner,actor)==1080&&observer.equipment(owner,actor).size()==1,"relogin profile");
+        }
+        {
+            namespace bo=dfo115::battle_observation;
+            {
+            namespace re=dfo115::room_events;
+            Bytes fields{0,5,0,17,0,0x55,0x11,0,1,0,0,0,0,0,0,18};
+            const auto parsed45=re::cast(38,29,fields);
+            require(parsed45&&parsed45->skill==5&&parsed45->value3==17&&parsed45->rank==1&&parsed45->actor==0,"unaligned word, not 1280");
+            fields[1]=46;fields[3]=0;fields[15]=0xff;
+            require(re::cast(38,29,fields)->skill==46&&re::cast(38,29,fields)->value3==0,"free upper");
+            require(!re::cast(39,29,fields)&&!re::cast(48,29,fields)&&!re::cast(585,29,fields)&&
+                !re::cast(38,21,fields)&&!re::cast(38,29,Bytes(15)),"no alternate field shape");
+            fields[2]=1;
+            require(re::describe(*re::cast(38,29,fields))==R"("supported":false)","unsupported skill");
+            }
+            require(bo::shape(38,29)&&!bo::shape(48,21)&&!bo::shape(38,21)&&!bo::shape(39,29),"only approved shape");
+            require(bo::numeric_candidates(Bytes(16)).compare("[]")==0,"no zero leakage");
+            bool bad_size=false;
+            try{(void)bo::numeric_candidates(Bytes(8));}catch(const std::invalid_argument&){bad_size=true;}
+            require(bad_size,"reject unexpected sample shape");
+            r.battle_control=true;
+            bool bad_rates=false;
+            try{r.validate();}catch(const std::runtime_error&){bad_rates=true;}
+            require(bad_rates,"no synthetic regen during control");
+            r.replay_rates=dfo::ReplayRates{};
+            now+=90000;
+            dfo::Store db(p),observer(p);
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"QA room");
+            require(!conn.qa_scope(),"no telemetry during room entry");
+            const Bytes sample{0,0,0,0,0,0,0x15,5,0xff,0xff,0,0,0,0,0,0};
+            conn.receive(request(seed,38,seq++,sample));
+            require(c.journal.back().find("post_login_unhandled")!=std::string::npos,"before room load");
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            const auto initial=observer.native_vitals(owner,actor).value();
+            const auto outgoing=c.emitted.size();
+            conn.receive(request(seed,38,seq++,sample));
+            require(c.journal.back().find("r44_checked")!=std::string::npos&&
+                c.journal.back().find("\"position\":6,\"number\":1301")!=std::string::npos&&
+                c.journal.back().find("65535")==std::string::npos,"numeric control only");
+            conn.receive(request(seed,38,seq++,sample));
+            conn.receive(request(seed,38,seq++,Bytes(8)));
+            require(c.journal.back().find("r44_metadata")!=std::string::npos,"unexpected size metadata only");
+            now+=30000;conn.settle_due();
+            require(observer.native_vitals(owner,actor).value()==initial&&c.emitted.size()==outgoing,
+                    "no control-triggered writes, recovery, or output");
+        }
+
+        // Same rate as the isolated model. Verify fractional carry, no
+        // banked time at full MP, exact cap, and no false damage.
+        {
+            r.battle_control=false;
+            r.sync_replay=true;
+            r.map_health=true;
+            r.battle_tick_log=true;
+            static_assert(dfo115::room_events::coated_lv2_mp_per_min==42);
+            r.replay_rates=dfo::ReplayRates{0,dfo115::room_events::coated_lv2_mp_per_min};
+            now+=200000;
+            dfo::Store db(p),observer(p);
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"sync scope");
+            auto readback=[&](){return observer.native_vitals(owner,actor).value();};
+            Bytes ghost{0,5,0,112,23,0x33,0x44,0,1,0,0,5,3,9,0x44,3};
+            Bytes upper45{0,46,0,208,7,0x77,0x44,0,1,0,0,0,0,0,0,0};
+            const auto start45=readback();
+            conn.receive(request(seed,38,seq++,ghost));
+            require(readback()==start45,"cast before load is not a debit");
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            const auto initial=readback();
+            const auto outgoing=c.emitted.size();
+            require(initial.mp>19&&initial.hp>20,"live fixture");
+            for(const auto ix: {0u,1u,2u,3u,4u,7u,8u,9u,10u}){
+                Bytes bad=ghost; bad[ix]^=1;
+                conn.receive(request(seed,38,seq++,bad));
+                require(readback()==initial,"invalid cast shape");
+            }
+            // Unsupported encodings stay unsupported. Check the same routing
+            // predicate without asking the synthetic encoder to invent a wire form.
+            require(!dfo115::room_events::cast(48,21,Bytes(8))&&
+                    !dfo115::room_events::cast(585,53,Bytes(40)),"metadata never a cast");
+            conn.receive(request(seed,38,seq++,upper45));
+            require(readback()==initial&&c.emitted.size()==outgoing,"no debit for upper or metadata");
+            conn.receive(request(seed,38,seq++,ghost));
+            const auto paid=readback();
+            require(paid.mp==initial.mp-19&&paid.hp==initial.hp&&paid.revision==initial.revision+1,
+                    "checked Ghost debited once");
+            // A second report is not necessarily a second legal skill use.
+            conn.receive(request(seed,38,seq++,ghost));
+            require(readback()==paid,"R48: second Ghost report before cooldown charged again");
+            Bytes defeat(125);defeat[30]=1;
+            conn.receive(request(seed,39,seq++,defeat));
+            require(readback()==paid&&c.emitted.size()>outgoing,"monster death never damages player");
+            conn.receive(request(seed,39,seq++,defeat));
+            require(readback()==paid,"repeated kill never changes vitals");
+            using Hit=ns::NativeSession::ResolvedHit;
+            const auto ver=pending->revision;
+            auto denied=[&](Hit event){
+                const auto was=readback();bool rejected=false;
+                try{(void)conn.resolve_monster_hit(event);}
+                catch(const dfo::BattleRejected&){rejected=true;}
+                require(rejected&&readback()==was,"reject unproven or stale hit without mutation");
+            };
+            denied({ver,actor,0,0,1,7}); // already dead
+            denied({ver,actor,0,99,1,7}); // never spawned
+            denied({ver+1,actor,0,1,1,7});
+            denied({ver,actor+1,0,1,1,7});
+            denied({ver,actor,1,1,1,7});
+            denied({ver,actor,0,1,2,7});
+            denied({ver,actor,0,1,1,0});
+            denied({ver,actor,0,1,1,9000});
+            const auto hit45=conn.resolve_monster_hit({ver,actor,0,1,1,7});
+            require(hit45.vitals.hp==initial.hp-7&&hit45.vitals.mp==paid.mp,"resolved hit distinct from kill");
+            denied({ver,actor,0,1,1,7}); // duplicate ordinal
+            now+=1000;conn.settle_due();
+            require(readback()==hit45.vitals,"fraction carried instead of rounded up");
+            now+=428;conn.settle_due();
+            require(readback()==hit45.vitals,"no premature point at 1428 ms");
+            ++now;conn.settle_due();
+            require(readback().mp==paid.mp+1&&readback().hp==hit45.vitals.hp,"deadline at 1429 ms after cast");
+            now+=571;conn.settle_due();
+            require(readback().mp==paid.mp+1&&readback().hp==hit45.vitals.hp,"passive tick separate from hit");
+            // The previous session deliberately left the character below full.
+            const auto gap45=paid.mp_max-paid.mp;
+            require(gap45>3,"room has a mana deficit");
+            const auto until_cap=(gap45*60000+41)/42;
+            now+=until_cap-2001;conn.settle_due();
+            require(readback().mp==paid.mp_max-1,"one millisecond before cap");
+            ++now;conn.settle_due();
+            const auto restored45=readback();
+            require(restored45.mp==restored45.mp_max&&restored45.hp==hit45.vitals.hp,"cap and zero HP rate");
+            conn.receive(request(seed,38,seq++,ghost));
+            require(readback().mp==restored45.mp-19,"second ghost after recovery");
+            // The original untrusted body is reached only after the normal
+            // integrity and room transitions. Marker bytes are not health.
+            Bytes cross(160);cross[0]=1;cross[62]=0x99;cross[67]=0x66;
+            cross[63]=0xc4;cross[64]=5; // synthetic net HP 1476
+            require(dfo115::room_events::door_hp(cross)==1476u,"checked map exit field");
+            for(const auto ix:{0u,1u,10u,65u,66u,159u}){
+                Bytes invalid=cross;invalid[ix]=0xff;
+                require(!dfo115::room_events::door_hp(invalid),"invalid checkpoint layout or range");
+            }
+            for(const auto n:{0u,11u,63u,64u,66u,67u,159u,161u}){
+                Bytes malformed=cross;malformed.resize(n);
+                require(!dfo115::room_events::door_hp(malformed),"checkpoint extent");
+            }
+            const auto left=readback();
+            conn.receive(request(seed,45,seq++,cross));
+            require(readback()==left,"no HP from early door");
+            for(byte uid=1;uid<3;++uid){
+                defeat[0]=uid;conn.receive(request(seed,39,seq++,defeat));
+                require(readback()==left,"kill is not a player damage source");
+            }
+            conn.receive(request(seed,45,seq++,cross));
+            const auto door=readback();
+            require(door.hp==1476&&door.mp==left.mp&&door.revision==left.revision+1,
+                    "first authorized room HP checkpoint");
+            cross[63]=2;cross[64]=0;
+            conn.receive(request(seed,45,seq++,cross));
+            require(readback()==door,"stale map cannot rewrite HP");
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            require(readback()==door,"next room retains the corrected current value");
+            conn.receive(request(seed,38,seq++,upper45));
+            require(readback()==door,"upper after map load");
+            conn.receive(request(seed,38,seq++,ghost));
+            require(readback()==door,"door must not clear Ghost cooldown");
+            bool blocked45=false;
+            try{conn.receive(request(seed,38,static_cast<std::uint16_t>(seq-1),ghost));}
+            catch(const std::exception&){blocked45=true;}
+            require(blocked45&&conn.closed()&&readback()==door,"duplicate sequence cannot debit");
+        }
+
+        // R52: another actor, not a door within the same run.
+        {
+            now+=100000;
+            // Other offline suites consume the uncompleted 1080 XP fixture.
+            // All earlier Stores are closed before cloning its clean main file.
+            auto solo=p;solo+=L".fresh52";
+            require(!std::filesystem::exists(p.wstring()+L"-wal")&&
+                    !std::filesystem::exists(p.wstring()+L"-journal")&&
+                    std::filesystem::copy_file(p,solo),"R52 closed fixture copy");
+            dfo::Store db(solo),observer(solo);
+            Captured c;
+            auto active=r;active.fresh_actors=true;
+            ns::NativeSession conn(db,seed,sink(c),log(c),active);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));
+            conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"R52 release");
+            auto readback=[&](){return observer.native_vitals(owner,actor).value();};
+            const auto prior=readback();
+            require(prior.hp==1476&&prior.mp==1300,"R52 selection must not restore prior actor");
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            const auto base=readback();
+            require(base.hp==1532&&base.mp==1319,"R52 loaded new actor retained obsolete resources");
+            require(base.revision==prior.revision+1,"R52 exactly one actor revision");
+            Bytes ghost{0,5,0,112,23,0x33,0x44,0,1,0,0,5,3,9,0x44,3};
+            conn.receive(request(seed,38,seq++,ghost));
+            require(readback().mp==1300,"R52 first skill spends 19");
+            now+=400;
+            (void)conn.resolve_monster_hit({pending->revision,actor,0,0,1,16});
+            const auto hurt=readback();
+            require(hurt.hp==1516&&hurt.mp==1300,"R52 controlled contact only");
+            Bytes defeat(125);defeat[30]=1;
+            for(byte uid=0;uid<3;++uid){
+                defeat[0]=uid;conn.receive(request(seed,39,seq++,defeat));
+            }
+            require(readback()==hurt,"R52 monster defeats are not contact");
+            Bytes cross(160);cross[0]=1;cross[63]=236;cross[64]=5; // 1516, an absolute, NOT a second loss
+            now+=600;conn.receive(request(seed,45,seq++,cross));
+            now+=45000;conn.receive(request(seed,37,seq++,Bytes(16)));
+            require(readback()==hurt,"R52 door or load must not create a new actor");
+            now+=428;conn.settle_due();require(readback()==hurt,"R52 early MP");
+            ++now;conn.settle_due();require(readback().hp==1516&&readback().mp==1301,"R52 fractional MP across door");
+        }
+        // Check clocks across normal or ignored door readings, without idle ticks.
+        for(int variant=0;variant<3;++variant){
+            now+=100000;
+            // Other offline suites consume the uncompleted 1080 XP fixture.
+            // All earlier Stores are closed before cloning its clean main file.
+            auto solo=p;solo+=L".pulse"+std::to_wstring(variant);
+            require(!std::filesystem::exists(p.wstring()+L"-wal")&&
+                    !std::filesystem::exists(p.wstring()+L"-journal")&&
+                    std::filesystem::copy_file(p,solo),"R51 closed fixture copy");
+            dfo::Store db(solo),observer(solo);
+            db.put_native_inventory(owner,actor,67,1000,1,0);
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));
+            conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"R51 release");
+            auto readback=[&](){return observer.native_vitals(owner,actor).value();};
+            conn.receive(request(seed,37,seq++,Bytes(16)));
+            const auto base=readback();const auto t0=now;
+            Bytes ghost{0,5,0,112,23,0x33,0x44,0,1,0,0,5,3,9,0x44,3};
+            conn.receive(request(seed,38,seq++,ghost));
+            now+=429;
+            (void)conn.resolve_monster_hit({pending->revision,actor,0,0,1,80});
+            Bytes req{67,0,0,8,0,0,0,0xe8,3,0,0,0,0,0,0};
+            conn.receive(request(seed,44,seq++,req));
+            require(packet_id(c.emitted.back())==44&&db.native_inventory(owner,actor).empty(),"R51 consume");
+            require(conn.idle_budget_ms()==17,"R51b first item deadline");
+            now+=16;require(conn.idle_budget_ms()==1,"R51b due next millisecond");
+            conn.settle_due();require(readback().hp==base.hp-80,"R51 no early HP");
+            ++now;conn.settle_due();require(readback().hp==base.hp-79,"R51 first pulse HP");
+            require(conn.idle_budget_ms()==17,"R51b next item deadline");
+            Bytes defeat(125);defeat[30]=1;
+            for(byte uid=0;uid<3;++uid){
+                defeat[0]=uid;conn.receive(request(seed,39,seq++,defeat));
+            }
+            require(readback().hp==base.hp-79,"R51 defeats never damage actor");
+            // Same tick: (0) valid, (1) 1ms too soon, (2) impossible increase.
+            now=t0+(variant==1?1428:1429);Bytes cross(160);cross[0]=1;
+            const auto observed=variant==2?base.hp_max:base.hp-27;
+            cross[63]=static_cast<byte>(observed);cross[64]=static_cast<byte>(observed>>8);
+            conn.receive(request(seed,45,seq++,cross));
+            const auto expected_mp=base.mp-19+(variant==1?0:1);
+            require(readback().hp==base.hp-(variant==0?27:variant==1?21:20),"R51 checkpoint guard");
+            require(readback().mp==expected_mp,"R51 concurrent MP");
+            require(conn.idle_budget_ms()==50,"R51b no combat wake while loading");
+            now+=9000;conn.receive(request(seed,37,seq++,Bytes(16)));
+            require(readback().hp==base.hp-(variant==0?27:20),"R51 load HP");
+            require(readback().mp==expected_mp,"R51 no MP for loading");
+        }
+        // R49: no door leaves the boss room. A result may reconcile the
+        // two current values, but it cannot kill, reward or clear by itself.
+        // The final slice of active time belongs to the server. Test both
+        // sides of a fractional tick boundary and a delayed result.
+        for(int timing=0;timing!=4;++timing){
+            now+=100000;
+            // Other offline suites consume the uncompleted 1080 XP fixture.
+            // All earlier Stores are closed before cloning its clean main file.
+            auto solo=p;solo+=L".result";
+            if(timing)solo+=std::to_wstring(timing);
+            require(!std::filesystem::exists(p.wstring()+L"-wal")&&
+                    !std::filesystem::exists(p.wstring()+L"-journal")&&
+                    std::filesystem::copy_file(p,solo),"R49 closed fixture copy");
+            dfo::Store db(solo),observer(solo);
+            Captured c;
+            ns::NativeSession conn(db,seed,sink(c),log(c),r);
+            authenticate(conn,seed,"replay22","Replay-Test-password9");
+            conn.receive(request(seed,4,2,select_slot(0)));conn.complete_entry();
+            std::uint16_t seq=3;
+            Bytes chosen(26);chosen[0]=0xcb;chosen[1]=0x1b;
+            conn.receive(request(seed,15,seq++,Bytes{0xcb,0x1b,0,0}));
+            conn.receive(request(seed,16,seq++,chosen));
+            const auto pending=conn.pending_replay_room();
+            require(pending&&conn.release_checked_replay_room(actor,pending->revision),"R49 release");
+            auto readback=[&](){return observer.native_vitals(owner,actor).value();};
+            Bytes step(160),defeat(125),end(128);
+            const auto put=[&](Bytes& body,unsigned i,std::int64_t value){
+                for(unsigned j=0;j<4;++j)body.at(i+j)=static_cast<byte>((value>>(8*j))&255);
+            };
+            defeat[30]=1;
+            for(byte x=0;x<4;++x){
+                if(x){
+                    step[0]=x;put(step,63,readback().hp);
+                    conn.receive(request(seed,45,seq++,step));
+                }
+                conn.receive(request(seed,37,seq++,Bytes(16)));
+                const auto before=readback();
+                for(byte uid=std::array<byte,4>{0,3,6,11}[x];uid<std::array<byte,4>{3,6,11,16}[x];++uid){
+                    defeat[0]=uid;conn.receive(request(seed,39,seq++,defeat));
+                }
+                require(readback()==before,"R49 kill stream altered player vitals");
+            }
+            const auto before=readback();
+            require(before.hp>8&&before.mp>20,"R49 baseline");
+            const auto observed_hp=before.hp-8,observed_mp=before.mp-3;
+            end[3]=1;end[87]=0x7f;end[104]=0x55;
+            put(end,88,observed_hp);put(end,92,observed_mp);
+            put(end,96,before.hp_max);put(end,100,before.mp_max);
+            namespace result_reader=dfo115::room_events;
+            auto decoded=result_reader::solo_result(end);
+            require(decoded&&decoded->hp==observed_hp&&decoded->mp==observed_mp,"R49 field pairing");
+            for(auto n:{0u,3u,88u,101u,104u,127u,129u}){
+                auto other=end;other.resize(n);
+                require(!result_reader::solo_result(other),"R49 wrong extent");
+            }
+            for(auto i:{0u,3u,90u,95u,96u,99u,100u,103u}){
+                auto other=end;other[i]=0xff;
+                require(!result_reader::solo_result(other),"R49 malformed result");
+            }
+            auto empty=end;put(empty,88,0);
+            require(!result_reader::solo_result(empty),"R49 unsupported dead state");
+            put(empty,88,1);put(empty,92,0);
+            require(result_reader::solo_result(empty).has_value(),"R49 valid empty mana");
+
+            conn.receive(request(seed,46,seq++,end));
+            require(readback()==before&&conn.replay_phase()=="noti30_sent","R49 premature result");
+            if(timing){
+                require(before.mp==1300,"R55 expected existing deficit");
+                now+=timing==2?1428:1429;
+                // Cases 1 and 2 carry plausible but unusable measurements;
+                // case 3 carries maxima and cannot increase either resource.
+                if(timing<3)end[3]=0;
+                else{put(end,88,before.hp_max);put(end,92,before.mp_max);}
+            }
+            {
+                Bytes raw(13);
+                raw[0]=1;raw[1]=0xdb;raw[2]=1;raw[3]=13;
+                raw[11]=static_cast<byte>(seq);raw[12]=static_cast<byte>(seq>>8);++seq;
+                raw[7]=dfo115::game_preface::checksum(std::span<const byte>(raw).subspan(11,2));
+                conn.receive(gr::parse_frame(raw));
+            }
+            require(conn.replay_phase()=="noti31_sent","R49 clear eligibility");
+            if(timing){
+                require(readback()==before,"R55 clear notification mutated vitals");
+                now+=9000;conn.settle_due();
+                require(readback()==before,"R55 result wait leaked into combat");
+            }
+            conn.receive(request(seed,46,seq++,end));
+            const auto cleared=observer.native_birth(owner,actor);
+            require(cleared&&cleared->stage==dfo::NativeBirth::Stage::Completed,"R49 clear missing");
+            const auto after=readback();
+            if(timing){
+                auto want=before;
+                if(timing!=2){++want.mp;++want.revision;}
+                require(after==want,"R55 final active time lost or result wait credited");
+            }else{
+                require(after.hp==observed_hp&&after.mp==observed_mp&&after.revision==before.revision+1,
+                        "R49: verified solo clear lost final HP and MP");
+            }
+            put(end,88,1);put(end,92,0);
+            conn.receive(request(seed,46,seq++,end));
+            require(readback()==after,"R49 duplicate result");
+            dfo::Store reopened(solo);
+            require(reopened.native_vitals(owner,actor)==after&&reopened.native_birth(owner,actor)==cleared,
+                    "R49 reopen after result");
+            conn.receive(request(seed,42,seq++,Bytes{}));
+            Bytes destination(21);destination[0]=38;
+            conn.receive(request(seed,36,seq++,destination));
+            require(readback()==after&&observer.native_position(owner,actor)->x==1677&&
+                    observer.native_position(owner,actor)->y==222,"R49 town return");
+            // A same-session return does not reinitialize the actor. Only the
+            // subsequent login batch followed by successful entry is in scope.
+            const auto final_position=observer.native_position(owner,actor);
+            const auto final_bar=observer.replay_slots(owner,actor);
+            const auto final_xp=observer.replay_experience(owner,actor);
+            for(int pass=0;pass<2;++pass){
+                dfo::Store cold(solo);
+                Captured rejoin;
+                ns::NativeSession next(cold,seed,sink(rejoin),log(rejoin),r);
+                authenticate(next,seed,"replay22","Replay-Test-password9");
+                const auto at_select=readback();
+                require(next.receive(request(seed,4,2,select_slot(0)))&&next.position()&&
+                        readback()==at_select,"R50 no mutation on select alone");
+                require(next.complete_entry()&&!next.complete_entry(),"R50 completion idempotent");
+                auto expected=after;
+                // A clock-only clear is not a sealed measurement. It cannot
+                // satisfy the separate eligibility check for a town refill.
+                if(timing==0||timing==3){
+                    expected.hp=after.hp_max;expected.mp=after.mp_max;++expected.revision;
+                }
+                require(readback()==expected,"R55 town refill eligibility");
+                require(observer.native_birth(owner,actor)==cleared&&
+                        observer.native_position(owner,actor).value().revision==final_position.value().revision&&
+                        observer.replay_experience(owner,actor)==final_xp&&
+                        observer.replay_slots(owner,actor)==final_bar,"R50 unrelated progress changed");
+            }
+
+        }
+    }
     for(const auto& event:all_journals){require(event.find("local-Test-password9")==std::string::npos&&event.find("plain_hex")==std::string::npos,"journal credential exclusion");}
-    std::cout<<"{\"self_test\":true,\"real_sqlite_auth\":true,\"roster_ownership\":true,\"create_role\":true,\"select_existing_role\":true,\"persistent_coordinate_restore\":true,\"movement_map_bounds\":true,\"tutorial_committed_before_ack\":true,\"motion623_decode_only\":true,\"explicit124_only\":true,\"wrong_password_rejected\":true,\"sequence_replay_rejected\":true,\"checksum_failure_poisoned\":true,\"metadata_forgery_rejected\":true,\"emit_failure_poisoned\":true,\"network_operations\":false,\"target_execution\":false,\"native_client_acceptance\":false}\n";
+    std::cout<<"{\"self_test\":true,\"map_hp_checkpoint\":true,\"paired_result_vitals\":true,\"town_reentry\":true,\"final_clock\":true,\"overlap_clock\":true,\"poll_budget\":true,\"fresh_vs_door\":true,\"real_sqlite_auth\":true,\"roster_ownership\":true,\"create_role\":true,\"select_existing_role\":true,\"persistent_coordinate_restore\":true,\"movement_map_bounds\":true,\"tutorial_committed_before_ack\":true,\"motion623_decode_only\":true,\"explicit124_only\":true,\"wrong_password_rejected\":true,\"sequence_replay_rejected\":true,\"checksum_failure_poisoned\":true,\"metadata_forgery_rejected\":true,\"emit_failure_poisoned\":true,\"network_operations\":false,\"target_execution\":false,\"native_client_acceptance\":false}\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
 

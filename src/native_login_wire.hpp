@@ -5,6 +5,7 @@
 #include "cast5.hpp"
 #include "rc6.hpp"
 #include "skipjack.hpp"
+#include "kasumi.hpp"
 #include "noekeon.hpp"
 #include "channel_wire.hpp"
 #include "multi2.hpp"
@@ -34,22 +35,23 @@ inline void xtea_encrypt(std::span<const byte> key, std::span<const byte> in, st
 }
 inline Bytes crypt(std::span<const byte> seed,std::uint16_t id,std::span<const byte> input,bool encrypt){
     game_preface::validate_seed(seed);
-    // Original 2.38.8.22 dispatch uses id % 14; CMD44 shares the previously
-    // verified CMD2 slot, not a new key. Its ACK is not enabled in the session.
-    const bool rc6_slot2=id==2 || id==16 || id==30 || id==44;
-    // Admission is checked separately by NativeSession. No implicit support
-    // for unrelated commands with the same remainder.
-    const bool xor_slot10=id==24 || id==38;
-    const bool combat_slot11=id==2377 || id==39;
-    const bool twofish_slot3=id==143 || id==3 || id==45 || id==31;
-    const bool cast5_slot1=id==1 || id==15 || id==29;
-    const bool xtea_slot0=id==1554 || id==14 || id==28 || id==42;
-    const bool aes_slot4=id==4 || id==46;
-    const bool blowfish_slot7=id==7 || id==35 || id==623;
-    const bool le_slot8=id==8 || id==848 || id==36;
-    const bool multi2_slot13=id==433 || id==13 || id==27;
-    if(!xtea_slot0 && !cast5_slot1 && !multi2_slot13 && !rc6_slot2 && !xor_slot10 && !combat_slot11 && !twofish_slot3 && id!=37 && !le_slot8 && !blowfish_slot7 && id!=5 && id!=684 && !aes_slot4 && id!=124 && id!=2826 && id!=19)throw std::runtime_error("unsupported native opcode");
-    const std::size_t align=xtea_slot0 || rc6_slot2 || id==37 || id==684 || id==124 || id==2826 || aes_slot4 || twofish_slot3?16:xor_slot10?4:8;
+    // Original 2.38.8.22 dispatch uses id % 14 across all 14 cipher slots (0..13).
+    const unsigned slot = static_cast<unsigned>(id) % 14u;
+    const bool xtea_slot0 = slot == 0;
+    const bool cast5_slot1 = slot == 1;
+    const bool rc6_slot2 = slot == 2;
+    const bool twofish_slot3 = slot == 3;
+    const bool aes_slot4 = slot == 4;
+    const bool skipjack_slot5 = slot == 5;
+    const bool kasumi_slot6 = slot == 6;
+    const bool blowfish_slot7 = slot == 7;
+    const bool le_slot8 = slot == 8;
+    const bool area_slot9 = slot == 9;
+    const bool xor_slot10 = slot == 10;
+    const bool combat_slot11 = slot == 11;
+    const bool noekeon_slot12 = slot == 12;
+    const bool multi2_slot13 = slot == 13;
+    const std::size_t align = (xtea_slot0 || rc6_slot2 || area_slot9 || noekeon_slot12 || aes_slot4 || twofish_slot3) ? 16 : (xor_slot10 ? 4 : 8);
     if(input.size()>65536 || (!encrypt && input.size()%align))
         throw std::runtime_error("native login payload bounds");
     Bytes plain(input.begin(),input.end());
@@ -64,7 +66,7 @@ inline Bytes crypt(std::span<const byte> seed,std::uint16_t id,std::span<const b
         if(status<0 || written!=out.size())throw std::runtime_error("native AES operation failed");
         return out;
     }
-    const std::size_t block=rc6_slot2 || id==37 || id==684 || id==124 || id==2826 || twofish_slot3?16:xor_slot10?4:8;
+    const std::size_t block = (rc6_slot2 || area_slot9 || noekeon_slot12 || twofish_slot3) ? 16 : (xor_slot10 ? 4 : 8);
     for(std::size_t i=0;i<plain.size();i+=block){
         const auto src=std::span<const byte>(plain).subspan(i,block);
         const auto dst=std::span<byte>(out).subspan(i,block);
@@ -77,11 +79,17 @@ inline Bytes crypt(std::span<const byte> seed,std::uint16_t id,std::span<const b
         }else if(rc6_slot2){
             const rc6::Cipher c(seed.subspan(32,60));
             if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
-        }else if(id==37){
+        }else if(area_slot9){
             const area::Cipher c(seed.subspan(238,16));
             if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
         }else if(twofish_slot3){
             const twofish::Cipher c(seed.subspan(92,32));
+            if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
+        }else if(skipjack_slot5){
+            const skipjack::Cipher c(seed.subspan(140,10));
+            if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
+        }else if(kasumi_slot6){
+            const kasumi::Cipher c(seed.subspan(150,16));
             if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
         }else if(blowfish_slot7){
             const blowfish::Cipher c(seed.subspan(166,56));
@@ -89,10 +97,7 @@ inline Bytes crypt(std::span<const byte> seed,std::uint16_t id,std::span<const b
         }else if(combat_slot11){
             const combat::Cipher c(seed.subspan(262,16));
             if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
-        }else if(id==5 || id==19){
-            const skipjack::Cipher c(seed.subspan(140,10));
-            if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
-        }else if(id==684 || id==124 || id==2826){
+        }else if(noekeon_slot12){
             const noekeon::Cipher c(seed.subspan(278,16));
             if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
         }else if(xor_slot10){
@@ -103,6 +108,7 @@ inline Bytes crypt(std::span<const byte> seed,std::uint16_t id,std::span<const b
             if(encrypt)c.encrypt(src,dst);else c.decrypt(src,dst);
         }else{
             // slot8 XTEA-LE: translate key/block words to the tested BE primitive.
+            (void)le_slot8;
             std::array<byte,16> key{};std::array<byte,8> swapped{},result{};
             constexpr std::size_t offset=16+16+60+32+16+10+16+56;
             for(std::size_t j=0;j<16;++j)key[j]=seed[offset+(j/4)*4+3-j%4];

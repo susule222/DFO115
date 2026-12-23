@@ -1,4 +1,5 @@
 #pragma once
+#include "native_progression.hpp"
 // Isolated candidate BODY encoders derived from the documented 2.38.2.34
 // parser. NOT verified for 2.38.8.22. Never use the US224 127-byte mode0 prefix.
 // Read-only references under 100us/server-us100:
@@ -29,10 +30,24 @@ struct State {
     std::uint32_t area{};
     std::uint16_t x{};
     std::uint16_t y{};
+    byte level=1;
     byte channel_id=1;
+    byte job=0;
+    byte grow_type=0;
+    std::uint32_t fame=0;
+    std::uint32_t gold=0;
+    std::uint32_t cash=0;
+    std::uint16_t fatigue_used=0;
+    std::uint16_t fatigue_max=156;
+    std::vector<std::pair<std::uint16_t, std::uint32_t>> active_quests{};
+    std::vector<unsigned> completed_tutorials{};
+    std::uint32_t guild_id=0;
+    std::string guild_name{};
+    std::uint8_t expert_job=0;
 };
 namespace detail {
 inline void validate(const State& s) {
+    if (s.level < 1 || s.level > 115) throw std::runtime_error("unsupported entry level");
     if (s.actor == 0 || s.actor == 0xffff)
         throw std::runtime_error("entry candidate actor must be in 1..65534");
     if (s.name.empty() || s.name.size() > 20)
@@ -60,14 +75,43 @@ inline Bytes select_success(const State& s) {
     detail::u32(p, 0); // +1 unknown prefix, NOT slot nor actor.
     detail::u32(p, s.created_time); // +5
     detail::u16(p, s.actor); // +9 MyServerId
-    detail::u16(p, 0); detail::u16(p, 156); detail::u16(p, 0); // +11 fatigue used/limit/usedMax
+    detail::u16(p, s.fatigue_used); detail::u16(p, s.fatigue_max); detail::u16(p, 0); // +11 fatigue used/limit/usedMax
     p.push_back(0); // +17 no premium entries
-    detail::u32(p, 0); // +18 cash
-    for (unsigned i = 0; i < 30; ++i) { detail::u16(p, 0xffff); detail::u32(p, 0); }
-    detail::u32(p, 0); // +202 overflow quest count
+    detail::u32(p, s.cash); // +18 cash
+    for (unsigned i = 0; i < 30; ++i) {
+        if (i < s.active_quests.size() && s.active_quests[i].first != 0 && s.active_quests[i].first != 0xffff) {
+            detail::u16(p, s.active_quests[i].first);
+            detail::u32(p, s.active_quests[i].second);
+        } else {
+            detail::u16(p, 0xffff);
+            detail::u32(p, 0);
+        }
+    }
+    const std::uint32_t overflow_count = s.active_quests.size() > 30
+        ? static_cast<std::uint32_t>(s.active_quests.size() - 30) : 0u;
+    detail::u32(p, overflow_count); // +202 overflow quest count
+    for (std::size_t i = 30; i < s.active_quests.size(); ++i) {
+        detail::u16(p, s.active_quests[i].first);
+        detail::u32(p, s.active_quests[i].second);
+    }
     for (unsigned i = 0; i < 4; ++i) detail::u32(p, 0); // +206 unknown quest fields
     detail::u32(p, 0); // +222 WorldKind unknown: do NOT substitute town ID.
-    p.push_back(0); p.push_back(0); // +226 tutorial flag, completed count
+    if (s.completed_tutorials.size() > 101)
+        throw std::runtime_error("entry candidate completed_tutorials exceeds limit");
+    std::array<bool, 101> seen_tut{};
+    Bytes tut_bytes;
+    tut_bytes.reserve(s.completed_tutorials.size());
+    for (const auto idx : s.completed_tutorials) {
+        if (idx >= 101)
+            throw std::runtime_error("entry candidate tutorial index out of range");
+        if (!seen_tut[idx]) {
+            seen_tut[idx] = true;
+            tut_bytes.push_back(static_cast<byte>(idx));
+        }
+    }
+    p.push_back(0); // +226 tutorial flag
+    p.push_back(static_cast<byte>(tut_bytes.size())); // +227 completed count
+    p.insert(p.end(), tut_bytes.begin(), tut_bytes.end());
     detail::u16(p, 0); detail::u16(p, 0); // +228 tail16 pair
     p.push_back(0); detail::u16(p, 0); // +232 arena, fatigue tail
     p.push_back(0); detail::u32(p, 0); // +235 second/third quest collections
@@ -80,11 +124,13 @@ inline Bytes select_success(const State& s) {
 inline Bytes actor_basic(const State& s) {
     detail::validate(s);
     Bytes p{0, 1, 0, 1, s.channel_id}; // mode0, rowCount1, server1/channel
-    detail::zeros(p, 160); // 14563ecd2 raw160 (including empty inline strings)
+    detail::zeros(p, 128); // 14563ecd2 raw160[0..127] (including empty inline strings)
+    detail::u32(p, s.fame); // +0x80 (128..131) -> 0x145ffdb90(actor, fame) [actor+0x734]
+    detail::zeros(p, 28); // raw160[132..159]
     detail::u16(p, s.actor); // +165 14563ed31
     detail::u32(p, static_cast<std::uint32_t>(s.name.size())); // +167
     p.insert(p.end(), s.name.begin(), s.name.end()); // +171
-    p.insert(p.end(), {0, 0, 1, 0, 0}); // profession/grow/level/PvP/state
+    p.insert(p.end(), {s.job, s.grow_type, s.level, 0, 0}); // profession/grow/level/PvP/state
     p.push_back(0); detail::u32(p, 0); // equipment count0, scalar
     detail::zeros(p, 4); p.push_back(0); // four bytes, cosmetic count0
     detail::u32(p, 0); detail::u32(p, 0); p.push_back(0); detail::u32(p, 0); p.push_back(0);
@@ -98,6 +144,21 @@ inline Bytes actor_basic(const State& s) {
     detail::u16(p, 0); p.push_back(0); detail::u16(p, 0); p.push_back(0); detail::zeros(p, 3);
     detail::u32(p, 0); detail::u32(p, 0); // 1456407ca / 14563c140 count0
     detail::zeros(p, 6); detail::u32(p, 0); detail::u32(p, 0); detail::u32(p, 0);
+    return p;
+}
+
+// Server kind0 ID23: custom Area slot9 (23 % 14 == 9), key seed[238:254], pad16.
+// 16-byte USER_AREA verified against 2.38.8.22 reader 0x1454026a6..0x1454026ea:
+// u16 actor, u32 town, u32 area, u16 x, u16 y, u8 flagA(0), u8 flagB(1).
+inline Bytes user_area(const State& s) {
+    detail::validate(s);
+    Bytes p;
+    detail::u16(p, s.actor);
+    detail::u32(p, s.town);
+    detail::u32(p, s.area);
+    detail::u16(p, s.x);
+    detail::u16(p, s.y);
+    p.insert(p.end(), {0, 1});
     return p;
 }
 

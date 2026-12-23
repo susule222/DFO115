@@ -97,6 +97,43 @@ public static class SelfTestRunner
             Assert(!restoredSnap.Accounts.Any(a => a.Name == "GM_TEST_01"), "Backup restore rolled back GM writes");
             Assert(GmDatabaseService.ComputeFileSha256(realDb) == origSha, "Original runtime snapshot untouched");
 
+            // 2b. Extended Character Profile (level, job/adv/awakening, gold, cera, sp/tp), Custom Stats & Quests
+            gm.UpdateCharacterProfile(workDb, 1, job: 11, adv: 5, awakening: 3, level: 115, exp: 999999,
+                gold: 88888888, cera: 999999, fame: 52000, fatigueUsed: 0, fatigueMax: 156, sp: 15000, tp: 60);
+            var profSnap = gm.InspectDatabase(workDb);
+            var pRole = profSnap.Characters.First(c => c.Id == 1);
+            Assert(pRole.Level == 115 && pRole.Profile != null &&
+                   pRole.Profile.Job == 11 && pRole.Profile.Adv == 5 && pRole.Profile.Awakening == 3 &&
+                   pRole.Profile.GrowType == 53 && pRole.Profile.Gold == 88888888 && pRole.Profile.Cera == 999999 &&
+                   pRole.Profile.Sp == 15000 && pRole.Profile.Tp == 60 &&
+                   profSnap.IntegrityCheck == "ok",
+                "UpdateCharacterProfile persists Lv.115, job/adv/awakening, gold, cera, sp/tp cleanly");
+
+            gm.UpdateCharacterStats(workDb, 1, new GmCharacterStats
+            {
+                Enabled = true, HpMax = 200000, MpMax = 150000,
+                Str = 9999, Intl = 8888, Vit = 7777, Spr = 6666,
+                ElemFire = 300, ElemWater = 300, ElemLight = 500, ElemDark = 300,
+                MoveSpeed = 15000, AttackSpeed = 14000, CastSpeed = 13000,
+                HitRecovery = 10000, JumpPower = 5500, InventoryLimit = 2000000
+            }, syncVitals: true);
+            var stSnap = gm.InspectDatabase(workDb);
+            var sRole = stSnap.Characters.First(c => c.Id == 1);
+            Assert(sRole.Stats is { Enabled: true, Str: 9999, MoveSpeed: 15000, ElemLight: 500, HpMax: 200000 },
+                "UpdateCharacterStats persists custom GM stats override");
+
+            gm.SetQuestStatus(workDb, 1, 3145, "completed", 1, grantRewards: true);
+            var q1Snap = gm.InspectDatabase(workDb);
+            var q3145 = q1Snap.Quests.First(q => q.RoleId == 1 && q.QuestId == 3145);
+            Assert(q3145.Status == "completed" && q1Snap.Characters.First(c => c.Id == 1).Profile!.Gold == 88888888 + 5000,
+                "SetQuestStatus completes quest #3145 and grants gold reward");
+
+            gm.SetQuestStatus(workDb, 1, 9999, "active", 2, grantRewards: false);
+            var qDoneCnt = gm.CompleteAllQuests(workDb, 1, includeCatalog: true, grantRewards: false);
+            var qAllSnap = gm.InspectDatabase(workDb);
+            Assert(qDoneCnt >= 5 && qAllSnap.Quests.Where(q => q.RoleId == 1).All(q => q.Status == "completed"),
+                "CompleteAllQuests completes all built-in and custom active quests");
+
             // 3. MOD Manager copy-first backup, conflict detection, and rollback test
             var fakeClient = Path.Combine(tempRoot, "fake_client");
             Directory.CreateDirectory(Path.Combine(fakeClient, "ImagePacks2"));
@@ -296,6 +333,52 @@ public static class SelfTestRunner
                 Assert(IsValidPng(fbThumb) && fbThumb.Length > 200,
                     "RenderPartThumbPng falls back to item icon when sprite is missing");
 
+                // Regression checks: PVF Z-order (pants_d / shoes_b / face_b drawn over skin), IMG v6 base00 palette fallback, multi-char suffix layers
+                var atSkinF2 = sprites.RenderCompositeFramePng(realClient, "atswordman", 2, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 }
+                ]);
+                var atPants9103 = sprites.RenderCompositeFramePng(realClient, "atswordman", 2, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 },
+                    new AvatarLayerSpec { Slot = "pants", Code = "9103", Palette = 0 }
+                ]);
+                Assert(!atPants9103.AsSpan().SequenceEqual(atSkinF2),
+                    "Hot Summer 2019 pants 9103 (pants_d) renders visibly in front of skin on frame 2");
+
+                var atShoes9700 = sprites.RenderCompositeFramePng(realClient, "atswordman", 2, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 },
+                    new AvatarLayerSpec { Slot = "shoes", Code = "9700", Palette = 0 }
+                ]);
+                Assert(!atShoes9700.AsSpan().SequenceEqual(atSkinF2),
+                    "Hot Summer 2019 shoes 9700 (shoes_b) renders visibly in front of skin on frame 2");
+
+                var atSkinF0 = sprites.RenderCompositeFramePng(realClient, "atswordman", 0, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 }
+                ]);
+                var atFace6100 = sprites.RenderCompositeFramePng(realClient, "atswordman", 0, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 },
+                    new AvatarLayerSpec { Slot = "face", Code = "6100", Palette = 0 }
+                ]);
+                Assert(!atFace6100.AsSpan().SequenceEqual(atSkinF0),
+                    "atswordman face 6100 (face_b earrings) renders visibly in front of skin on frame 0");
+
+                var pants4601Thumb = sprites.RenderPartThumbPng(realClient, "atswordman", "pants", "4601", 0);
+                Assert(IsValidPng(pants4601Thumb) && pants4601Thumb.Length > 200,
+                    "IMG v6 base00 palette variant pants 4601 renders direct sprite thumb without icon fallback");
+                var atPants4601 = sprites.RenderCompositeFramePng(realClient, "atswordman", 2, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 },
+                    new AvatarLayerSpec { Slot = "pants", Code = "4601", Palette = 0 }
+                ]);
+                var atPants4602 = sprites.RenderCompositeFramePng(realClient, "atswordman", 2, [
+                    new AvatarLayerSpec { Slot = "skin", Code = "0000", Palette = 0 },
+                    new AvatarLayerSpec { Slot = "pants", Code = "4602", Palette = 0 }
+                ]);
+                Assert(!atPants4601.AsSpan().SequenceEqual(atSkinF2) && !atPants4601.AsSpan().SequenceEqual(atPants4602),
+                    "IMG v6 base00 pants 4601 and 4602 render distinct palettes over skin");
+
+                var acCap14200Thumb = sprites.RenderPartThumbPng(realClient, "archer", "cap", "14200", 0);
+                Assert(IsValidPng(acCap14200Thumb) && acCap14200Thumb.Length > 200,
+                    "Multi-char suffix layer archer cap 14200 (cg/dh) renders non-empty thumb");
+
                 // Verify real synced catalog multi-color avatar set variants (A/B/C/D + swatch hex)
                 var liveDataDir = Path.Combine(AppContext.BaseDirectory, "data");
                 if (File.Exists(Path.Combine(liveDataDir, "item_catalog_115us.sqlite")))
@@ -325,6 +408,20 @@ public static class SelfTestRunner
                     }
                     double ratio = (double)okThumbs / wPage.Parts.Count;
                     Assert(ratio >= 0.95, $"atswordman weapon page 1 thumb coverage >= 95% (actual {okThumbs}/{wPage.Parts.Count})");
+
+                    var wAll = liveCat.Query(new CatalogQueryRequest { Category = "weapon", Job = "all", Page = 1, PageSize = 10 });
+                    string[] mustSubtypes = ["太刀", "短剑", "巨剑", "钝器", "光剑", "左轮枪", "法杖", "十字架", "长弓"];
+                    Assert(wAll.SubCategories.Count >= 40 && mustSubtypes.All(s => wAll.SubCategories.Contains(s)),
+                        $"Weapon catalog exposes >= 40 subtypes including katana/ssword/hsword/etc (actual {wAll.SubCategories.Count})");
+
+                    var wAt = liveCat.Query(new CatalogQueryRequest { Category = "weapon", Job = "atswordman", Page = 1, PageSize = 10 });
+                    Assert(new[] { "太刀", "短剑", "巨剑", "钝器", "光剑" }.All(s => wAt.SubCategories.Contains(s)) &&
+                           !wAt.SubCategories.Contains("左轮枪"),
+                        "atswordman weapon sub-categories include sword types and exclude guns");
+
+                    var wKatana = liveCat.Query(new CatalogQueryRequest { Category = "weapon", Job = "atswordman", SubCategory = "太刀", Page = 1, PageSize = 20 });
+                    Assert(wKatana.Total > 500 && wKatana.Items.All(i => i.SubCategory == "太刀"),
+                        $"atswordman 太刀 filter returns > 500 katana weapons (actual {wKatana.Total})");
                 }
             }
             else

@@ -85,7 +85,7 @@ inline Bytes build_banner(std::span<const byte> seed1024, std::string_view name,
     if (name.empty() || name.size() > maximum_lab_name_bytes)
         throw std::runtime_error("candidate lab name length invalid");
     for (const unsigned char c : name)
-        if (c < 0x20 || c > 0x7e) throw std::runtime_error("candidate lab name must be printable ASCII");
+        if (c < 0x20 || c == 0x7f) throw std::runtime_error("candidate lab name must not contain control characters");
     if (serverID == 0 || channelID == 0)
         throw std::runtime_error("candidate server/channel IDs must be nonzero");
 

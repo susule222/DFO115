@@ -72,6 +72,60 @@ public sealed class GmCharacter
     public long? PosRevision { get; set; }
     public GmVitals? Vitals { get; set; }
     public GmBirth? Birth { get; set; }
+    public GmCharacterProfile? Profile { get; set; }
+    public GmCharacterStats? Stats { get; set; }
+}
+
+public sealed class GmCharacterProfile
+{
+    public int Job { get; set; }
+    public int GrowType { get; set; }
+    public int Adv { get; set; }
+    public int Awakening { get; set; }
+    public int Level { get; set; } = 1;
+    public long Exp { get; set; }
+    public long Gold { get; set; } = 100000;
+    public long Cera { get; set; }
+    public long Fame { get; set; }
+    public int FatigueUsed { get; set; }
+    public int FatigueMax { get; set; } = 156;
+    public int ActiveSkillTree { get; set; }
+    public int Sp { get; set; }
+    public int Tp { get; set; }
+}
+
+public sealed class GmCharacterStats
+{
+    public bool Enabled { get; set; }
+    public long HpMax { get; set; } = 5200;
+    public long MpMax { get; set; } = 4800;
+    public int Str { get; set; } = 1015;
+    public int Intl { get; set; } = 1015;
+    public int Vit { get; set; } = 985;
+    public int Spr { get; set; } = 985;
+    public int ElemFire { get; set; }
+    public int ElemWater { get; set; }
+    public int ElemLight { get; set; } = 200;
+    public int ElemDark { get; set; } = -200;
+    public int MoveSpeed { get; set; } = 8500;
+    public int AttackSpeed { get; set; } = 8500;
+    public int CastSpeed { get; set; } = 7000;
+    public int HitRecovery { get; set; } = 6000;
+    public int JumpPower { get; set; } = 4300;
+    public int InventoryLimit { get; set; } = 480000;
+}
+
+public sealed class GmQuestEntry
+{
+    public long RoleId { get; set; }
+    public int QuestId { get; set; }
+    public string Title { get; set; } = "";
+    public int MinLevel { get; set; } = 1;
+    public long ExpReward { get; set; }
+    public long GoldReward { get; set; }
+    public string Status { get; set; } = "available"; // available | active | completed
+    public long Progress { get; set; }
+    public long UpdatedUtcMs { get; set; }
 }
 
 public sealed class GmVitals
@@ -145,6 +199,7 @@ public sealed class GmDatabaseSnapshot
     public List<GmInventoryItem> Inventory { get; set; } = new();
     public List<GmInventoryItem> Equipment { get; set; } = new();
     public List<GmTutorialFlag> Tutorials { get; set; } = new();
+    public List<GmQuestEntry> Quests { get; set; } = new();
     public List<GmOptionItem> Options { get; set; } = new();
     public List<DbBackupEntry> Backups { get; set; } = new();
 }
@@ -232,6 +287,7 @@ public sealed class NgsStubConfig
     public bool NetIsolate { get; set; } = true;
     public bool FastChannelSelect { get; set; } = true;
     public bool ImeFix { get; set; } = true;
+    public bool HighDpi { get; set; } = true;
     public bool PluginsEnabled { get; set; } = true;
     public string PluginsDir { get; set; } = "plugins";
     public string RawContent { get; set; } = "";

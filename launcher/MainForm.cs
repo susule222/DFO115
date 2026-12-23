@@ -246,7 +246,7 @@ public sealed class MainForm : Form
                     // Smoke-switch to GM view and Avatar preview tab to confirm clean mounting
                     await _webView.CoreWebView2.ExecuteScriptAsync("document.querySelector('.nav-btn[data-view=\"gm\"]')?.click();");
                     await Task.Delay(350);
-                    var gmCheck = await _webView.CoreWebView2.ExecuteScriptAsync("Boolean(document.getElementById('gmCatalogGrid')) && Boolean(document.getElementById('gmBagGrid'))");
+                    var gmCheck = await _webView.CoreWebView2.ExecuteScriptAsync("Boolean(document.getElementById('gmCatalogGrid')) && Boolean(document.getElementById('gmBagGrid')) && Boolean(document.getElementById('gmProfLevel')) && Boolean(document.getElementById('gmProfGold')) && Boolean(document.getElementById('gmProfCera')) && Boolean(document.getElementById('gmQuestsTbody'))");
                     await _webView.CoreWebView2.ExecuteScriptAsync("document.querySelector('#gmSubTabs .sub-tab[data-sub=\"gm-avatar\"]')?.click();");
                     await Task.Delay(1200);
                     var avatarCheckJson = await _webView.CoreWebView2.ExecuteScriptAsync("""
@@ -717,6 +717,66 @@ public sealed class MainForm : Form
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
                 await Task.Run(() => _gm.UpdateVitals(dbPath, Long(payload, "roleId"), Long(payload, "hp"), Long(payload, "hpMax"), Long(payload, "mp"), Long(payload, "mpMax")));
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+            }
+            case "gm.updateProfile":
+            {
+                var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                int? spVal = payload.TryGetProperty("sp", out var spEl) && spEl.ValueKind == JsonValueKind.Number && spEl.TryGetInt32(out var spn) ? spn : null;
+                int? tpVal = payload.TryGetProperty("tp", out var tpEl) && tpEl.ValueKind == JsonValueKind.Number && tpEl.TryGetInt32(out var tpn) ? tpn : null;
+                await Task.Run(() => _gm.UpdateCharacterProfile(
+                    dbPath,
+                    Long(payload, "roleId"),
+                    Int(payload, "job"),
+                    Int(payload, "adv"),
+                    Int(payload, "awakening"),
+                    Int(payload, "level", 1),
+                    Long(payload, "exp"),
+                    Long(payload, "gold"),
+                    Long(payload, "cera"),
+                    Long(payload, "fame"),
+                    Int(payload, "fatigueUsed"),
+                    Int(payload, "fatigueMax", 156),
+                    spVal,
+                    tpVal));
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+            }
+            case "gm.updateStats":
+            {
+                var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                var statsObj = payload.TryGetProperty("stats", out var stEl)
+                    ? JsonSerializer.Deserialize<GmCharacterStats>(stEl.GetRawText(), JsonDefaults.Options) ?? new GmCharacterStats()
+                    : new GmCharacterStats();
+                bool syncVitals = Bool(payload, "syncVitals", true);
+                await Task.Run(() => _gm.UpdateCharacterStats(dbPath, Long(payload, "roleId"), statsObj, syncVitals));
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+            }
+            case "gm.setQuest":
+            {
+                var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                await Task.Run(() => _gm.SetQuestStatus(
+                    dbPath,
+                    Long(payload, "roleId"),
+                    Int(payload, "questId"),
+                    Str(payload, "status", "completed"),
+                    Long(payload, "progress", 1),
+                    Bool(payload, "grantRewards", false)));
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+            }
+            case "gm.completeAllQuests":
+            {
+                var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                int count = await Task.Run(() => _gm.CompleteAllQuests(
+                    dbPath,
+                    Long(payload, "roleId"),
+                    Bool(payload, "includeCatalog", true),
+                    Bool(payload, "grantRewards", false)));
+                return new { completedCount = count, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+            }
+            case "gm.completeAllTutorials":
+            {
+                var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                await Task.Run(() => _gm.CompleteAllTutorials(dbPath, Long(payload, "roleId")));
                 return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
             }
 

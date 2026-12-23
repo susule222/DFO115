@@ -1,4 +1,8 @@
 #include "store.hpp"
+#include "native_replay_profile.hpp"
+#include "native_skill_catalog.hpp"
+#include "room_events.hpp"
+#include "native_item_effects.hpp"
 #include <windows.h>
 #include <bcrypt.h>
 #include <winsqlite/winsqlite3.h>
@@ -58,11 +62,22 @@ public:
     template<std::size_t N> void bind_blob(int i, const std::array<unsigned char, N>& v) {
         expect(db_, sqlite3_bind_blob(stmt_, i, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT));
     }
+    void bind_bytes(int i, const std::vector<std::uint8_t>& v) {
+        static constexpr std::uint8_t empty = 0;
+        expect(db_, sqlite3_bind_blob(stmt_, i, v.empty() ? &empty : v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT));
+    }
     std::int64_t number(int i) const { return sqlite3_column_int64(stmt_, i); }
     std::string str(int i) const {
         const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt_, i));
         if (!text) throw std::runtime_error("unexpected NULL text");
         return {text, static_cast<std::size_t>(sqlite3_column_bytes(stmt_, i))};
+    }
+    std::vector<std::uint8_t> read_bytes(int i) const {
+        const int n = sqlite3_column_bytes(stmt_, i);
+        if (n <= 0) return {};
+        const auto* bytes = static_cast<const std::uint8_t*>(sqlite3_column_blob(stmt_, i));
+        if (!bytes) return {};
+        return {bytes, bytes + n};
     }
     template<std::size_t N> void read_blob(int i, std::array<unsigned char, N>& out) const {
         const auto* bytes = static_cast<const unsigned char*>(sqlite3_column_blob(stmt_, i));
@@ -228,7 +243,31 @@ Cooldown read_cooldown(sqlite3* db,std::int64_t role){
     Cooldown c{q.number(0),q.number(1),q.str(2)};
     if(c.ready<0||c.revision<=0||!safe_label(c.ruleset))throw std::runtime_error("invalid native cooldown");return c;
 }
-NativeVitals refresh_recovery(sqlite3* db,std::int64_t role,std::int64_t now){
+// The verified cumulative interpolation returns the exact endpoint at
+// expiry. An item does not restart its clock when interrupted by a hit.
+std::int64_t cumulative_points(const NativeRecovery& r,std::int64_t elapsed){
+    if(elapsed>=r.duration_ms)return r.total;
+    if(elapsed<=0)return 0;
+    volatile float product=static_cast<float>(r.total)*static_cast<float>(elapsed);
+    volatile float quotient=product/static_cast<float>(r.duration_ms);
+    if(!std::isfinite(quotient))throw std::runtime_error("recovery float overflow");
+    return std::min(r.total,static_cast<std::int64_t>(quotient));
+}
+// Search the same float curve used by the settlement, never a rounded
+// points-per-tick rate. Re-evaluate at least once per second.
+std::int64_t recovery_wake(const NativeRecovery& r,std::int64_t now){
+    if(r.applied==r.total)return 1000;
+    const auto elapsed=now-r.start_utc_ms;
+    std::int64_t lo=1,hi=std::min<std::int64_t>(1000,r.duration_ms-elapsed);
+    if(elapsed<0||hi<1)throw std::runtime_error("unsettled item clock");
+    while(lo<hi){
+        const auto mid=lo+(hi-lo)/2;
+        if(cumulative_points(r,elapsed+mid)>r.applied)hi=mid;else lo=mid+1;
+    }
+    return lo;
+}
+NativeVitals refresh_recovery(sqlite3* db,std::int64_t role,std::int64_t now,
+                              std::optional<NativeRecovery>* snapshot=nullptr){
     const auto old=read_vitals(db,role);if(!old)throw NativeConsumableRejected("vitals not initialized");
     auto v=*old;
     Statement clock(db,"SELECT last_utc_ms FROM native_vitals WHERE role=?");clock.number(1,role);
@@ -240,10 +279,7 @@ NativeVitals refresh_recovery(sqlite3* db,std::int64_t role,std::int64_t now){
         if(now<r.start_utc_ms)throw NativeConsumableRejected("recovery clock rollback");
         const auto elapsed=std::min(now-r.start_utc_ms,r.duration_ms);
         // Explicit float32 stages; applied is scheduled healing, NOT HP gained.
-        volatile float product=static_cast<float>(r.total)*static_cast<float>(elapsed);
-        volatile float quotient=product/static_cast<float>(r.duration_ms);
-        if(!std::isfinite(quotient))throw std::runtime_error("recovery float overflow");
-        const auto planned=std::min(r.total,static_cast<std::int64_t>(std::floor(quotient)));
+        const auto planned=cumulative_points(r,elapsed);
         if(planned<r.applied)throw std::runtime_error("recovery cumulative regression");
         if(planned>r.applied){
             // Dead roles cannot be resurrected by a previously pending potion.
@@ -253,7 +289,8 @@ NativeVitals refresh_recovery(sqlite3* db,std::int64_t role,std::int64_t now){
             r.applied=planned;r.revision=next_revision(r.revision);
             if(read_recovery(db,role)!=std::optional<NativeRecovery>(r))throw std::runtime_error("recovery refresh postcondition");
         }
-    }
+        if(snapshot)*snapshot=r;
+    }else if(snapshot)snapshot->reset();
     if(v.hp!=old->hp)v.revision=next_revision(v.revision);
     if(now!=last||v.hp!=old->hp){
         Statement q(db,"UPDATE native_vitals SET hp=?,revision=?,last_utc_ms=? WHERE role=? AND revision=?");
@@ -333,6 +370,75 @@ std::optional<NativeBirth> read_birth(sqlite3* db,std::int64_t role){
 void birth_owned(sqlite3* db,std::int64_t account,std::int64_t role){
     if(one(db,"PRAGMA user_version")!=9)throw std::runtime_error("native schema9 required");
     if(account<=0||role<=0||!get_role(db,account,role))throw NativeBirthRejected("birth role ownership");
+}
+namespace xp7115=dfo115::native_prologue::bootstrap;
+NativeBirth replay_owner(sqlite3* db,std::int64_t account,std::int64_t role){
+    birth_owned(db,account,role);
+    const auto actor=get_role(db,account,role);
+    const auto birth=read_birth(db,role);
+    if(!actor||actor->name!="LabSlayer9"||actor->level!=1||!birth||birth->route!=7115)
+        throw NativeBirthRejected("XP requires the dedicated replay role");
+    return *birth;
+}
+// On R36b saves, the first bank can already have Upper Slash on S.
+// Read old rows without migrating or resetting them. A new row is authoritative
+// only for its own bank; the other bank may still be using the legacy table.
+Store::ReplaySlots read_slots7115(sqlite3* db,std::int64_t role){
+    Store::ReplaySlots result{};
+    if(one(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_upper'")){
+        Statement q(db,"SELECT bank,slot,typeof(bank),typeof(slot) FROM replay_7115_upper WHERE role=? ORDER BY bank");
+        q.number(1,role);
+        int prev=-1;
+        while(q.next()){
+            const auto bank=q.number(0),slot=q.number(1);
+            if(bank<=prev||bank>1||slot<0||slot>1||q.str(2)!="integer"||q.str(3)!="integer")
+                throw std::runtime_error("invalid legacy replay slot");
+            prev=static_cast<int>(bank);
+            result[static_cast<unsigned>(bank)].upper=static_cast<unsigned>(slot);
+        }
+    }
+    if(one(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_bar'")){
+        Statement q(db,"SELECT bank,upper_slot,hard_slot,typeof(bank),typeof(upper_slot),typeof(hard_slot) "
+                       "FROM replay_7115_bar WHERE role=? ORDER BY bank");
+        q.number(1,role);
+        int prev=-1;
+        while(q.next()){
+            const auto bank=q.number(0),upper=q.number(1),hard=q.number(2);
+            if(bank<=prev||bank>1||upper<0||upper>=Store::ReplayBar::capacity||
+               hard<0||hard>=Store::ReplayBar::capacity||upper==hard||
+               q.str(3)!="integer"||q.str(4)!="integer"||q.str(5)!="integer")
+                throw std::runtime_error("invalid replay skill bar");
+            prev=static_cast<int>(bank);
+            result[static_cast<unsigned>(bank)]={static_cast<unsigned>(upper),static_cast<unsigned>(hard)};
+        }
+    }
+    return result;
+}
+int replay_total(sqlite3* db,std::int64_t role){
+    // Sum the receipts instead of maintaining a second, drift-prone total.
+    int seed=0;
+    if(one(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_seed'")){
+        Statement s(db,"SELECT role,amount,label,typeof(role),typeof(amount) FROM replay_7115_seed");
+        if(!s.next()||s.number(0)!=role||s.number(1)!=xp7115::qa_credit||
+           s.str(2)!="r38-level-test"||s.str(3)!="integer"||s.str(4)!="integer"||s.next())
+            throw std::runtime_error("invalid QA replay balance");
+        seed=xp7115::qa_credit;
+    }
+    Statement q(db,"SELECT slot,amount,typeof(slot),typeof(amount) FROM replay_7115_xp WHERE role=? ORDER BY slot");
+    q.number(1,role);
+    int previous=-1,total=0,first_room=0;
+    while(q.next()){
+        const auto slot=q.number(0);
+        if(slot<=previous||slot>=xp7115::spawn_count||q.number(1)!=xp7115::base_xp||
+           q.str(2)!="integer"||q.str(3)!="integer")
+            throw std::runtime_error("invalid replay XP receipt");
+        previous=static_cast<int>(slot);
+        if(slot<3)++first_room;
+        total+=xp7115::base_xp;
+    }
+    if(seed && first_room!=3)
+        throw std::runtime_error("QA replay missing first room");
+    return seed+total;
 }
 void validate_native_birth(sqlite3* db){
     if(one(db,"SELECT count(*) FROM pragma_table_info('native_birth')")!=7||
@@ -680,6 +786,176 @@ void Store::enable_native_state() {
             "PRAGMA user_version=9;");
     }
     validate_native_birth(db_);
+    exec(db_,
+        "CREATE TABLE IF NOT EXISTS native_world_state("
+        "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+        "has_return INTEGER NOT NULL DEFAULT 0,"
+        "return_town INTEGER NOT NULL DEFAULT 38,"
+        "return_area INTEGER NOT NULL DEFAULT 0,"
+        "return_x INTEGER NOT NULL DEFAULT 561,"
+        "return_y INTEGER NOT NULL DEFAULT 234,"
+        "last_seria_town INTEGER NOT NULL DEFAULT 38,"
+        "last_seria_area INTEGER NOT NULL DEFAULT 1);"
+        "CREATE TABLE IF NOT EXISTS native_character_profile("
+        "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+        "job INTEGER NOT NULL DEFAULT 0,"
+        "grow_type INTEGER NOT NULL DEFAULT 0,"
+        "level INTEGER NOT NULL DEFAULT 1,"
+        "exp INTEGER NOT NULL DEFAULT 0,"
+        "gold INTEGER NOT NULL DEFAULT 100000,"
+        "cera INTEGER NOT NULL DEFAULT 0,"
+        "fame INTEGER NOT NULL DEFAULT 0,"
+        "fatigue_used INTEGER NOT NULL DEFAULT 0,"
+        "fatigue_max INTEGER NOT NULL DEFAULT 156,"
+        "active_skill_tree INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE IF NOT EXISTS native_character_stats("
+        "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+        "enabled INTEGER NOT NULL DEFAULT 0,"
+        "hp_max INTEGER NOT NULL DEFAULT 5200,"
+        "mp_max INTEGER NOT NULL DEFAULT 4800,"
+        "str INTEGER NOT NULL DEFAULT 1015,"
+        "intl INTEGER NOT NULL DEFAULT 1015,"
+        "vit INTEGER NOT NULL DEFAULT 985,"
+        "spr INTEGER NOT NULL DEFAULT 985,"
+        "elem_fire INTEGER NOT NULL DEFAULT 0,"
+        "elem_water INTEGER NOT NULL DEFAULT 0,"
+        "elem_light INTEGER NOT NULL DEFAULT 200,"
+        "elem_dark INTEGER NOT NULL DEFAULT -200,"
+        "move_speed INTEGER NOT NULL DEFAULT 8500,"
+        "attack_speed INTEGER NOT NULL DEFAULT 8500,"
+        "cast_speed INTEGER NOT NULL DEFAULT 7000,"
+        "hit_recovery INTEGER NOT NULL DEFAULT 6000,"
+        "jump_power INTEGER NOT NULL DEFAULT 4300,"
+        "inventory_limit INTEGER NOT NULL DEFAULT 480000);"
+        "CREATE TABLE IF NOT EXISTS native_quests("
+        "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "quest_id INTEGER NOT NULL CHECK(quest_id BETWEEN 1 AND 65534),"
+        "status TEXT NOT NULL CHECK(status IN('active','completed')),"
+        "progress INTEGER NOT NULL DEFAULT 0,"
+        "updated_utc_ms INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(role,quest_id));"
+        "CREATE TABLE IF NOT EXISTS native_equipment_any("
+        "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 32767),"
+        "template_id INTEGER NOT NULL CHECK(template_id BETWEEN 1 AND 4294967295),"
+        "data INTEGER NOT NULL DEFAULT 0,"
+        "durability INTEGER NOT NULL DEFAULT 0,"
+        "revision INTEGER NOT NULL DEFAULT 1,"
+        "PRIMARY KEY(role,slot));"
+        "CREATE TABLE IF NOT EXISTS native_expert_job("
+        "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+        "job INTEGER NOT NULL DEFAULT 0,"
+        "level INTEGER NOT NULL DEFAULT 1,"
+        "exp INTEGER NOT NULL DEFAULT 0,"
+        "giveup_count INTEGER NOT NULL DEFAULT 0,"
+        "shop_level INTEGER NOT NULL DEFAULT 1,"
+        "shop_endurance INTEGER NOT NULL DEFAULT 100,"
+        "recipes_csv TEXT NOT NULL DEFAULT '',"
+        "rarity_csv TEXT NOT NULL DEFAULT '');"
+        "CREATE TABLE IF NOT EXISTS native_buffs("
+        "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "buff_index INTEGER NOT NULL,"
+        "param0 INTEGER NOT NULL DEFAULT 0,"
+        "param1 INTEGER NOT NULL DEFAULT 0,"
+        "overlap INTEGER NOT NULL DEFAULT 1,"
+        "expire_unix INTEGER NOT NULL DEFAULT 0,"
+        "source TEXT NOT NULL DEFAULT '',"
+        "PRIMARY KEY(role,buff_index));"
+        "CREATE TABLE IF NOT EXISTS native_buff_swap("
+        "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "skill_id INTEGER NOT NULL,"
+        "slot INTEGER NOT NULL,"
+        "template_id INTEGER NOT NULL,"
+        "extra_data INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(role,skill_id,slot));"
+        "CREATE TABLE IF NOT EXISTS native_guilds("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "name TEXT NOT NULL UNIQUE COLLATE NOCASE,"
+        "level INTEGER NOT NULL DEFAULT 1,"
+        "sub_level INTEGER NOT NULL DEFAULT 0,"
+        "exp INTEGER NOT NULL DEFAULT 0,"
+        "exp_max INTEGER NOT NULL DEFAULT 1000,"
+        "fund INTEGER NOT NULL DEFAULT 0,"
+        "mileage INTEGER NOT NULL DEFAULT 0,"
+        "mark INTEGER NOT NULL DEFAULT 0,"
+        "notice TEXT NOT NULL DEFAULT '',"
+        "promote_msg TEXT NOT NULL DEFAULT '',"
+        "master_char_id INTEGER NOT NULL,"
+        "master_name TEXT NOT NULL DEFAULT '',"
+        "join_mode INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE IF NOT EXISTS native_guild_members("
+        "guild_id INTEGER NOT NULL REFERENCES native_guilds(id) ON DELETE CASCADE,"
+        "account_id INTEGER NOT NULL,"
+        "character_id INTEGER NOT NULL UNIQUE REFERENCES characters(id) ON DELETE CASCADE,"
+        "char_name TEXT NOT NULL,"
+        "job INTEGER NOT NULL DEFAULT 0,"
+        "level INTEGER NOT NULL DEFAULT 1,"
+        "grade INTEGER NOT NULL DEFAULT 2,"
+        "memo TEXT NOT NULL DEFAULT '',"
+        "coin INTEGER NOT NULL DEFAULT 0,"
+        "attendance_day INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(guild_id,character_id));"
+        "CREATE TABLE IF NOT EXISTS native_guild_contents("
+        "guild_id INTEGER NOT NULL REFERENCES native_guilds(id) ON DELETE CASCADE,"
+        "content_type INTEGER NOT NULL,"
+        "content_id INTEGER NOT NULL,"
+        "flag INTEGER NOT NULL DEFAULT 1,"
+        "expire_unix INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(guild_id,content_type,content_id));"
+        "CREATE TABLE IF NOT EXISTS native_guild_board("
+        "post_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "guild_id INTEGER NOT NULL REFERENCES native_guilds(id) ON DELETE CASCADE,"
+        "author_char_id INTEGER NOT NULL,"
+        "author_name TEXT NOT NULL,"
+        "message TEXT NOT NULL,"
+        "created_utc_ms INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE IF NOT EXISTS native_guild_cargo("
+        "guild_id INTEGER NOT NULL REFERENCES native_guilds(id) ON DELETE CASCADE,"
+        "slot INTEGER NOT NULL,"
+        "template_id INTEGER NOT NULL,"
+        "data INTEGER NOT NULL DEFAULT 0,"
+        "durability INTEGER NOT NULL DEFAULT 0,"
+        "revision INTEGER NOT NULL DEFAULT 1,"
+        "PRIMARY KEY(guild_id,slot));"
+        "CREATE TABLE IF NOT EXISTS native_events("
+        "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "event_id INTEGER NOT NULL,"
+        "state_json TEXT NOT NULL DEFAULT '{}',"
+        "updated_utc_ms INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(role,event_id));"
+        "CREATE TABLE IF NOT EXISTS native_event_claims("
+        "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "event_id INTEGER NOT NULL,"
+        "reward_idx INTEGER NOT NULL,"
+        "claimed_utc_ms INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(role,event_id,reward_idx));"
+        "CREATE TABLE IF NOT EXISTS native_titlebook("
+        "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "quest_id INTEGER NOT NULL,"
+        "tab_idx INTEGER NOT NULL DEFAULT 0,"
+        "slot_idx INTEGER NOT NULL DEFAULT 0,"
+        "item_id INTEGER NOT NULL DEFAULT 0,"
+        "upgrade INTEGER NOT NULL DEFAULT 0,"
+        "completed INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(role,quest_id));"
+        "CREATE TABLE IF NOT EXISTS native_seen_cinematics("
+        "account INTEGER NOT NULL REFERENCES accounts(id),"
+        "cinematic_id INTEGER NOT NULL,"
+        "PRIMARY KEY(account,cinematic_id));"
+        "CREATE TABLE IF NOT EXISTS native_story_digest("
+        "role INTEGER NOT NULL PRIMARY KEY REFERENCES characters(id),"
+        "seen_level INTEGER NOT NULL DEFAULT 0);"
+    );
+    {
+        bool has_cera = false;
+        Statement ti(db_, "PRAGMA table_info(native_character_profile)");
+        while (ti.next()) {
+            if (ti.str(1) == "cera") { has_cera = true; break; }
+        }
+        if (!has_cera) {
+            exec(db_, "ALTER TABLE native_character_profile ADD COLUMN cera INTEGER NOT NULL DEFAULT 0;");
+        }
+    }
     tx.commit();
 }
 
@@ -836,6 +1112,71 @@ NativeInventoryItem Store::equip_native_coat(std::int64_t account,std::int64_t r
 NativeInventoryItem Store::unequip_native_coat(std::int64_t account,std::int64_t role,std::int64_t bag_slot){
     const std::scoped_lock lock(mu_);return transfer_coat(db_,account,role,bag_slot,false);
 }
+// The completed solo replay initializes a fresh actor on a new town login.
+// This is a local lifecycle policy, not a claim of a per-hit damage message.
+// Keep the sealed dungeon result and the new actor's starting state separate.
+std::optional<NativeVitals> Store::enter_replay_town(std::int64_t account,std::int64_t role,
+                                                     const NativeBirth& selected){
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if(role!=1||selected.stage!=NativeBirth::Stage::Completed||selected.revision<2||
+       replay_owner(db_,account,role)!=selected||
+       selected.clear_event_id!="clear-7115-"+selected.attempt_id)
+        throw BattleRejected("town replay not completed");
+    const auto attempt=selected.revision-1;
+    // Historical saves lacking a sealed result are not eligible for a refill.
+    if(one(db_,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN("
+               "'replay_7115_result_vitals','replay_7115_vital_events','replay_7115_xp')")!=3||
+       xp7115::replay_level(replay_total(db_,role))!=2)return {};
+    if(one(db_,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_town_entry'")){
+        Statement prior(db_,"SELECT 1 FROM replay_7115_town_entry WHERE role=? AND attempt=?");
+        prior.number(1,role);prior.number(2,attempt);
+        if(prior.next())return {};
+    }
+    auto v=read_vitals(db_,role);
+    if(!v||v->ruleset!="r41-lv2-coat-7115"||v->hp_max!=1532||v->mp_max!=1319||v->hp==0)return {};
+    if(const auto pending=read_recovery(db_,role);pending&&pending->total!=pending->applied)return {};
+    {
+        Statement gear(db_,"SELECT slot,template_id,data,durability FROM native_equipment WHERE role=?");
+        gear.number(1,role);
+        if(!gear.next()||gear.number(0)!=14||gear.number(1)!=10400||gear.number(2)!=0||
+           gear.number(3)!=60||gear.next())return {};
+    }
+    {
+        // Both the settlement and the most recent server event must agree
+        // with the current revision. Never erase an intervening action.
+        Statement q(db_,"SELECT e.revision,r.hp,r.mp FROM replay_7115_result_vitals r "
+            "JOIN native_positions p ON p.role=r.role AND p.town=38 AND p.area=0 "
+            "JOIN replay_7115_vital_events e ON e.role=r.role AND e.attempt=r.attempt "
+            "AND e.room=r.room AND e.ms=r.ms AND e.hp=r.hp AND e.mp=r.mp "
+            "WHERE r.role=? AND r.attempt=? AND r.room=3 AND r.pending_heal=0 "
+            "AND e.kind='result_vitals' AND e.outcome='applied' AND e.id=("
+            "SELECT MAX(id) FROM replay_7115_vital_events WHERE role=r.role)");
+        q.number(1,role);q.number(2,attempt);
+        if(!q.next()||q.number(0)!=v->revision||q.number(1)!=v->hp||q.number(2)!=v->mp||q.next())return {};
+    }
+    const auto old=*v;
+    if(old.hp!=old.hp_max||old.mp!=old.mp_max){
+        v->hp=v->hp_max;v->mp=v->mp_max;v->revision=next_revision(old.revision);
+        Statement u(db_,"UPDATE native_vitals SET hp=hp_max,mp=mp_max,revision=? WHERE role=? AND revision=?");
+        u.number(1,v->revision);u.number(2,role);u.number(3,old.revision);u.write();changed_one(db_);
+    }
+    exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_town_entry("
+        "role INTEGER NOT NULL,attempt INTEGER NOT NULL,revision_before INTEGER NOT NULL,"
+        "hp_before INTEGER NOT NULL,mp_before INTEGER NOT NULL,revision_after INTEGER NOT NULL,"
+        "hp INTEGER NOT NULL,mp INTEGER NOT NULL,PRIMARY KEY(role,attempt),"
+        "FOREIGN KEY(role,attempt) REFERENCES replay_7115_result_vitals(role,attempt),"
+        "CHECK(hp_before>0 AND mp_before>=0 AND hp>=hp_before AND mp>=mp_before),"
+        "CHECK(revision_after=revision_before+(hp!=hp_before OR mp!=mp_before)))");
+    Statement receipt(db_,"INSERT INTO replay_7115_town_entry("
+        "role,attempt,revision_before,hp_before,mp_before,revision_after,hp,mp) VALUES(?,?,?,?,?,?,?,?)");
+    receipt.number(1,role);receipt.number(2,attempt);receipt.number(3,old.revision);
+    receipt.number(4,old.hp);receipt.number(5,old.mp);receipt.number(6,v->revision);
+    receipt.number(7,v->hp);receipt.number(8,v->mp);receipt.write();changed_one(db_);
+    if(read_vitals(db_,role)!=v)throw BattleRejected("town entry postcondition");
+    tx.commit();return v;
+}
+
 std::optional<NativeVitals> Store::native_vitals(std::int64_t account,std::int64_t role){
     const std::scoped_lock lock(mu_);Transaction tx(db_);recovery_owned(db_,account,role);
     const auto out=read_vitals(db_,role);tx.commit();return out;
@@ -858,10 +1199,351 @@ NativeVitals Store::refresh_native_recovery(std::int64_t account,std::int64_t ro
     const std::scoped_lock lock(mu_);Transaction tx(db_);recovery_owned(db_,account,role);
     const auto out=refresh_recovery(db_,role,now);tx.commit();return out;
 }
+
+namespace {
+using I64=std::int64_t;
+struct RoomClock {
+    I64 attempt{},room{},seq{},ms{},hp_rem{},mp_rem{};
+    ReplayRates rates{};
+    bool operator==(const RoomClock&)const=default;
+};
+constexpr I64 minute_ms=60000;
+std::optional<RoomClock> read_battle_clock(sqlite3* db,I64 id){
+    Statement s(db,"SELECT attempt,room,seq,ms,hp_rem,mp_rem,hp_rate,mp_rate,mp_tenth "
+                   "FROM replay_7115_combat WHERE role=?");
+    s.number(1,id);
+    if(!s.next())return {};
+    RoomClock c{s.number(0),s.number(1),s.number(2),s.number(3),
+        s.number(4),s.number(5),{s.number(6),s.number(7),s.number(8)}};
+    if(c.attempt<=0||c.room<0||c.room>3||c.seq<0||c.ms<0||c.hp_rem<0||c.hp_rem>=minute_ms||
+       c.mp_rem<0||c.rates.mp_tenth<0||c.rates.mp_tenth>9||
+       c.mp_rem>=minute_ms*(c.rates.mp_tenth?10:1)||s.next())throw std::runtime_error("invalid persisted combat clock");
+    return c;
+}
+// The remainder is measured in points * milliseconds per minute. Never bank
+// unused recovery at cap. Maxima have been checked against the fixture first.
+void recover_points(I64& value,I64 limit,I64& rem,I64 per_min,I64 elapsed,I64 scale=1){
+    const auto missing=limit-value;
+    if(missing==0){rem=0;return;}
+    if(per_min==0)return;
+    const auto denominator=minute_ms*scale;
+    const auto to_cap=missing*denominator-rem;
+    if(elapsed>=(to_cap+per_min-1)/per_min){value=limit;rem=0;return;}
+    const auto earned=elapsed*per_min+rem;
+    value+=earned/denominator;rem=earned%denominator;
+}
+}
+BattleResult Store::step_battle(I64 account,I64 role,const NativeBirth& attempt,
+                               unsigned room,ReplayRates rates,ReplayBattle op,I64 now,const ReplayActorStart* start){
+    const std::scoped_lock lock(mu_);Transaction tx(db_);
+    const auto out=step_battle_locked(account,role,attempt,room,rates,op,now,nullptr,start);
+    tx.commit();
+    return out;
+}
+BattleResult Store::step_battle_locked(I64 account,I64 role,const NativeBirth& attempt,
+                               unsigned room,ReplayRates rates,ReplayBattle op,I64 now,const ReplayFinal* end,
+                               const ReplayActorStart* start,BattleEntry entry){
+    using K=ReplayBattle::Kind;
+    namespace events=dfo115::room_events;
+    if(end&&(op.kind!=K::Tick||room!=3||end->attempt_revision!=attempt.revision||
+             end->hp<=0||end->hp>1532||end->mp<0||end->mp>1319||
+             rates!=ReplayRates{0,events::coated_lv2_mp_per_min,0}))
+        throw BattleRejected("invalid final measurement");
+    const bool ghost=op.kind==K::Ghost;
+    const bool upper=op.kind==K::Upper;
+    const bool action=op.kind==K::Hit||op.kind==K::Cast||ghost;
+    if((ghost&&op.points!=events::ghost_cost)||
+       ((ghost||upper)&&rates!=ReplayRates{0,events::coated_lv2_mp_per_min,0})||
+       ((op.source!=0||op.ordinal!=0)&&
+        (op.kind!=K::Hit||op.source<0||op.source>65535||op.ordinal<=0)))
+        throw BattleRejected("invalid battle source or skill");
+    const bool check_hp=op.kind==K::MapHP;
+    if((!action&&!check_hp&&!upper&&op.kind!=K::Tick&&op.kind!=K::Enter)||now<0||room>3||
+       (check_hp&&(op.sequence!=0||op.points<=0||room>=3||rates.hp_per_min!=0))||
+       rates.mp_tenth<0||rates.mp_tenth>9||rates.hp_per_min<0||rates.mp_per_min<0||rates.hp_per_min>1000000||rates.mp_per_min>1000000||
+       (action?(op.sequence<=0||op.points<=0):(!check_hp&&(op.sequence!=0||op.points!=0))))
+        throw BattleRejected("invalid battle parameters");
+    if(role!=1||attempt.stage!=NativeBirth::Stage::Begun||attempt.route!=7115||
+       replay_owner(db_,account,role)!=attempt||xp7115::replay_level(replay_total(db_,role))!=2)
+        throw BattleRejected("inactive battle");
+    const auto before=read_vitals(db_,role);
+    if(!before||before->ruleset!="r41-lv2-coat-7115"||before->hp_max!=1532||before->mp_max!=1319||
+       (op.kind==K::Cast&&op.points>before->mp_max)||(op.kind==K::Hit&&op.points>before->hp_max))
+        throw BattleRejected("unsupported profile or amount");
+    {
+        Statement gear(db_,"SELECT slot,template_id,data,durability FROM native_equipment WHERE role=?");
+        gear.number(1,role);
+        if(!gear.next()||gear.number(0)!=14||gear.number(1)!=10400||gear.number(2)!=0||
+           gear.number(3)!=60||gear.next())throw BattleRejected("gear changed");
+    }
+    if(op.kind==K::Enter){
+        // Only an explicitly enabled replay can create this auxiliary table.
+        exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_combat("
+            "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+            "attempt INTEGER NOT NULL,room INTEGER NOT NULL,seq INTEGER NOT NULL,ms INTEGER NOT NULL,"
+            "hp_rem INTEGER NOT NULL,mp_rem INTEGER NOT NULL,hp_rate INTEGER NOT NULL,mp_rate INTEGER NOT NULL,"
+            "mp_tenth INTEGER NOT NULL DEFAULT 0)");
+        // A previous isolated fixture may carry an old whole-rate clock.
+        // Migrate only upon entering a replay; existing remainders keep their units.
+        if(!one(db_,"SELECT count(*) FROM pragma_table_info('replay_7115_combat') WHERE name='mp_tenth'"))
+            exec(db_,"ALTER TABLE replay_7115_combat ADD COLUMN mp_tenth INTEGER NOT NULL DEFAULT 0");
+    }else if(!one(db_,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_combat'"))
+        throw BattleRejected("battle not opened");
+    const auto old=read_battle_clock(db_,role);
+    RoomClock c{};
+    // Only credit_replay_spawn can enter a later room without a previous
+    // Lv2 clock. It owns the same transaction and just inserted the XP row.
+    const bool crossing=entry==BattleEntry::LevelCrossing;
+    if(crossing&&(old||start||end||op.kind!=K::Enter||before->revision!=1||
+                  before->hp!=before->hp_max||before->mp!=before->mp_max||
+                  rates!=ReplayRates{0,events::coated_lv2_mp_per_min,0}))
+        throw BattleRejected("invalid first level clock");
+    if(old&&now<old->ms)throw BattleRejected("battle clock rollback");
+    if(op.kind==K::Enter){
+        if(old&&old->attempt==attempt.revision){
+            if(old->room+1!=room||old->rates!=rates)throw BattleRejected("invalid room transition");
+            c=*old;
+        }else if((room!=0&&!crossing)||(old&&old->attempt>attempt.revision))throw BattleRejected("expected first room");
+        // Loading screens and time spent offline cannot grant passive points.
+        c.attempt=attempt.revision;c.room=room;c.seq=0;c.ms=now;c.rates=rates;
+    }else{
+        if(!old||old->attempt!=attempt.revision||old->room!=room||old->rates!=rates)
+            throw BattleRejected("stale room, attempt or rates");
+        c=*old;
+        if(action&&(c.seq==INT64_MAX||op.sequence!=c.seq+1))
+            throw BattleRejected("duplicate or out of order");
+    }
+    // This journal is local to the isolated replay. A door measurement is
+    // absolute, a hit is a delta, and a monster death never calls this API.
+    // Persist item healing, passive points, and the final operation separately.
+    if(op.kind==K::Enter){
+        exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_vital_events("
+             "id INTEGER PRIMARY KEY,role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+             "attempt INTEGER NOT NULL,room INTEGER NOT NULL,ms INTEGER NOT NULL,seq INTEGER NOT NULL,"
+             "kind TEXT NOT NULL,outcome TEXT NOT NULL,source INTEGER NOT NULL,ordinal INTEGER NOT NULL,"
+             "hp_before INTEGER NOT NULL,mp_before INTEGER NOT NULL,item_hp INTEGER NOT NULL,item_mp INTEGER NOT NULL,"
+             "passive_hp INTEGER NOT NULL,passive_mp INTEGER NOT NULL,action_hp INTEGER NOT NULL,action_mp INTEGER NOT NULL,"
+             "hp INTEGER NOT NULL,mp INTEGER NOT NULL,revision INTEGER NOT NULL,"
+             "CHECK(hp_before+item_hp+passive_hp+action_hp=hp),"
+             "CHECK(mp_before+item_mp+passive_mp+action_mp=mp))");
+        exec(db_,"CREATE INDEX IF NOT EXISTS replay_7115_ghost_ms ON replay_7115_vital_events"
+             "(role,attempt,ms) WHERE kind='ghost' AND outcome='applied'");
+        exec(db_,"CREATE UNIQUE INDEX IF NOT EXISTS replay_7115_source_hit ON replay_7115_vital_events"
+             "(role,attempt,room,source,ordinal) WHERE kind='hit' AND ordinal>0");
+    }
+    // A new actor is distinct from a resource tick, checkpoint or consumable.
+    // Cross-check the previous attempt, last *committed* resource event and
+    // revision before starting from the same full profile as the client.
+    auto origin=*before;
+    if(start){
+        const auto& prior=start->prior;
+        if(op.kind!=K::Enter||room!=0||end||start->percent!=100||start->saved!=*before||
+           prior.stage!=NativeBirth::Stage::Begun||prior.route!=attempt.route||
+           prior.attempt_id.empty()||prior.attempt_id==attempt.attempt_id||
+           prior.revision<=0||prior.revision!=attempt.revision-1||
+           prior.attempts<=0||prior.attempts!=attempt.attempts-1||
+           rates!=ReplayRates{0,events::coated_lv2_mp_per_min,0})
+            throw BattleRejected("stale or unsupported actor initialization");
+        const auto potion=read_recovery(db_,role);
+        if(old&&old->attempt==prior.revision&&old->rates==rates&&before->hp>0&&
+           (!potion||potion->applied==potion->total)&&
+           (before->hp<before->hp_max||before->mp<before->mp_max)){
+            Statement last(db_,"SELECT id,attempt,room,seq,ms,hp,mp,revision FROM replay_7115_vital_events"
+                               " WHERE role=? ORDER BY id DESC LIMIT 1");
+            last.number(1,role);
+            if(last.next()&&last.number(1)==old->attempt&&last.number(2)==old->room&&
+               last.number(3)==old->seq&&last.number(4)<=old->ms&&last.number(5)==before->hp&&
+               last.number(6)==before->mp&&last.number(7)==before->revision){
+                origin.hp=origin.hp_max*start->percent/100;
+                origin.mp=origin.mp_max*start->percent/100;
+                exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_actor_start("
+                     "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+                     "attempt INTEGER NOT NULL,old_attempt INTEGER NOT NULL CHECK(old_attempt=attempt-1),"
+                     "old_event INTEGER NOT NULL UNIQUE REFERENCES replay_7115_vital_events(id),"
+                     "ms INTEGER NOT NULL,percent INTEGER NOT NULL CHECK(percent=100),"
+                     "hp_before INTEGER NOT NULL CHECK(hp_before>0),mp_before INTEGER NOT NULL,"
+                     "revision_before INTEGER NOT NULL,hp INTEGER NOT NULL,mp INTEGER NOT NULL,"
+                     "revision_after INTEGER NOT NULL CHECK(revision_after=revision_before+1),"
+                     "PRIMARY KEY(role,attempt))");
+                Statement receipt(db_,"INSERT INTO replay_7115_actor_start("
+                     "role,attempt,old_attempt,old_event,ms,percent,hp_before,mp_before,revision_before,hp,mp,revision_after)"
+                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+                receipt.number(1,role);receipt.number(2,c.attempt);receipt.number(3,old->attempt);
+                receipt.number(4,last.number(0));receipt.number(5,now);receipt.number(6,start->percent);
+                receipt.number(7,before->hp);receipt.number(8,before->mp);receipt.number(9,before->revision);
+                receipt.number(10,origin.hp);receipt.number(11,origin.mp);receipt.number(12,next_revision(before->revision));
+                receipt.write();changed_one(db_);
+            }
+        }
+    }
+    bool cooling=false;
+    if(ghost){
+        // The current attempt survives doors and process restarts. Only a
+        // successfully debited cast starts cooldown. Rejection never extends it.
+        Statement q(db_,"SELECT ms FROM replay_7115_vital_events WHERE role=? AND attempt=?"
+                    " AND kind='ghost' AND outcome='applied' ORDER BY ms DESC LIMIT 1");
+        q.number(1,role);q.number(2,attempt.revision);
+        if(q.next()){
+            const auto prior=q.number(0);
+            if(prior<0||prior>now)throw BattleRejected("invalid cast clock");
+            cooling=now-prior<events::ghost_cooldown_ms;
+        }
+    }
+    if(op.ordinal>0){
+        Statement q(db_,"SELECT max(ordinal) FROM replay_7115_vital_events WHERE role=? AND attempt=?"
+                    " AND room=? AND kind='hit' AND source=? AND ordinal>0");
+        q.number(1,role);q.number(2,attempt.revision);q.number(3,room);q.number(4,op.source);
+        if(!q.next()||q.number(0)!=op.ordinal-1)throw BattleRejected("stale source ordinal");
+    }
+    // The timer can expire in a frame that arrived between service polls.
+    // Settle inside this transaction before testing the absolute checkpoint.
+    // Any refusal rolls back both the timer and the checkpoint together.
+    std::optional<NativeRecovery> recovery;
+    auto v=refresh_recovery(db_,role,now,&recovery);
+    const auto stored=v;
+    if(origin!=*before){
+        if(stored!=*before)throw BattleRejected("unexpected recovery at actor start");
+        v=origin;
+    }
+    const auto settled=v;
+    if(check_hp){
+        if(settled.hp<=0||op.points>settled.hp||
+           (recovery&&recovery->applied!=recovery->total))
+            throw BattleRejected("inconsistent HP checkpoint");
+        exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_hp_checkpoints("
+            "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+            "attempt INTEGER NOT NULL,room INTEGER NOT NULL,ms INTEGER NOT NULL,"
+            "previous INTEGER NOT NULL,observed INTEGER NOT NULL,prior_rev INTEGER NOT NULL,"
+            "PRIMARY KEY(role,attempt,room),CHECK(observed>0 AND observed<=previous))");
+        Statement once(db_,"INSERT OR IGNORE INTO replay_7115_hp_checkpoints"
+            "(role,attempt,room,ms,previous,observed,prior_rev) VALUES(?,?,?,?,?,?,?)");
+        once.number(1,role);once.number(2,attempt.revision);once.number(3,room);once.number(4,now);
+        once.number(5,settled.hp);once.number(6,op.points);once.number(7,settled.revision);
+        once.write();
+        if(sqlite3_changes(db_)!=1)throw BattleRejected("HP checkpoint exists");
+    }
+    // Pending item effects and passive regeneration precede this event. One
+    // transaction also covers the durable sequence watermark for failed casts.
+    const auto elapsed=now-c.ms;
+    c.ms=now;
+    if(v.hp>0){
+        recover_points(v.hp,v.hp_max,c.hp_rem,rates.hp_per_min,elapsed);
+        const I64 scale=rates.mp_tenth?10:1;
+        recover_points(v.mp,v.mp_max,c.mp_rem,rates.mp_per_min*scale+rates.mp_tenth,elapsed,scale);
+    }
+    const auto passive=v;
+    if(check_hp){v.hp=op.points;c.hp_rem=0;}
+    // End-of-room observations cannot award points, clear a room, or be
+    // used as individual damage / spell reports. Apply independently:
+    // e.g. a timing difference on MP must not lose a valid HP decrease.
+    if(end){
+        const bool healing=recovery && recovery->applied!=recovery->total;
+        if(v.hp>0){
+            if(!healing&&end->hp<v.hp){v.hp=end->hp;c.hp_rem=0;}
+            if(end->mp<v.mp){v.mp=end->mp;c.mp_rem=0;}
+        }
+        exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_result_vitals("
+            "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+            "attempt INTEGER NOT NULL,room INTEGER NOT NULL CHECK(room=3),ms INTEGER NOT NULL,"
+            "reported_hp INTEGER NOT NULL CHECK(reported_hp BETWEEN 1 AND 1532),"
+            "reported_mp INTEGER NOT NULL CHECK(reported_mp BETWEEN 0 AND 1319),"
+            "settled_hp INTEGER NOT NULL,settled_mp INTEGER NOT NULL,"
+            "hp INTEGER NOT NULL CHECK(hp BETWEEN 0 AND settled_hp),"
+            "mp INTEGER NOT NULL CHECK(mp BETWEEN 0 AND settled_mp),"
+            "pending_heal INTEGER NOT NULL CHECK(pending_heal IN(0,1)),"
+            "PRIMARY KEY(role,attempt))");
+        Statement s(db_,"INSERT INTO replay_7115_result_vitals("
+            "role,attempt,room,ms,reported_hp,reported_mp,settled_hp,settled_mp,hp,mp,pending_heal)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+        s.number(1,role);s.number(2,c.attempt);s.number(3,room);s.number(4,now);
+        s.number(5,end->hp);s.number(6,end->mp);s.number(7,passive.hp);s.number(8,passive.mp);
+        s.number(9,v.hp);s.number(10,v.mp);s.number(11,healing?1:0);
+        s.write();changed_one(db_);
+    }
+
+    auto outcome=BattleResult::State::Applied;
+    if(action){
+        c.seq=op.sequence;
+        if(v.hp==0)outcome=BattleResult::State::Dead;
+        else if(cooling)outcome=BattleResult::State::Cooldown;
+        else if(op.kind==K::Hit)v.hp-=std::min(v.hp,op.points);
+        else if(v.mp<op.points)outcome=BattleResult::State::InsufficientMP;
+        else v.mp-=op.points;
+    }
+    if(v.hp==0)c.hp_rem=c.mp_rem=0;
+    if(v.hp!=stored.hp||v.mp!=stored.mp){
+        v.revision=next_revision(stored.revision);
+        Statement q(db_,"UPDATE native_vitals SET hp=?,mp=?,revision=? WHERE role=? AND revision=?");
+        q.number(1,v.hp);q.number(2,v.mp);q.number(3,v.revision);q.number(4,role);q.number(5,stored.revision);
+        q.write();changed_one(db_);
+    }
+    if(!old||c!=*old){
+        Statement write(db_,old?
+            "UPDATE replay_7115_combat SET attempt=?,room=?,seq=?,ms=?,hp_rem=?,mp_rem=?,hp_rate=?,mp_rate=?,mp_tenth=? WHERE role=?":
+            "INSERT INTO replay_7115_combat(attempt,room,seq,ms,hp_rem,mp_rem,hp_rate,mp_rate,mp_tenth,role) VALUES(?,?,?,?,?,?,?,?,?,?)");
+        write.number(1,c.attempt);write.number(2,c.room);write.number(3,c.seq);write.number(4,c.ms);
+        write.number(5,c.hp_rem);write.number(6,c.mp_rem);write.number(7,rates.hp_per_min);
+        write.number(8,rates.mp_per_min);write.number(9,rates.mp_tenth);write.number(10,role);write.write();changed_one(db_);
+    }
+    if(end||op.kind!=K::Tick||before->revision!=v.revision){
+        const auto category=crossing?"level_entry":end?"result_vitals":ghost?"ghost":upper?"upper":check_hp?"map_hp":op.kind==K::Hit?"hit":
+            op.kind==K::Cast?"cast":op.kind==K::Enter?"enter":"regen";
+        const auto state=outcome==BattleResult::State::Dead||((upper||end)&&v.hp==0)?"dead":
+            outcome==BattleResult::State::InsufficientMP?"insufficient":
+            outcome==BattleResult::State::Cooldown?"cooldown":"applied";
+        Statement j(db_,"INSERT INTO replay_7115_vital_events("
+                    "role,attempt,room,ms,seq,kind,outcome,source,ordinal,hp_before,mp_before,item_hp,item_mp,"
+                    "passive_hp,passive_mp,action_hp,action_mp,hp,mp,revision)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        j.number(1,role);j.number(2,c.attempt);j.number(3,c.room);j.number(4,now);j.number(5,c.seq);
+        j.str(6,category);j.str(7,state);j.number(8,op.source);j.number(9,op.ordinal);
+        j.number(10,origin.hp);j.number(11,origin.mp);
+        j.number(12,settled.hp-origin.hp);j.number(13,settled.mp-origin.mp);
+        j.number(14,passive.hp-settled.hp);j.number(15,passive.mp-settled.mp);
+        j.number(16,v.hp-passive.hp);j.number(17,v.mp-passive.mp);
+        j.number(18,v.hp);j.number(19,v.mp);j.number(20,v.revision);
+        j.write();changed_one(db_);
+    }
+    if(read_vitals(db_,role)!=v||read_battle_clock(db_,role)!=c)
+        throw std::runtime_error("combat postcondition");
+    // Keep the same fractional units as recover_points(). An intervening
+    // hit, cast or map observation must not defer the next earned point.
+    I64 due=recovery?recovery_wake(*recovery,now):1000;
+    auto schedule=[&](I64 value,I64 cap,I64 rem,I64 rate,I64 scale){
+        if(v.hp<=0||value>=cap||rate<=0)return;
+        const I64 wait=(minute_ms*scale-rem+rate-1)/rate;
+        due=std::min(due,wait);
+    };
+    schedule(v.hp,v.hp_max,c.hp_rem,rates.hp_per_min,1);
+    const I64 units=rates.mp_tenth?10:1;
+    schedule(v.mp,v.mp_max,c.mp_rem,rates.mp_per_min*units+rates.mp_tenth,units);
+    return {v,outcome,c.seq,due};
+}
+
+// The revision guards against duplicate delivery, even across a restart.
+// Settle elapsed healing first so a later hit cannot reclaim capped healing.
+NativeVitals Store::damage_replay_actor(std::int64_t account,std::int64_t role,
+    const NativeBirth& attempt,std::int64_t before_revision,std::int64_t loss,std::int64_t now){
+    const std::scoped_lock lock(mu_);Transaction tx(db_);recovery_owned(db_,account,role);
+    if(attempt.route!=7115||attempt.stage!=NativeBirth::Stage::Begun||read_birth(db_,role)!=attempt)
+        throw NativeConsumableRejected("not the active prologue attempt");
+    const auto prev=read_vitals(db_,role);
+    if(!prev||prev->revision!=before_revision||prev->hp<=0||loss<=0||loss>prev->hp_max)
+        throw NativeConsumableRejected("stale or invalid damage");
+    auto v=refresh_recovery(db_,role,now);
+    const auto rev=v.revision;
+    v.hp-=std::min(loss,v.hp);v.revision=next_revision(rev);
+    Statement q(db_,"UPDATE native_vitals SET hp=?,revision=? WHERE role=? AND revision=?");
+    q.number(1,v.hp);q.number(2,v.revision);q.number(3,role);q.number(4,rev);q.write();changed_one(db_);
+    if(read_vitals(db_,role)!=v)throw std::runtime_error("damage postcondition");
+    tx.commit();return v;
+}
 NativeConsumeResult Store::consume_native_strawberry(std::int64_t account,std::int64_t role,
-    std::string_view session,std::uint32_t token,std::int64_t slot,const TrustedStrawberryProfile& p,std::int64_t now){
+    std::string_view session,std::uint32_t token,std::int64_t slot,const TrustedStrawberryProfile& p,std::int64_t now,const NativeBirth* expected_attempt){
     if(!safe_label(session)||slot<65||slot>104)throw NativeConsumableRejected("invalid consumable operation identity or slot");
     const std::scoped_lock lock(mu_);Transaction tx(db_);recovery_owned(db_,account,role);
+    if(expected_attempt&&(expected_attempt->route!=7115||expected_attempt->stage!=NativeBirth::Stage::Begun||
+        read_birth(db_,role)!=*expected_attempt))throw NativeConsumableRejected("inactive consumable attempt");
     {
         Statement q(db_,"SELECT slot,template_id,result FROM native_consumable_receipts WHERE role=? AND session_id=? AND token=?");
         q.number(1,role);q.str(2,session);q.number(3,token);
@@ -939,6 +1621,153 @@ std::int64_t Store::create_native_prologue_role(std::int64_t account,std::string
         throw std::runtime_error("native creation postcondition");
     tx.commit();return id;
 }
+Store::ReplaySlots Store::replay_slots(std::int64_t account,std::int64_t role){
+    const std::scoped_lock lock(mu_);Transaction tx(db_);
+    (void)replay_owner(db_,account,role);
+    auto result=read_slots7115(db_,role);
+    tx.commit();return result;
+}
+std::optional<Store::ReplayBar> Store::move_replay_skill(std::int64_t account,std::int64_t role,
+        const NativeBirth& active,unsigned bank,unsigned source,unsigned dest,ReplayBar expected){
+    ReplayBar changed=expected;
+    if(bank>=ReplaySlots{}.size()||!changed.move(source,dest))return std::nullopt;
+    const std::scoped_lock lock(mu_);Transaction tx(db_);
+    if(active.stage!=NativeBirth::Stage::Begun||replay_owner(db_,account,role)!=active)return std::nullopt;
+    auto bars=read_slots7115(db_,role);
+    if(bars[bank]!=expected)return std::nullopt;
+    // A single row prevents transient duplicate slots and half-applied swaps.
+    static_assert(ReplayBar::capacity==14);
+    exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_bar("
+             "role INTEGER NOT NULL REFERENCES native_birth(role),"
+             "bank INTEGER NOT NULL CHECK(bank IN(0,1)),"
+             "upper_slot INTEGER NOT NULL CHECK(typeof(upper_slot)='integer' AND upper_slot BETWEEN 0 AND 13),"
+             "hard_slot INTEGER NOT NULL CHECK(typeof(hard_slot)='integer' AND hard_slot BETWEEN 0 AND 13),"
+             "CHECK(upper_slot<>hard_slot),PRIMARY KEY(role,bank))");
+    Statement put(db_,"INSERT INTO replay_7115_bar(role,bank,upper_slot,hard_slot) VALUES(?,?,?,?) "
+                      "ON CONFLICT(role,bank) DO UPDATE SET upper_slot=excluded.upper_slot,hard_slot=excluded.hard_slot");
+    put.number(1,role);put.number(2,bank);put.number(3,changed.upper);put.number(4,changed.hard);put.write();
+    bars[bank]=changed;
+    if(read_slots7115(db_,role)!=bars)throw std::runtime_error("replay bar write mismatch");
+    tx.commit();return changed;
+}
+int Store::replay_experience(std::int64_t account,std::int64_t role){
+    const std::scoped_lock lock(mu_);Transaction tx(db_);
+    (void)replay_owner(db_,account,role);
+    const auto total=one(db_,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_xp'")
+        ?replay_total(db_,role):0;
+    tx.commit();return total;
+}
+namespace {
+Store::EarlyHP early_hp_locked(sqlite3* db,I64 account,I64 role,const NativeBirth& active,unsigned room) {
+    if(role!=1||room>=xp7115::rosters.size()||active.stage!=NativeBirth::Stage::Begun||
+       replay_owner(db,account,role)!=active||read_vitals(db,role)||read_recovery(db,role))
+        throw BattleRejected("inactive early HP profile");
+    if(one(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_xp'")&&
+       xp7115::replay_level(replay_total(db,role))!=1)
+        throw BattleRejected("early HP ended on level change");
+    Statement coat(db,"SELECT slot,template_id,data,durability FROM native_equipment WHERE role=?");
+    coat.number(1,role);
+    if(!coat.next()||coat.number(0)!=14||coat.number(1)!=10400||coat.number(2)!=0||
+       coat.number(3)!=60||coat.next())throw BattleRejected("early HP equipment changed");
+    const auto cap=dfo115::native_item_effects::slayer_town_fixture(1,true).maxima.hp;
+    Store::EarlyHP out{active.revision,static_cast<I64>(room),cap,cap};
+    if(!one(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_early_hp'"))return out;
+    Statement q(db,"SELECT room,ms,cap,prior_limit,hp FROM replay_7115_early_hp WHERE role=? AND attempt=? ORDER BY room");
+    q.number(1,role);q.number(2,active.revision);
+    while(q.next()){
+        if(q.number(0)<=out.last_exit||q.number(0)>=out.room||q.number(1)<out.sampled_ms||
+           q.number(2)!=cap||q.number(3)!=out.ceiling||q.number(4)<=0||q.number(4)>out.ceiling)
+            throw BattleRejected("inconsistent early HP chain");
+        out.last_exit=q.number(0);out.sampled_ms=q.number(1);out.ceiling=q.number(4);
+    }
+    return out;
+}
+}
+Store::EarlyHP Store::early_hp(I64 account,I64 role,const NativeBirth& active,unsigned room){
+    const std::scoped_lock lock(mu_);Transaction tx(db_);
+    const auto out=early_hp_locked(db_,account,role,active,room);
+    tx.commit();return out;
+}
+Store::EarlyHP Store::record_early_hp(I64 account,I64 role,const NativeBirth& active,
+                                     const EarlyHP& expected,I64 observed,I64 now){
+    if(expected.room<0||expected.room>2||observed<=0||now<0)
+        throw BattleRejected("unsupported early checkpoint");
+    const auto room=static_cast<unsigned>(expected.room);
+    const std::scoped_lock lock(mu_);Transaction tx(db_);
+    const auto old=early_hp_locked(db_,account,role,active,room);
+    if(old!=expected||observed>old.ceiling||now<old.sampled_ms)
+        throw BattleRejected("stale or increasing early HP");
+    // The session has also verified that every issued monster in this room
+    // was reported during this attempt. Historical XP alone is never a door.
+    if(!one(db_,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_xp'"))
+        throw BattleRejected("early room lacks receipts");
+    const auto count=xp7115::first_uid(static_cast<std::uint8_t>(room+1));
+    Statement receipts(db_,"SELECT count(*) FROM replay_7115_xp WHERE role=? AND slot>=0 AND slot<?");
+    receipts.number(1,role);receipts.number(2,count);
+    if(!receipts.next()||receipts.number(0)!=count)throw BattleRejected("early room receipts incomplete");
+    exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_early_hp("
+             "role INTEGER NOT NULL REFERENCES native_birth(role),attempt INTEGER NOT NULL CHECK(attempt>0),"
+             "room INTEGER NOT NULL CHECK(room BETWEEN 0 AND 2),ms INTEGER NOT NULL CHECK(ms>=0),"
+             "cap INTEGER NOT NULL CHECK(cap>0),prior_limit INTEGER NOT NULL CHECK(prior_limit BETWEEN 1 AND cap),"
+             "hp INTEGER NOT NULL CHECK(hp BETWEEN 1 AND prior_limit),PRIMARY KEY(role,attempt,room))");
+    Statement add(db_,"INSERT INTO replay_7115_early_hp(role,attempt,room,ms,cap,prior_limit,hp) VALUES(?,?,?,?,?,?,?)");
+    add.number(1,role);add.number(2,active.revision);add.number(3,old.room);add.number(4,now);
+    add.number(5,old.cap);add.number(6,old.ceiling);add.number(7,observed);add.write();changed_one(db_);
+    const auto next=early_hp_locked(db_,account,role,active,room+1);
+    if(next.last_exit!=old.room||next.ceiling!=observed||next.sampled_ms!=now)
+        throw std::runtime_error("early HP readback mismatch");
+    tx.commit();return next;
+}
+Store::ReplayAward Store::credit_replay_spawn(std::int64_t account,std::int64_t role,
+                                             const NativeBirth& active,std::uint8_t room,std::uint16_t uid,
+                                             std::optional<std::int64_t> level_clock){
+    const auto first=xp7115::first_uid(room);
+    if(uid<first||static_cast<std::size_t>(uid-first)>=xp7115::rosters[room].size())
+        throw NativeBirthRejected("XP slot outside current map");
+    const std::scoped_lock lock(mu_);Transaction tx(db_);
+    if(active.stage!=NativeBirth::Stage::Begun||replay_owner(db_,account,role)!=active)
+        throw NativeBirthRejected("stale XP attempt");
+    // Do not migrate ordinary databases. This optional replay-only table is
+    // created by the first validated spawn report, never at service startup.
+    exec(db_,"CREATE TABLE IF NOT EXISTS replay_7115_xp("
+             "role INTEGER NOT NULL REFERENCES native_birth(role),"
+             "slot INTEGER NOT NULL CHECK(typeof(slot)='integer' AND slot BETWEEN 0 AND 15),"
+             "revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>0),"
+             "amount INTEGER NOT NULL CHECK(amount=30),PRIMARY KEY(role,slot))");
+    const int before=replay_total(db_,role);
+    Statement add(db_,"INSERT INTO replay_7115_xp(role,slot,revision,amount) "
+                      "SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM replay_7115_xp WHERE role=? AND slot=?)");
+    add.number(1,role);add.number(2,uid);add.number(3,active.revision);
+    add.number(4,xp7115::base_xp);add.number(5,role);add.number(6,uid);add.write();
+    const int delta=sqlite3_changes(db_)?xp7115::base_xp:0;
+    const int total=replay_total(db_,role);
+    if(total!=before+delta)throw std::runtime_error("replay XP commit mismatch");
+    ReplayAward award{delta,total};
+    if(level_clock&&delta==xp7115::base_xp&&role==1&&xp7115::replay_level(before)==1&&
+       xp7115::replay_level(total)==2){
+        // Never grant health from a kill. Only an absent Lv2 profile can
+        // start here, when the verified growth sheet replaces the Lv1 actor.
+        Statement gear(db_,"SELECT slot,template_id,data,durability FROM native_equipment WHERE role=?");
+        gear.number(1,role);
+        if(gear.next()&&gear.number(0)==14&&gear.number(1)==10400&&gear.number(2)==0&&
+           gear.number(3)==60&&!gear.next()){
+            if(read_vitals(db_,role)||read_recovery(db_,role))
+                throw BattleRejected("unexpected resources before first level crossing");
+            const auto profile=dfo115::native_item_effects::slayer_town_fixture(2,true).maxima;
+            if(dfo115::native_baseline::slayer_unadvanced_stats(2).base_percent!=100)
+                throw BattleRejected("unverified growth projection");
+            recovery_owned(db_,account,role);
+            Statement create(db_,"INSERT INTO native_vitals(role,hp,hp_max,mp,mp_max,ruleset,revision,last_utc_ms)"
+                                 " VALUES(?1,?2,?2,?3,?3,'r41-lv2-coat-7115',1,0)");
+            create.number(1,role);create.number(2,profile.hp);create.number(3,profile.mp);
+            create.write();changed_one(db_);
+            const ReplayRates rates{0,dfo115::room_events::coated_lv2_mp_per_min,0};
+            award.level_entry=step_battle_locked(account,role,active,room,rates,
+                {ReplayBattle::Kind::Enter,0,0},*level_clock,nullptr,nullptr,BattleEntry::LevelCrossing);
+        }
+    }
+    tx.commit();return award;
+}
 std::optional<NativeBirth> Store::native_birth(std::int64_t account,std::int64_t role){
     const std::scoped_lock lock(mu_);Transaction tx(db_);birth_owned(db_,account,role);
     const auto out=read_birth(db_,role);tx.commit();return out;
@@ -959,7 +1788,8 @@ NativeBirth Store::begin_native_birth(std::int64_t account,std::int64_t role,std
     if(read_birth(db_,role)!=std::optional<NativeBirth>(out))throw std::runtime_error("birth begin postcondition");
     tx.commit();return out;
 }
-NativeBirth Store::complete_native_birth(std::int64_t account,std::int64_t role,const TrustedNativeBirthClear& clear){
+NativeBirth Store::complete_native_birth(std::int64_t account,std::int64_t role,const TrustedNativeBirthClear& clear,
+                                         std::optional<ReplayFinal> end,std::optional<ReplayClockClose> clock_only){
     if(!clear.server_confirmed_clear||clear.route!=7115||!safe_label(clear.server_attempt_id)||!safe_label(clear.server_clear_event_id))
         throw NativeBirthRejected("unconfirmed or invalid server prologue clear");
     const std::scoped_lock lock(mu_);Transaction tx(db_);birth_owned(db_,account,role);
@@ -971,6 +1801,17 @@ NativeBirth Store::complete_native_birth(std::int64_t account,std::int64_t role,
         tx.commit();return *old;
     }
     if(old->stage!=NativeBirth::Stage::Begun)throw NativeBirthRejected("birth not begun");
+    // Only after validated attempt identity and the idempotent retry path.
+    // No nested transaction: a failed position/clear update also rolls back
+    // the measurement, the passive clock and both journal entries.
+    if(end||clock_only){
+        if(clock_only&&(end||clock_only->attempt_revision!=old->revision))
+            throw BattleRejected("ambiguous or stale end clock");
+        const ReplayRates profile{0,dfo115::room_events::coated_lv2_mp_per_min,0};
+        const auto stop=end?end->now:clock_only->now;
+        (void)step_battle_locked(account,role,*old,3,profile,{ReplayBattle::Kind::Tick,0,0},
+                                 stop,end?&*end:nullptr);
+    }
     std::int64_t position_revision=1;
     {
         Statement q(db_,"SELECT revision FROM native_positions WHERE role=?");q.number(1,role);
@@ -989,6 +1830,1689 @@ NativeBirth Store::complete_native_birth(std::int64_t account,std::int64_t role,
        !final_role||final_role->x!=1677||final_role->y!=222||read_birth(db_,role)!=std::optional<NativeBirth>(out))
         throw std::runtime_error("birth completion postcondition");
     tx.commit();return out;
+}
+
+namespace {
+void ensure_skill_tree_tables(sqlite3* db) {
+    exec(db, "CREATE TABLE IF NOT EXISTS native_skill_profiles("
+             "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+             "job INTEGER NOT NULL CHECK(job BETWEEN 0 AND 17),"
+             "adv INTEGER NOT NULL CHECK(adv BETWEEN 0 AND 5),"
+             "awakening INTEGER NOT NULL CHECK(awakening BETWEEN 0 AND 3))");
+    exec(db, "CREATE TABLE IF NOT EXISTS native_skill_trees("
+             "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+             "bank INTEGER NOT NULL CHECK(bank IN(0,1)),"
+             "sp INTEGER NOT NULL CHECK(sp BETWEEN 0 AND 65535),"
+             "tp INTEGER NOT NULL CHECK(tp BETWEEN 0 AND 65535),"
+             "revision INTEGER NOT NULL CHECK(revision>0),"
+             "PRIMARY KEY(role,bank))");
+    exec(db, "CREATE TABLE IF NOT EXISTS native_skill_entries("
+             "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+             "bank INTEGER NOT NULL CHECK(bank IN(0,1)),"
+             "skill_id INTEGER NOT NULL CHECK(skill_id BETWEEN 1 AND 65534),"
+             "rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 255),"
+             "slot INTEGER NOT NULL CHECK((slot BETWEEN 0 AND 254) OR slot=65535),"
+             "commands BLOB NOT NULL,"
+             "PRIMARY KEY(role,bank,skill_id))");
+    exec(db, "CREATE TABLE IF NOT EXISTS native_skill_vp("
+             "role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+             "bank INTEGER NOT NULL CHECK(bank IN(0,1)),"
+             "kind INTEGER NOT NULL CHECK(kind IN(0,1)),"
+             "idx INTEGER NOT NULL CHECK(idx BETWEEN 0 AND 4),"
+             "skill_id INTEGER NOT NULL CHECK(skill_id BETWEEN 1 AND 65534),"
+             "opt INTEGER NOT NULL,"
+             "flag INTEGER NOT NULL DEFAULT 0,"
+             "PRIMARY KEY(role,bank,kind,idx))");
+}
+
+void check_skill_owner(sqlite3* db, std::int64_t account, std::int64_t role) {
+    if (!get_role(db, account, role)) throw Store::SkillTreeError("role ownership mismatch");
+}
+
+Store::SkillProfile skill_profile_from_character(std::uint8_t job, std::uint8_t grow_type) {
+    return {
+        std::min<std::uint8_t>(job, 17u),
+        std::min<std::uint8_t>(static_cast<std::uint8_t>(grow_type & 0x0fu), 5u),
+        std::min<std::uint8_t>(static_cast<std::uint8_t>((grow_type >> 4) & 0x03u), 3u)
+    };
+}
+
+Store::SkillProfile read_skill_profile_locked(sqlite3* db, std::int64_t role) {
+    if (one(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_skill_profiles'")) {
+        Statement q(db, "SELECT job,adv,awakening FROM native_skill_profiles WHERE role=?");
+        q.number(1, role);
+        if (q.next()) {
+            return {
+                static_cast<std::uint8_t>(q.number(0)),
+                static_cast<std::uint8_t>(q.number(1)),
+                static_cast<std::uint8_t>(q.number(2))
+            };
+        }
+    }
+    if (one(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_character_profile'")) {
+        Statement q(db, "SELECT job,grow_type FROM native_character_profile WHERE role=?");
+        q.number(1, role);
+        if (q.next()) {
+            return skill_profile_from_character(
+                static_cast<std::uint8_t>(std::max<std::int64_t>(0, q.number(0))),
+                static_cast<std::uint8_t>(std::max<std::int64_t>(0, q.number(1))));
+        }
+    }
+    return Store::SkillProfile{0, 0, 0};
+}
+
+int compute_rank_sp_cost(const dfo115::native_skill_catalog::SkillDef& def,
+                         const Store::SkillProfile& profile, int target_rank) {
+    namespace cat = dfo115::native_skill_catalog;
+    int price = (target_rank == 1) ? def.cost_first : def.cost_next;
+    if (cat::is_steal_skill(def, profile.adv, profile.awakening) && def.steal_pct > 0) {
+        const int scaled = static_cast<int>(static_cast<float>(def.steal_pct) * 0.01f * static_cast<float>(price));
+        price = scaled < 1 ? 1 : scaled;
+    }
+    return price;
+}
+
+std::uint32_t compute_spent_sp(const Store::SkillProfile& profile,
+                               const std::vector<Store::SkillRow>& skills) {
+    namespace cat = dfo115::native_skill_catalog;
+    std::map<std::uint16_t, std::uint8_t> floor_ranks;
+    for (const auto& [sid, rank] : cat::initial_skills(profile.job, profile.adv))
+        floor_ranks[sid] = rank;
+    std::uint32_t spent = 0;
+    for (const auto& row : skills) {
+        const auto* def = cat::find_skill(profile.job, row.id);
+        if (!def) continue;
+        const int floor_lv = floor_ranks.contains(row.id) ? static_cast<int>(floor_ranks[row.id]) : 0;
+        for (int lv = floor_lv + 1; lv <= static_cast<int>(row.rank); ++lv) {
+            const int price = compute_rank_sp_cost(*def, profile, lv);
+            if (price > 0) spent += static_cast<std::uint32_t>(price);
+        }
+    }
+    return spent;
+}
+
+std::uint32_t compute_vp_point(const Store::SkillProfile& profile, unsigned level, std::size_t var_count) {
+    if (var_count == 0 && level < 115 && profile.awakening < 3) return 0u;
+    return var_count >= 5 ? 0u : static_cast<std::uint32_t>(5u - var_count);
+}
+
+Store::SkillBankState make_default_skill_bank(sqlite3* db, std::int64_t role, unsigned bank,
+                                              const Store::SkillProfile& profile, unsigned level) {
+    namespace cat = dfo115::native_skill_catalog;
+    Store::SkillBankState state{};
+    state.sp = cat::cumulative_sp(level);
+    state.tp = 0;
+    state.revision = 1;
+    state.vp_point = compute_vp_point(profile, level, 0);
+    std::array<bool, 256> used{};
+    // Preserve legacy replay_7115_bar hotbar slots for Male Slayer if present.
+    std::optional<Store::ReplayBar> legacy_bar;
+    if (profile.job == 0 && bank < 2) {
+        try {
+            if (one(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='replay_7115_bar'")) {
+                const auto bars = read_slots7115(db, role);
+                legacy_bar = bars[bank];
+            } else {
+                legacy_bar = Store::ReplayBar{};
+            }
+        } catch (...) {
+            legacy_bar = Store::ReplayBar{};
+        }
+    }
+    const auto grants = cat::initial_skills(profile.job, profile.adv);
+    auto alloc_slot = [&](bool prefer_bar) -> std::uint16_t {
+        if (prefer_bar) {
+            for (unsigned s = 0; s < 14; ++s) {
+                if (!used[s]) { used[s] = true; return static_cast<std::uint16_t>(s); }
+            }
+        }
+        for (unsigned s = 14; s < 255; ++s) {
+            if (!used[s]) { used[s] = true; return static_cast<std::uint16_t>(s); }
+        }
+        return 65535;
+    };
+    if (legacy_bar) {
+        used[legacy_bar->upper] = true;
+        used[legacy_bar->hard] = true;
+    }
+    for (const auto& [sid, rank] : grants) {
+        std::uint16_t slot = 65535;
+        if (legacy_bar && sid == 46) slot = static_cast<std::uint16_t>(legacy_bar->upper);
+        else if (legacy_bar && sid == 5) slot = static_cast<std::uint16_t>(legacy_bar->hard);
+        else if (const auto* def = cat::find_skill(profile.job, sid); def && def->active()) {
+            // Put non-preset active starter skills on book/hotbar cleanly (exclude SkillPreset 452/etc).
+            const bool is_common_utility = (sid == 169 || sid == 190 || sid == 452 || sid == 504 || sid == 505);
+            slot = is_common_utility ? std::uint16_t{65535} : alloc_slot(!legacy_bar.has_value());
+        }
+        state.skills.push_back({sid, rank, slot, {}});
+    }
+    return state;
+}
+
+void write_skill_bank_locked(sqlite3* db, std::int64_t role, unsigned bank, const Store::SkillBankState& state) {
+    Statement hdr(db, "INSERT INTO native_skill_trees(role,bank,sp,tp,revision) VALUES(?,?,?,?,?) "
+                      "ON CONFLICT(role,bank) DO UPDATE SET sp=excluded.sp,tp=excluded.tp,revision=excluded.revision");
+    hdr.number(1, role); hdr.number(2, bank); hdr.number(3, state.sp); hdr.number(4, state.tp); hdr.number(5, state.revision);
+    hdr.write();
+    Statement del(db, "DELETE FROM native_skill_entries WHERE role=? AND bank=?");
+    del.number(1, role); del.number(2, bank); del.write();
+    for (const auto& row : state.skills) {
+        Statement ins(db, "INSERT INTO native_skill_entries(role,bank,skill_id,rank,slot,commands) VALUES(?,?,?,?,?,?)");
+        ins.number(1, role); ins.number(2, bank); ins.number(3, row.id);
+        ins.number(4, row.rank); ins.number(5, row.slot); ins.bind_bytes(6, row.commands);
+        ins.write();
+    }
+    Statement del_vp(db, "DELETE FROM native_skill_vp WHERE role=? AND bank=?");
+    del_vp.number(1, role); del_vp.number(2, bank); del_vp.write();
+    for (const auto& vi : state.vp_intensions) {
+        Statement ins(db, "INSERT INTO native_skill_vp(role,bank,kind,idx,skill_id,opt,flag) VALUES(?,?,0,?,?,?,0)");
+        ins.number(1, role); ins.number(2, bank); ins.number(3, vi.slot);
+        ins.number(4, vi.id); ins.number(5, vi.option);
+        ins.write();
+    }
+    for (std::size_t i = 0; i < state.vp_variations.size() && i < 5; ++i) {
+        const auto& vv = state.vp_variations[i];
+        Statement ins(db, "INSERT INTO native_skill_vp(role,bank,kind,idx,skill_id,opt,flag) VALUES(?,?,1,?,?,?,?)");
+        ins.number(1, role); ins.number(2, bank); ins.number(3, static_cast<std::int64_t>(i));
+        ins.number(4, vv.id); ins.number(5, vv.option); ins.number(6, vv.flag);
+        ins.write();
+    }
+}
+
+Store::SkillBankState load_or_init_skill_bank_locked(sqlite3* db, std::int64_t role, unsigned bank,
+                                                     const Store::SkillProfile& profile, unsigned level) {
+    namespace cat = dfo115::native_skill_catalog;
+    ensure_skill_tree_tables(db);
+    Statement q(db, "SELECT sp,tp,revision FROM native_skill_trees WHERE role=? AND bank=?");
+    q.number(1, role); q.number(2, bank);
+    if (!q.next()) {
+        auto fresh = make_default_skill_bank(db, role, bank, profile, level);
+        write_skill_bank_locked(db, role, bank, fresh);
+        return fresh;
+    }
+    Store::SkillBankState out{};
+    out.sp = static_cast<std::uint16_t>(q.number(0));
+    out.tp = static_cast<std::uint16_t>(q.number(1));
+    out.revision = q.number(2);
+    Statement rows(db, "SELECT skill_id,rank,slot,commands FROM native_skill_entries WHERE role=? AND bank=? ORDER BY skill_id");
+    rows.number(1, role); rows.number(2, bank);
+    while (rows.next()) {
+        out.skills.push_back({
+            static_cast<std::uint16_t>(rows.number(0)),
+            static_cast<std::uint8_t>(rows.number(1)),
+            static_cast<std::uint16_t>(rows.number(2)),
+            rows.read_bytes(3)
+        });
+    }
+    Statement vp_rows(db, "SELECT kind,idx,skill_id,opt,flag FROM native_skill_vp WHERE role=? AND bank=? ORDER BY kind,idx");
+    vp_rows.number(1, role); vp_rows.number(2, bank);
+    while (vp_rows.next()) {
+        const auto kind = vp_rows.number(0);
+        const auto idx = vp_rows.number(1);
+        const auto sid = static_cast<std::uint16_t>(vp_rows.number(2));
+        const auto opt = static_cast<std::uint32_t>(vp_rows.number(3));
+        const auto flag = static_cast<std::uint8_t>(vp_rows.number(4));
+        if (kind == 0 && idx <= 2) {
+            out.vp_intensions.push_back({static_cast<std::uint8_t>(idx), sid, opt});
+        } else if (kind == 1 && out.vp_variations.size() < 5) {
+            out.vp_variations.push_back({sid, opt, flag});
+        }
+    }
+    out.vp_point = compute_vp_point(profile, level, out.vp_variations.size());
+    const auto total_earned = static_cast<std::uint32_t>(cat::cumulative_sp(level));
+    const auto spent = compute_spent_sp(profile, out.skills);
+    if (static_cast<std::uint32_t>(out.sp) + spent < total_earned) {
+        const auto reconciled = total_earned - spent;
+        out.sp = static_cast<std::uint16_t>(reconciled > 65535u ? 65535u : reconciled);
+        out.revision = next_revision(out.revision);
+        Statement upd(db, "UPDATE native_skill_trees SET sp=?,revision=? WHERE role=? AND bank=?");
+        upd.number(1, out.sp); upd.number(2, out.revision);
+        upd.number(3, role); upd.number(4, bank);
+        upd.write();
+    }
+    return out;
+}
+
+Store::SkillTreePair load_both_skill_banks_locked(sqlite3* db, std::int64_t role,
+                                                  const Store::SkillProfile& profile, unsigned level) {
+    return {
+        load_or_init_skill_bank_locked(db, role, 0, profile, level),
+        load_or_init_skill_bank_locked(db, role, 1, profile, level)
+    };
+}
+} // namespace
+
+Store::SkillProfile Store::skill_profile(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    const auto out = read_skill_profile_locked(db_, role);
+    tx.commit();
+    return out;
+}
+
+Store::SkillProfile Store::set_skill_profile(std::int64_t account, std::int64_t role, SkillProfile profile) {
+    if (profile.job > 17 || profile.adv > 5 || profile.awakening > 3)
+        throw SkillTreeError("invalid skill profile");
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    ensure_skill_tree_tables(db_);
+    Statement q(db_, "INSERT INTO native_skill_profiles(role,job,adv,awakening) VALUES(?,?,?,?) "
+                     "ON CONFLICT(role) DO UPDATE SET job=excluded.job,adv=excluded.adv,awakening=excluded.awakening");
+    q.number(1, role); q.number(2, profile.job); q.number(3, profile.adv); q.number(4, profile.awakening);
+    q.write();
+    tx.commit();
+    return profile;
+}
+
+Store::SkillTreePair Store::load_skill_trees(std::int64_t account, std::int64_t role, unsigned level) {
+    if (level < 1 || level > 115) throw SkillTreeError("invalid skill owner level");
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    const auto profile = read_skill_profile_locked(db_, role);
+    auto out = load_both_skill_banks_locked(db_, role, profile, level);
+    tx.commit();
+    return out;
+}
+
+Store::SkillLearnResult Store::apply_skill_purchase(
+    std::int64_t account, std::int64_t role, unsigned level, std::uint8_t bank,
+    const std::vector<std::tuple<std::uint16_t, std::uint8_t, std::uint8_t>>& entries,
+    const SkillVpMutation* vp) {
+    namespace cat = dfo115::native_skill_catalog;
+    const bool has_vp = vp && (vp->update_intensions || vp->update_variations);
+    if (level < 1 || level > 115 || bank > 1 || (entries.empty() && !has_vp))
+        throw SkillTreeError("invalid skill purchase arguments");
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    const auto profile = read_skill_profile_locked(db_, role);
+    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
+    auto& tree = trees[bank];
+
+    std::map<std::uint16_t, std::uint8_t> floor_ranks;
+    for (const auto& [sid, rank] : cat::initial_skills(profile.job, profile.adv))
+        floor_ranks[sid] = rank;
+
+    std::map<std::uint16_t, std::uint8_t> known;
+    std::map<std::uint16_t, std::uint16_t> slots;
+    std::map<std::uint16_t, std::vector<std::uint8_t>> cmds;
+    for (const auto& r : tree.skills) {
+        known[r.id] = r.rank;
+        slots[r.id] = r.slot;
+        cmds[r.id] = r.commands;
+    }
+
+    int sp = static_cast<int>(tree.sp);
+    std::map<std::uint16_t, bool> seen;
+    std::vector<std::uint16_t> newly_learned;
+    std::vector<std::uint16_t> changed_ids;
+    std::vector<std::size_t> refund_indices;
+    std::vector<std::size_t> learn_indices;
+    changed_ids.reserve(entries.size());
+
+    // Pre-validate all entries and partition refunds before learns so mixed
+    // batches (e.g. Auto-Allocate / refund+learn at SP=0) succeed cleanly.
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& [sid, refund, delta] = entries[i];
+        if (sid == 0 || sid == 0xffff || delta == 0 || refund > 1 || seen[sid])
+            throw SkillTreeError("invalid skill mutation entry");
+        if (!cat::find_skill(profile.job, sid))
+            throw SkillTreeError("skill not in job catalog");
+        seen[sid] = true;
+        changed_ids.push_back(sid);
+        if (refund == 1) refund_indices.push_back(i);
+        else learn_indices.push_back(i);
+    }
+
+    // Pass 1: Process all refunds first to free SP.
+    for (const auto idx : refund_indices) {
+        const auto& [sid, refund, delta] = entries[idx];
+        const auto* def = cat::find_skill(profile.job, sid);
+        const int cur = known.contains(sid) ? static_cast<int>(known[sid]) : 0;
+        const int floor_lv = floor_ranks.contains(sid) ? static_cast<int>(floor_ranks[sid]) : 0;
+        const int target = cur - static_cast<int>(delta);
+        if (target < floor_lv || target < 0)
+            throw SkillTreeError("cannot refund below initial skill rank");
+        for (int lv = cur; lv > target; --lv) {
+            sp += compute_rank_sp_cost(*def, profile, lv);
+            if (sp > 65535) throw SkillTreeError("SP refund overflow");
+        }
+        if (target == 0) {
+            known.erase(sid);
+            slots.erase(sid);
+            cmds.erase(sid);
+        } else {
+            known[sid] = static_cast<std::uint8_t>(target);
+        }
+    }
+
+    // Pass 2: Process all learns/upgrades (prerequisites checked in Pass 3 so
+    // batches where pre_id > id succeed regardless of wire sort order).
+    for (const auto idx : learn_indices) {
+        const auto& [sid, refund, delta] = entries[idx];
+        const auto* def = cat::find_skill(profile.job, sid);
+        const int cur = known.contains(sid) ? static_cast<int>(known[sid]) : 0;
+        const int target = cur + static_cast<int>(delta);
+        if (target > 255) throw SkillTreeError("skill rank overflow");
+        if (!def->has_cost() || !cat::eligible(*def, profile.adv, profile.awakening))
+            throw SkillTreeError("skill rank ineligible or prerequisite unmet");
+        const int limit = cat::max_rank_for(*def, profile.adv, profile.awakening);
+        if (limit <= 0 || target > limit)
+            throw SkillTreeError("skill rank ineligible or prerequisite unmet");
+        for (int lv = cur + 1; lv <= target; ++lv) {
+            if (static_cast<int>(level) < cat::required_level_for(*def, profile.adv, profile.awakening, lv))
+                throw SkillTreeError("skill rank ineligible or prerequisite unmet");
+            sp -= compute_rank_sp_cost(*def, profile, lv);
+            if (sp < 0) throw SkillTreeError("not enough SP");
+        }
+        if (cur == 0 && target > 0) newly_learned.push_back(sid);
+        known[sid] = static_cast<std::uint8_t>(target);
+        if (!slots.contains(sid)) slots[sid] = 65535;
+    }
+
+    // Pass 3: Post-mutation prerequisite check across the full final skill state.
+    for (const auto& [sid, rank] : known) {
+        if (rank == 0) continue;
+        const auto* def = cat::find_skill(profile.job, sid);
+        if (!def) continue;
+        if (floor_ranks.contains(sid) && rank <= floor_ranks[sid]) continue;
+        for (std::size_t i = 0; i < 2; ++i) {
+            if (def->pre_id[i] == 0) continue;
+            const auto it = known.find(def->pre_id[i]);
+            if (it == known.end() || it->second < def->pre_lv[i])
+                throw SkillTreeError("skill prerequisite unmet");
+        }
+    }
+
+    // Pass 4: Validate and apply VP evolution (intension) & enhancement (variation).
+    if (vp && vp->update_intensions) {
+        if (vp->intensions.size() > 3) throw SkillTreeError("too many VP intensions");
+        std::array<bool, 3> used_vp_slots{};
+        std::map<std::uint16_t, bool> used_vp_ids;
+        for (const auto& vi : vp->intensions) {
+            if (vi.slot > 2 || used_vp_slots[vi.slot] || vi.id == 0 || vi.id == 0xffff ||
+                used_vp_ids[vi.id] || (vi.option != 1 && vi.option != 2) ||
+                !known.contains(vi.id) || known[vi.id] == 0)
+                throw SkillTreeError("invalid VP intension entry");
+            used_vp_slots[vi.slot] = true;
+            used_vp_ids[vi.id] = true;
+        }
+        tree.vp_intensions = vp->intensions;
+    }
+    if (vp && vp->update_variations) {
+        if (vp->variations.size() > 5) throw SkillTreeError("too many VP variations");
+        std::map<std::uint16_t, bool> used_var_ids;
+        for (const auto& vv : vp->variations) {
+            if (vv.id == 0 || vv.id == 0xffff || used_var_ids[vv.id] ||
+                (vv.option != 1 && vv.option != 2) ||
+                !known.contains(vv.id) || known[vv.id] == 0)
+                throw SkillTreeError("invalid VP variation entry");
+            used_var_ids[vv.id] = true;
+        }
+        tree.vp_variations = vp->variations;
+    }
+    std::erase_if(tree.vp_intensions, [&](const SkillVpIntension& vi) {
+        return !known.contains(vi.id) || known[vi.id] == 0;
+    });
+    std::erase_if(tree.vp_variations, [&](const SkillVpVariation& vv) {
+        return !known.contains(vv.id) || known[vv.id] == 0;
+    });
+    tree.vp_point = compute_vp_point(profile, level, tree.vp_variations.size());
+
+    // Auto-slot newly learned active skills into free hotbar slots 0..13 (or book 14..254).
+    std::array<bool, 256> used{};
+    for (const auto& [sid, sl] : slots) {
+        if (sl < 255) used[sl] = true;
+    }
+    for (const auto sid : newly_learned) {
+        const auto* def = cat::find_skill(profile.job, sid);
+        if (!def || !def->active()) continue;
+        if (slots[sid] < 14) continue;
+        std::uint16_t assigned = 65535;
+        for (unsigned s = 0; s < 14; ++s) {
+            if (!used[s]) { used[s] = true; assigned = static_cast<std::uint16_t>(s); break; }
+        }
+        if (assigned == 65535) {
+            for (unsigned s = 14; s < 255; ++s) {
+                if (!used[s]) { used[s] = true; assigned = static_cast<std::uint16_t>(s); break; }
+            }
+        }
+        slots[sid] = assigned;
+    }
+
+    tree.sp = static_cast<std::uint16_t>(sp);
+    tree.revision = next_revision(tree.revision);
+    tree.skills.clear();
+    for (const auto& [sid, rank] : known) {
+        if (rank == 0) continue;
+        tree.skills.push_back({sid, rank, slots.contains(sid) ? slots[sid] : std::uint16_t{65535},
+                               cmds.contains(sid) ? cmds[sid] : std::vector<std::uint8_t>{}});
+    }
+    write_skill_bank_locked(db_, role, bank, tree);
+
+    std::vector<SkillRow> changed;
+    changed.reserve(changed_ids.size());
+    for (const auto sid : changed_ids) {
+        if (known.contains(sid) && known[sid] > 0) {
+            changed.push_back({sid, known[sid], slots.contains(sid) ? slots[sid] : std::uint16_t{65535},
+                               cmds.contains(sid) ? cmds[sid] : std::vector<std::uint8_t>{}});
+        } else {
+            changed.push_back({sid, 0, 65535, {}});
+        }
+    }
+    tx.commit();
+    return {trees, changed};
+}
+
+Store::SkillTreePair Store::reset_skill_tree(std::int64_t account, std::int64_t role, unsigned level, std::uint8_t bank) {
+    if (level < 1 || level > 115 || bank > 1) throw SkillTreeError("invalid skill reset arguments");
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    const auto profile = read_skill_profile_locked(db_, role);
+    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
+    const auto next_rev = next_revision(trees[bank].revision);
+    trees[bank] = make_default_skill_bank(db_, role, bank, profile, level);
+    trees[bank].revision = next_rev;
+    write_skill_bank_locked(db_, role, bank, trees[bank]);
+    tx.commit();
+    return trees;
+}
+
+Store::SkillTreePair Store::move_skill_slot(std::int64_t account, std::int64_t role, unsigned level,
+                                            std::uint8_t bank, std::uint8_t from, std::uint8_t to) {
+    namespace cat = dfo115::native_skill_catalog;
+    if (level < 1 || level > 115 || bank > 1 || from == 255 || from == to)
+        throw SkillTreeError("invalid skill slot move arguments");
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    const auto profile = read_skill_profile_locked(db_, role);
+    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
+    auto& tree = trees[bank];
+    SkillRow* src_row = nullptr;
+    for (auto& r : tree.skills) {
+        if (r.slot == from) { src_row = &r; break; }
+    }
+    if (!src_row) throw SkillTreeError("source skill slot is empty");
+    if (const auto* def = cat::find_skill(profile.job, src_row->id); def && !def->active())
+        throw SkillTreeError("passive skill cannot occupy shortcut");
+    if (to == 255) {
+        src_row->slot = 65535;
+    } else {
+        SkillRow* dst_row = nullptr;
+        for (auto& r : tree.skills) {
+            if (r.slot == to) { dst_row = &r; break; }
+        }
+        if (dst_row) {
+            if (const auto* def = cat::find_skill(profile.job, dst_row->id); def && !def->active())
+                throw SkillTreeError("passive skill cannot occupy shortcut");
+            dst_row->slot = from;
+        }
+        src_row->slot = to;
+    }
+    tree.revision = next_revision(tree.revision);
+    write_skill_bank_locked(db_, role, bank, tree);
+    tx.commit();
+    return trees;
+}
+
+Store::SkillTreePair Store::move_skill_slots_batch(std::int64_t account, std::int64_t role, unsigned level,
+                                                   std::uint8_t bank, const std::vector<std::pair<std::uint8_t, std::uint8_t>>& moves) {
+    namespace cat = dfo115::native_skill_catalog;
+    if (level < 1 || level > 115 || bank > 1 || moves.empty() || moves.size() > 64)
+        throw SkillTreeError("invalid skill batch move arguments");
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    const auto profile = read_skill_profile_locked(db_, role);
+    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
+    auto& tree = trees[bank];
+    for (const auto& [from, to] : moves) {
+        if (from == 255 || from == to)
+            throw SkillTreeError("invalid skill slot move arguments");
+        SkillRow* src_row = nullptr;
+        for (auto& r : tree.skills) {
+            if (r.slot == from) { src_row = &r; break; }
+        }
+        if (!src_row) throw SkillTreeError("source skill slot is empty");
+        if (const auto* def = cat::find_skill(profile.job, src_row->id); def && !def->active())
+            throw SkillTreeError("passive skill cannot occupy shortcut");
+        if (to == 255) {
+            src_row->slot = 65535;
+        } else {
+            SkillRow* dst_row = nullptr;
+            for (auto& r : tree.skills) {
+                if (r.slot == to) { dst_row = &r; break; }
+            }
+            if (dst_row) {
+                if (const auto* def = cat::find_skill(profile.job, dst_row->id); def && !def->active())
+                    throw SkillTreeError("passive skill cannot occupy shortcut");
+                dst_row->slot = from;
+            }
+            src_row->slot = to;
+        }
+    }
+    tree.revision = next_revision(tree.revision);
+    write_skill_bank_locked(db_, role, bank, tree);
+    tx.commit();
+    return trees;
+}
+
+Store::SkillTreePair Store::save_skill_commands(std::int64_t account, std::int64_t role, unsigned level,
+                                                std::uint8_t bank, const std::map<std::uint16_t, std::vector<std::uint8_t>>& cmds) {
+    if (level < 1 || level > 115 || bank > 1) throw SkillTreeError("invalid skill command arguments");
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    const auto profile = read_skill_profile_locked(db_, role);
+    auto trees = load_both_skill_banks_locked(db_, role, profile, level);
+    auto& tree = trees[bank];
+    for (const auto& [sid, seq] : cmds) {
+        auto it = std::find_if(tree.skills.begin(), tree.skills.end(), [&](const SkillRow& r) { return r.id == sid; });
+        if (it == tree.skills.end()) throw SkillTreeError("custom command for unlearned skill");
+        it->commands = seq;
+    }
+    tree.revision = next_revision(tree.revision);
+    write_skill_bank_locked(db_, role, bank, tree);
+    tx.commit();
+    return trees;
+}
+
+Store::SkillTreePair Store::grant_skill_level_sp(std::int64_t account, std::int64_t role,
+                                                 unsigned old_level, unsigned new_level) {
+    namespace cat = dfo115::native_skill_catalog;
+    if (old_level < 1 || new_level <= old_level || new_level > 115)
+        throw SkillTreeError("invalid skill SP level range");
+    const std::scoped_lock lock(mu_); Transaction tx(db_);
+    check_skill_owner(db_, account, role);
+    const auto profile = read_skill_profile_locked(db_, role);
+    auto trees = load_both_skill_banks_locked(db_, role, profile, old_level);
+    std::uint32_t gain = 0;
+    for (unsigned lv = old_level + 1; lv <= new_level; ++lv) gain += cat::sp_for_level(lv);
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        const auto next = static_cast<std::uint32_t>(trees[bank].sp) + gain;
+        trees[bank].sp = static_cast<std::uint16_t>(next > 65535u ? 65535u : next);
+        trees[bank].revision = next_revision(trees[bank].revision);
+        write_skill_bank_locked(db_, role, bank, trees[bank]);
+    }
+    tx.commit();
+    return trees;
+}
+
+namespace {
+std::int64_t now_utc_ms_store() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+std::string join_u32_csv(const std::vector<std::uint32_t>& v) {
+    std::string out;
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i) out += ',';
+        out += std::to_string(v[i]);
+    }
+    return out;
+}
+std::vector<std::uint32_t> split_u32_csv(std::string_view s) {
+    std::vector<std::uint32_t> out;
+    std::size_t pos = 0;
+    while (pos < s.size()) {
+        const auto comma = s.find(',', pos);
+        const auto part = s.substr(pos, comma == std::string_view::npos ? s.size() - pos : comma - pos);
+        if (!part.empty()) {
+            try { out.push_back(static_cast<std::uint32_t>(std::stoul(std::string(part)))); } catch (...) {}
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return out;
+}
+std::string join_u8_csv(const std::vector<std::uint8_t>& v) {
+    std::string out;
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i) out += ',';
+        out += std::to_string(static_cast<unsigned>(v[i]));
+    }
+    return out;
+}
+std::vector<std::uint8_t> split_u8_csv(std::string_view s) {
+    std::vector<std::uint8_t> out;
+    for (const auto x : split_u32_csv(s)) {
+        if (x <= 255) out.push_back(static_cast<std::uint8_t>(x));
+    }
+    return out;
+}
+Store::GuildRecord read_guild_row(Statement& q) {
+    Store::GuildRecord g;
+    g.id = static_cast<std::uint32_t>(q.number(0));
+    g.name = q.str(1);
+    g.level = static_cast<std::uint8_t>(q.number(2));
+    g.sub_level = static_cast<std::uint8_t>(q.number(3));
+    g.exp = static_cast<std::uint32_t>(q.number(4));
+    g.exp_max = static_cast<std::uint32_t>(q.number(5));
+    g.fund = static_cast<std::uint32_t>(q.number(6));
+    g.mileage = static_cast<std::uint32_t>(q.number(7));
+    g.mark = static_cast<std::uint32_t>(q.number(8));
+    g.notice = q.str(9);
+    g.promote_msg = q.str(10);
+    g.master_char_id = q.number(11);
+    g.master_name = q.str(12);
+    g.join_mode = static_cast<std::uint8_t>(q.number(13));
+    return g;
+}
+} // namespace
+
+Store::WorldAnchor Store::load_world_anchor(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT has_return,return_town,return_area,return_x,return_y,last_seria_town,last_seria_area "
+                     "FROM native_world_state WHERE role=?");
+    q.number(1, role);
+    if (!q.next()) return {};
+    WorldAnchor a;
+    a.has_return = q.number(0) != 0;
+    a.return_town = static_cast<int>(q.number(1));
+    a.return_area = static_cast<int>(q.number(2));
+    a.return_x = static_cast<int>(q.number(3));
+    a.return_y = static_cast<int>(q.number(4));
+    a.last_seria_town = static_cast<int>(q.number(5));
+    a.last_seria_area = static_cast<int>(q.number(6));
+    return a;
+}
+
+void Store::save_world_anchor(std::int64_t account, std::int64_t role, const WorldAnchor& a) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_world_state(role,has_return,return_town,return_area,return_x,return_y,last_seria_town,last_seria_area) "
+                     "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
+                     "has_return=excluded.has_return,return_town=excluded.return_town,return_area=excluded.return_area,"
+                     "return_x=excluded.return_x,return_y=excluded.return_y,"
+                     "last_seria_town=excluded.last_seria_town,last_seria_area=excluded.last_seria_area");
+    q.number(1, role);
+    q.number(2, a.has_return ? 1 : 0);
+    q.number(3, a.return_town);
+    q.number(4, a.return_area);
+    q.number(5, a.return_x);
+    q.number(6, a.return_y);
+    q.number(7, a.last_seria_town);
+    q.number(8, a.last_seria_area);
+    q.write();
+    tx.commit();
+}
+
+Store::CharacterProfile Store::load_character_profile(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    const auto r = get_role(db_, account, role);
+    if (!r) throw std::runtime_error("role ownership mismatch");
+    bool has_cera = false;
+    {
+        Statement ti(db_, "PRAGMA table_info(native_character_profile)");
+        while (ti.next()) {
+            if (ti.str(1) == "cera") { has_cera = true; break; }
+        }
+    }
+    Statement q(db_, has_cera
+        ? "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,cera FROM native_character_profile WHERE role=?"
+        : "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,0 FROM native_character_profile WHERE role=?");
+    q.number(1, role);
+    if (!q.next()) {
+        CharacterProfile p;
+        p.level = static_cast<std::uint8_t>(std::clamp(r->level, 1, 115));
+        return p;
+    }
+    return {
+        static_cast<std::uint8_t>(q.number(0)),
+        static_cast<std::uint8_t>(q.number(1)),
+        static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(2), 1, 115)),
+        static_cast<std::uint64_t>(std::max<std::int64_t>(0, q.number(3))),
+        static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(4))),
+        static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(9))),
+        static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5))),
+        static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(6), 0, 65535)),
+        static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(7), 0, 65535)),
+        static_cast<std::uint8_t>(q.number(8) ? 1 : 0)
+    };
+}
+
+Store::CharacterProfile Store::save_character_profile(std::int64_t account, std::int64_t role, const CharacterProfile& p) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    bool has_cera = false;
+    {
+        Statement ti(db_, "PRAGMA table_info(native_character_profile)");
+        while (ti.next()) {
+            if (ti.str(1) == "cera") { has_cera = true; break; }
+        }
+    }
+    if (!has_cera) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN cera INTEGER NOT NULL DEFAULT 0;");
+    }
+    const auto lv = static_cast<std::uint8_t>(std::clamp<int>(p.level, 1, 115));
+    bool had_prev = false;
+    std::uint8_t prev_job = 0, prev_grow_type = 0, prev_level = 1;
+    {
+        Statement prev_q(db_, "SELECT job,grow_type,level FROM native_character_profile WHERE role=?");
+        prev_q.number(1, role);
+        if (prev_q.next()) {
+            had_prev = true;
+            prev_job = static_cast<std::uint8_t>(std::max<std::int64_t>(0, prev_q.number(0)));
+            prev_grow_type = static_cast<std::uint8_t>(std::max<std::int64_t>(0, prev_q.number(1)));
+            prev_level = static_cast<std::uint8_t>(std::clamp<std::int64_t>(prev_q.number(2), 1, 115));
+        }
+    }
+    Statement q(db_, "INSERT INTO native_character_profile(role,job,grow_type,level,exp,gold,cera,fame,fatigue_used,fatigue_max,active_skill_tree) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
+                     "job=excluded.job,grow_type=excluded.grow_type,level=excluded.level,exp=excluded.exp,"
+                     "gold=excluded.gold,cera=excluded.cera,fame=excluded.fame,fatigue_used=excluded.fatigue_used,"
+                     "fatigue_max=excluded.fatigue_max,active_skill_tree=excluded.active_skill_tree");
+    q.number(1, role);
+    q.number(2, p.job);
+    q.number(3, p.grow_type);
+    q.number(4, lv);
+    q.number(5, static_cast<std::int64_t>(p.exp));
+    q.number(6, p.gold);
+    q.number(7, p.cera);
+    q.number(8, p.fame);
+    q.number(9, p.fatigue_used);
+    q.number(10, p.fatigue_max);
+    q.number(11, p.active_skill_tree ? 1 : 0);
+    q.write();
+
+    // Keep native_skill_profiles and native_skill_trees synchronized with job/grow_type/level changes.
+    ensure_skill_tree_tables(db_);
+    const auto next_sp_prof = skill_profile_from_character(p.job, p.grow_type);
+    bool had_skill_prof = false;
+    {
+        Statement spq(db_, "SELECT 1 FROM native_skill_profiles WHERE role=?");
+        spq.number(1, role);
+        had_skill_prof = spq.next();
+    }
+    bool has_trees = false;
+    {
+        Statement tq(db_, "SELECT 1 FROM native_skill_trees WHERE role=? LIMIT 1");
+        tq.number(1, role);
+        has_trees = tq.next();
+    }
+    const bool job_changed = had_prev && (prev_job != p.job);
+    const bool grow_changed = had_prev && (prev_grow_type != p.grow_type);
+    if (!had_skill_prof || job_changed || grow_changed) {
+        Statement spu(db_, "INSERT INTO native_skill_profiles(role,job,adv,awakening) VALUES(?,?,?,?) "
+                           "ON CONFLICT(role) DO UPDATE SET job=excluded.job,adv=excluded.adv,awakening=excluded.awakening");
+        spu.number(1, role); spu.number(2, next_sp_prof.job);
+        spu.number(3, next_sp_prof.adv); spu.number(4, next_sp_prof.awakening);
+        spu.write();
+    }
+    if (has_trees) {
+        namespace cat = dfo115::native_skill_catalog;
+        if (job_changed) {
+            for (unsigned bank = 0; bank < 2; ++bank) {
+                std::int64_t next_rev = 1;
+                Statement rq(db_, "SELECT revision FROM native_skill_trees WHERE role=? AND bank=?");
+                rq.number(1, role); rq.number(2, bank);
+                if (rq.next()) next_rev = next_revision(rq.number(0));
+                auto fresh = make_default_skill_bank(db_, role, bank, next_sp_prof, lv);
+                fresh.revision = next_rev;
+                write_skill_bank_locked(db_, role, bank, fresh);
+            }
+        } else if (grow_changed || (!had_prev && (next_sp_prof != Store::SkillProfile{0, 0, 0}))) {
+            const auto grants = cat::initial_skills(next_sp_prof.job, next_sp_prof.adv);
+            for (unsigned bank = 0; bank < 2; ++bank) {
+                auto tree = load_or_init_skill_bank_locked(db_, role, bank, next_sp_prof, lv);
+                bool modified = false;
+                for (const auto& [sid, rank] : grants) {
+                    auto it = std::find_if(tree.skills.begin(), tree.skills.end(),
+                                           [&](const SkillRow& r) { return r.id == sid; });
+                    if (it == tree.skills.end()) {
+                        tree.skills.push_back({sid, rank, 65535, {}});
+                        modified = true;
+                    } else if (it->rank < rank) {
+                        it->rank = rank;
+                        modified = true;
+                    }
+                }
+                if (modified) {
+                    std::sort(tree.skills.begin(), tree.skills.end(),
+                              [](const SkillRow& a, const SkillRow& b) { return a.id < b.id; });
+                    tree.revision = next_revision(tree.revision);
+                    write_skill_bank_locked(db_, role, bank, tree);
+                }
+            }
+        } else if (had_prev && lv > prev_level) {
+            std::uint32_t gain = 0;
+            for (unsigned lvl = static_cast<unsigned>(prev_level) + 1; lvl <= lv; ++lvl)
+                gain += cat::sp_for_level(lvl);
+            if (gain > 0) {
+                for (unsigned bank = 0; bank < 2; ++bank) {
+                    Statement rq(db_, "SELECT sp,revision FROM native_skill_trees WHERE role=? AND bank=?");
+                    rq.number(1, role); rq.number(2, bank);
+                    if (rq.next()) {
+                        const auto next_sp = static_cast<std::uint32_t>(rq.number(0)) + gain;
+                        const auto next_rev = next_revision(rq.number(1));
+                        Statement upd(db_, "UPDATE native_skill_trees SET sp=?,revision=? WHERE role=? AND bank=?");
+                        upd.number(1, static_cast<std::uint16_t>(next_sp > 65535u ? 65535u : next_sp));
+                        upd.number(2, next_rev);
+                        upd.number(3, role); upd.number(4, bank);
+                        upd.write();
+                    }
+                }
+            }
+        }
+    }
+    tx.commit();
+    auto out = p;
+    out.level = lv;
+    return out;
+}
+
+Store::CharacterStats Store::load_character_stats(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_character_stats'"))
+        return {};
+    Statement q(db_, "SELECT enabled,hp_max,mp_max,str,intl,vit,spr,elem_fire,elem_water,elem_light,elem_dark,"
+                     "move_speed,attack_speed,cast_speed,hit_recovery,jump_power,inventory_limit "
+                     "FROM native_character_stats WHERE role=?");
+    q.number(1, role);
+    if (!q.next()) return {};
+    CharacterStats s;
+    s.enabled = q.number(0) != 0;
+    s.hp_max = static_cast<std::uint32_t>(std::max<std::int64_t>(1, q.number(1)));
+    s.mp_max = static_cast<std::uint32_t>(std::max<std::int64_t>(1, q.number(2)));
+    s.str = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(3), 0, 65535));
+    s.intl = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(4), 0, 65535));
+    s.vit = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(5), 0, 65535));
+    s.spr = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(6), 0, 65535));
+    s.elem_fire = static_cast<std::int16_t>(std::clamp<std::int64_t>(q.number(7), -30000, 30000));
+    s.elem_water = static_cast<std::int16_t>(std::clamp<std::int64_t>(q.number(8), -30000, 30000));
+    s.elem_light = static_cast<std::int16_t>(std::clamp<std::int64_t>(q.number(9), -30000, 30000));
+    s.elem_dark = static_cast<std::int16_t>(std::clamp<std::int64_t>(q.number(10), -30000, 30000));
+    s.move_speed = static_cast<std::uint32_t>(std::clamp<std::int64_t>(q.number(11), 0, 100000));
+    s.attack_speed = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(12), 0, 65535));
+    s.cast_speed = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(13), 0, 65535));
+    s.hit_recovery = static_cast<std::int16_t>(std::clamp<std::int64_t>(q.number(14), 0, 30000));
+    s.jump_power = static_cast<std::int16_t>(std::clamp<std::int64_t>(q.number(15), 0, 30000));
+    s.inventory_limit = static_cast<std::int32_t>(std::clamp<std::int64_t>(q.number(16), 0, 999999999));
+    return s;
+}
+
+Store::CharacterStats Store::save_character_stats(std::int64_t account, std::int64_t role, const CharacterStats& s) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    exec(db_,
+        "CREATE TABLE IF NOT EXISTS native_character_stats("
+        "role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+        "enabled INTEGER NOT NULL DEFAULT 0,"
+        "hp_max INTEGER NOT NULL DEFAULT 5200,"
+        "mp_max INTEGER NOT NULL DEFAULT 4800,"
+        "str INTEGER NOT NULL DEFAULT 1015,"
+        "intl INTEGER NOT NULL DEFAULT 1015,"
+        "vit INTEGER NOT NULL DEFAULT 985,"
+        "spr INTEGER NOT NULL DEFAULT 985,"
+        "elem_fire INTEGER NOT NULL DEFAULT 0,"
+        "elem_water INTEGER NOT NULL DEFAULT 0,"
+        "elem_light INTEGER NOT NULL DEFAULT 200,"
+        "elem_dark INTEGER NOT NULL DEFAULT -200,"
+        "move_speed INTEGER NOT NULL DEFAULT 8500,"
+        "attack_speed INTEGER NOT NULL DEFAULT 8500,"
+        "cast_speed INTEGER NOT NULL DEFAULT 7000,"
+        "hit_recovery INTEGER NOT NULL DEFAULT 6000,"
+        "jump_power INTEGER NOT NULL DEFAULT 4300,"
+        "inventory_limit INTEGER NOT NULL DEFAULT 480000);");
+    Statement q(db_,
+        "INSERT INTO native_character_stats(role,enabled,hp_max,mp_max,str,intl,vit,spr,"
+        "elem_fire,elem_water,elem_light,elem_dark,move_speed,attack_speed,cast_speed,"
+        "hit_recovery,jump_power,inventory_limit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(role) DO UPDATE SET enabled=excluded.enabled,hp_max=excluded.hp_max,mp_max=excluded.mp_max,"
+        "str=excluded.str,intl=excluded.intl,vit=excluded.vit,spr=excluded.spr,"
+        "elem_fire=excluded.elem_fire,elem_water=excluded.elem_water,elem_light=excluded.elem_light,elem_dark=excluded.elem_dark,"
+        "move_speed=excluded.move_speed,attack_speed=excluded.attack_speed,cast_speed=excluded.cast_speed,"
+        "hit_recovery=excluded.hit_recovery,jump_power=excluded.jump_power,inventory_limit=excluded.inventory_limit");
+    q.number(1, role);
+    q.number(2, s.enabled ? 1 : 0);
+    q.number(3, std::max<std::uint32_t>(1, s.hp_max));
+    q.number(4, std::max<std::uint32_t>(1, s.mp_max));
+    q.number(5, s.str);
+    q.number(6, s.intl);
+    q.number(7, s.vit);
+    q.number(8, s.spr);
+    q.number(9, s.elem_fire);
+    q.number(10, s.elem_water);
+    q.number(11, s.elem_light);
+    q.number(12, s.elem_dark);
+    q.number(13, s.move_speed);
+    q.number(14, s.attack_speed);
+    q.number(15, s.cast_speed);
+    q.number(16, s.hit_recovery);
+    q.number(17, s.jump_power);
+    q.number(18, s.inventory_limit);
+    q.write();
+    tx.commit();
+    return s;
+}
+
+std::vector<Store::QuestRecord> Store::load_quests(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT quest_id,status,progress,updated_utc_ms FROM native_quests WHERE role=? ORDER BY quest_id");
+    q.number(1, role);
+    std::vector<QuestRecord> out;
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint16_t>(q.number(0)),
+            q.str(1),
+            static_cast<std::uint32_t>(q.number(2)),
+            q.number(3)
+        });
+    }
+    return out;
+}
+
+void Store::accept_quest(std::int64_t account, std::int64_t role, std::uint16_t quest_id, std::uint32_t progress) {
+    if (quest_id == 0 || quest_id == 0xffff) throw std::runtime_error("invalid quest id");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_quests(role,quest_id,status,progress,updated_utc_ms) "
+                     "VALUES(?,?,'active',?,?) ON CONFLICT(role,quest_id) DO UPDATE SET "
+                     "status='active',progress=excluded.progress,updated_utc_ms=excluded.updated_utc_ms");
+    q.number(1, role); q.number(2, quest_id); q.number(3, progress); q.number(4, now_utc_ms_store());
+    q.write();
+    tx.commit();
+}
+
+void Store::update_quest_progress(std::int64_t account, std::int64_t role, std::uint16_t quest_id, std::uint32_t progress) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "UPDATE native_quests SET progress=?,updated_utc_ms=? WHERE role=? AND quest_id=? AND status='active'");
+    q.number(1, progress); q.number(2, now_utc_ms_store()); q.number(3, role); q.number(4, quest_id);
+    q.write();
+    tx.commit();
+}
+
+void Store::abandon_quest(std::int64_t account, std::int64_t role, std::uint16_t quest_id) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "DELETE FROM native_quests WHERE role=? AND quest_id=? AND status='active'");
+    q.number(1, role); q.number(2, quest_id);
+    q.write();
+    tx.commit();
+}
+
+void Store::complete_quest(std::int64_t account, std::int64_t role, std::uint16_t quest_id) {
+    if (quest_id == 0 || quest_id == 0xffff) throw std::runtime_error("invalid quest id");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_quests(role,quest_id,status,progress,updated_utc_ms) "
+                     "VALUES(?,?,'completed',1,?) ON CONFLICT(role,quest_id) DO UPDATE SET "
+                     "status='completed',progress=1,updated_utc_ms=excluded.updated_utc_ms");
+    q.number(1, role); q.number(2, quest_id); q.number(3, now_utc_ms_store());
+    q.write();
+    tx.commit();
+}
+
+NativeInventoryItem Store::add_inventory_item(std::int64_t account, std::int64_t role,
+    std::uint32_t template_id, std::uint32_t amount, std::uint16_t durability, std::uint16_t preferred_slot) {
+    if (template_id == 0 || amount == 0) throw std::runtime_error("invalid add_inventory_item args");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    if (durability == 0) {
+        Statement find_stack(db_, "SELECT slot,data,revision FROM native_inventory WHERE role=? AND template_id=? AND durability=0 ORDER BY slot LIMIT 1");
+        find_stack.number(1, role); find_stack.number(2, template_id);
+        if (find_stack.next()) {
+            const auto slot = static_cast<int>(find_stack.number(0));
+            const auto cur = static_cast<std::uint64_t>(find_stack.number(1));
+            const auto rev = find_stack.number(2);
+            const auto next_qty = static_cast<std::uint32_t>(std::min<std::uint64_t>(cur + amount, 1000000ULL));
+            const auto next_rev = next_revision(rev);
+            Statement upd(db_, "UPDATE native_inventory SET data=?,revision=? WHERE role=? AND slot=?");
+            upd.number(1, next_qty); upd.number(2, next_rev); upd.number(3, role); upd.number(4, slot); upd.write();
+            tx.commit();
+            return {slot, template_id, next_qty, 0, next_rev};
+        }
+    }
+    int slot = preferred_slot >= 1 && preferred_slot <= 255 ? static_cast<int>(preferred_slot) : 0;
+    if (slot) {
+        Statement chk(db_, "SELECT count(*) FROM native_inventory WHERE role=? AND slot=?");
+        chk.number(1, role); chk.number(2, slot);
+        if (chk.next() && chk.number(0) > 0) slot = 0;
+    }
+    if (!slot) {
+        const int base = durability > 0 ? 9 : 65;
+        const int limit = durability > 0 ? 64 : 160;
+        std::array<bool, 256> used{};
+        Statement occ(db_, "SELECT slot FROM native_inventory WHERE role=?");
+        occ.number(1, role);
+        while (occ.next()) {
+            const auto s = occ.number(0);
+            if (s >= 0 && s < 256) used[static_cast<std::size_t>(s)] = true;
+        }
+        for (int s = base; s <= limit; ++s) {
+            if (!used[static_cast<std::size_t>(s)]) { slot = s; break; }
+        }
+        if (!slot) {
+            for (int s = 9; s < 255; ++s) {
+                if (!used[static_cast<std::size_t>(s)]) { slot = s; break; }
+            }
+        }
+    }
+    if (!slot) throw NativeInventoryMoveRejected("inventory full");
+    Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,1)");
+    ins.number(1, role); ins.number(2, slot); ins.number(3, template_id);
+    ins.number(4, amount); ins.number(5, durability); ins.write();
+    tx.commit();
+    return {slot, template_id, amount, durability, 1};
+}
+
+std::optional<NativeInventoryItem> Store::consume_inventory_item(std::int64_t account, std::int64_t role,
+    std::uint16_t slot, std::uint32_t amount) {
+    if (slot == 0 || amount == 0) throw NativeConsumableRejected("invalid consume args");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT template_id,data,durability,revision FROM native_inventory WHERE role=? AND slot=?");
+    q.number(1, role); q.number(2, slot);
+    if (!q.next()) throw NativeConsumableRejected("item not found");
+    const auto tpl = static_cast<std::uint32_t>(q.number(0));
+    const auto cur = static_cast<std::uint32_t>(q.number(1));
+    const auto dur = static_cast<std::uint16_t>(q.number(2));
+    const auto rev = q.number(3);
+    if (cur < amount) throw NativeConsumableRejected("insufficient quantity");
+    if (cur == amount) {
+        Statement del(db_, "DELETE FROM native_inventory WHERE role=? AND slot=?");
+        del.number(1, role); del.number(2, slot); del.write();
+        tx.commit();
+        return std::nullopt;
+    }
+    const auto rem = cur - amount;
+    const auto next_rev = next_revision(rev);
+    Statement upd(db_, "UPDATE native_inventory SET data=?,revision=? WHERE role=? AND slot=?");
+    upd.number(1, rem); upd.number(2, next_rev); upd.number(3, role); upd.number(4, slot); upd.write();
+    tx.commit();
+    return NativeInventoryItem{static_cast<int>(slot), tpl, rem, dur, next_rev};
+}
+
+void Store::delete_inventory_slot(std::int64_t account, std::int64_t role, std::uint16_t slot) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement del(db_, "DELETE FROM native_inventory WHERE role=? AND slot=?");
+    del.number(1, role); del.number(2, slot); del.write();
+    tx.commit();
+}
+
+NativeInventoryItem Store::move_any_inventory_item(std::int64_t account, std::int64_t role,
+    std::uint16_t src_slot, std::uint16_t dst_slot) {
+    if (src_slot == 0 || dst_slot == 0 || src_slot == dst_slot)
+        throw NativeInventoryMoveRejected("invalid inventory move slots");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement qs(db_, "SELECT template_id,data,durability,revision FROM native_inventory WHERE role=? AND slot=?");
+    qs.number(1, role); qs.number(2, src_slot);
+    if (!qs.next()) throw NativeInventoryMoveRejected("source slot empty");
+    const auto s_tpl = static_cast<std::uint32_t>(qs.number(0));
+    const auto s_data = static_cast<std::uint32_t>(qs.number(1));
+    const auto s_dur = static_cast<std::uint16_t>(qs.number(2));
+    const auto s_rev = next_revision(qs.number(3));
+    Statement qd(db_, "SELECT template_id,data,durability,revision FROM native_inventory WHERE role=? AND slot=?");
+    qd.number(1, role); qd.number(2, dst_slot);
+    if (!qd.next()) {
+        Statement upd(db_, "UPDATE native_inventory SET slot=?,revision=? WHERE role=? AND slot=?");
+        upd.number(1, dst_slot); upd.number(2, s_rev); upd.number(3, role); upd.number(4, src_slot); upd.write();
+        tx.commit();
+        return {static_cast<int>(dst_slot), s_tpl, s_data, s_dur, s_rev};
+    }
+    const auto d_tpl = static_cast<std::uint32_t>(qd.number(0));
+    const auto d_data = static_cast<std::uint32_t>(qd.number(1));
+    const auto d_dur = static_cast<std::uint16_t>(qd.number(2));
+    const auto d_rev = next_revision(qd.number(3));
+    Statement del(db_, "DELETE FROM native_inventory WHERE role=? AND slot IN(?,?)");
+    del.number(1, role); del.number(2, src_slot); del.number(3, dst_slot); del.write();
+    Statement ins1(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?)");
+    ins1.number(1, role); ins1.number(2, dst_slot); ins1.number(3, s_tpl); ins1.number(4, s_data); ins1.number(5, s_dur); ins1.number(6, s_rev); ins1.write();
+    Statement ins2(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?)");
+    ins2.number(1, role); ins2.number(2, src_slot); ins2.number(3, d_tpl); ins2.number(4, d_data); ins2.number(5, d_dur); ins2.number(6, d_rev); ins2.write();
+    tx.commit();
+    return {static_cast<int>(dst_slot), s_tpl, s_data, s_dur, s_rev};
+}
+
+void Store::equip_any_item(std::int64_t account, std::int64_t role, std::uint16_t bag_slot, std::uint16_t equip_slot) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement qb(db_, "SELECT template_id,data,durability,revision FROM native_inventory WHERE role=? AND slot=?");
+    qb.number(1, role); qb.number(2, bag_slot);
+    if (!qb.next()) throw NativeEquipmentRejected("bag item missing");
+    const auto b_tpl = static_cast<std::uint32_t>(qb.number(0));
+    const auto b_data = static_cast<std::uint32_t>(qb.number(1));
+    const auto b_dur = static_cast<std::uint16_t>(qb.number(2));
+    const auto b_rev = next_revision(qb.number(3));
+    Statement qe(db_, "SELECT template_id,data,durability,revision FROM native_equipment_any WHERE role=? AND slot=?");
+    qe.number(1, role); qe.number(2, equip_slot);
+    if (qe.next()) {
+        const auto e_tpl = static_cast<std::uint32_t>(qe.number(0));
+        const auto e_data = static_cast<std::uint32_t>(qe.number(1));
+        const auto e_dur = static_cast<std::uint16_t>(qe.number(2));
+        const auto e_rev = next_revision(qe.number(3));
+        Statement ub(db_, "UPDATE native_inventory SET template_id=?,data=?,durability=?,revision=? WHERE role=? AND slot=?");
+        ub.number(1, e_tpl); ub.number(2, e_data); ub.number(3, e_dur); ub.number(4, e_rev); ub.number(5, role); ub.number(6, bag_slot); ub.write();
+    } else {
+        Statement db_del(db_, "DELETE FROM native_inventory WHERE role=? AND slot=?");
+        db_del.number(1, role); db_del.number(2, bag_slot); db_del.write();
+    }
+    Statement ue(db_, "INSERT INTO native_equipment_any(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?) "
+                      "ON CONFLICT(role,slot) DO UPDATE SET template_id=excluded.template_id,data=excluded.data,durability=excluded.durability,revision=excluded.revision");
+    ue.number(1, role); ue.number(2, equip_slot); ue.number(3, b_tpl); ue.number(4, b_data); ue.number(5, b_dur); ue.number(6, b_rev); ue.write();
+    tx.commit();
+}
+
+void Store::unequip_any_item(std::int64_t account, std::int64_t role, std::uint16_t equip_slot, std::uint16_t bag_slot) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement qe(db_, "SELECT template_id,data,durability,revision FROM native_equipment_any WHERE role=? AND slot=?");
+    qe.number(1, role); qe.number(2, equip_slot);
+    if (!qe.next()) throw NativeEquipmentRejected("equipped item missing");
+    const auto e_tpl = static_cast<std::uint32_t>(qe.number(0));
+    const auto e_data = static_cast<std::uint32_t>(qe.number(1));
+    const auto e_dur = static_cast<std::uint16_t>(qe.number(2));
+    const auto e_rev = next_revision(qe.number(3));
+    Statement qb(db_, "SELECT count(*) FROM native_inventory WHERE role=? AND slot=?");
+    qb.number(1, role); qb.number(2, bag_slot);
+    if (qb.next() && qb.number(0) > 0) throw NativeEquipmentRejected("destination bag slot occupied");
+    Statement del(db_, "DELETE FROM native_equipment_any WHERE role=? AND slot=?");
+    del.number(1, role); del.number(2, equip_slot); del.write();
+    Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?)");
+    ins.number(1, role); ins.number(2, bag_slot); ins.number(3, e_tpl); ins.number(4, e_data); ins.number(5, e_dur); ins.number(6, e_rev); ins.write();
+    tx.commit();
+}
+
+Store::ExpertJobState Store::load_expert_job(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT job,level,exp,giveup_count,shop_level,shop_endurance,recipes_csv,rarity_csv FROM native_expert_job WHERE role=?");
+    q.number(1, role);
+    if (!q.next()) return {};
+    ExpertJobState s;
+    s.job = static_cast<std::uint8_t>(q.number(0));
+    s.level = static_cast<std::uint8_t>(std::max<std::int64_t>(1, q.number(1)));
+    s.exp = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(2)));
+    s.giveup_count = static_cast<std::uint8_t>(std::max<std::int64_t>(0, q.number(3)));
+    s.shop_level = static_cast<std::uint32_t>(std::max<std::int64_t>(1, q.number(4)));
+    s.shop_endurance = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)));
+    s.recipes = split_u32_csv(q.str(6));
+    s.rarities = split_u8_csv(q.str(7));
+    return s;
+}
+
+void Store::save_expert_job(std::int64_t account, std::int64_t role, const ExpertJobState& s) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_expert_job(role,job,level,exp,giveup_count,shop_level,shop_endurance,recipes_csv,rarity_csv) "
+                     "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
+                     "job=excluded.job,level=excluded.level,exp=excluded.exp,giveup_count=excluded.giveup_count,"
+                     "shop_level=excluded.shop_level,shop_endurance=excluded.shop_endurance,"
+                     "recipes_csv=excluded.recipes_csv,rarity_csv=excluded.rarity_csv");
+    q.number(1, role); q.number(2, s.job); q.number(3, s.level); q.number(4, s.exp);
+    q.number(5, s.giveup_count); q.number(6, s.shop_level); q.number(7, s.shop_endurance);
+    q.str(8, join_u32_csv(s.recipes)); q.str(9, join_u8_csv(s.rarities));
+    q.write();
+    tx.commit();
+}
+
+std::vector<Store::BuffRecord> Store::load_buffs(std::int64_t account, std::int64_t role, std::int64_t now_unix) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement del(db_, "DELETE FROM native_buffs WHERE role=? AND expire_unix>0 AND expire_unix<=?");
+    del.number(1, role); del.number(2, now_unix); del.write();
+    Statement q(db_, "SELECT buff_index,param0,param1,overlap,expire_unix,source FROM native_buffs WHERE role=? ORDER BY buff_index");
+    q.number(1, role);
+    std::vector<BuffRecord> out;
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint32_t>(q.number(0)),
+            static_cast<std::uint32_t>(q.number(1)),
+            static_cast<std::uint32_t>(q.number(2)),
+            static_cast<std::uint32_t>(q.number(3)),
+            q.number(4),
+            q.str(5)
+        });
+    }
+    return out;
+}
+
+void Store::upsert_buff(std::int64_t account, std::int64_t role, const BuffRecord& b) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_buffs(role,buff_index,param0,param1,overlap,expire_unix,source) "
+                     "VALUES(?,?,?,?,?,?,?) ON CONFLICT(role,buff_index) DO UPDATE SET "
+                     "param0=excluded.param0,param1=excluded.param1,overlap=excluded.overlap,"
+                     "expire_unix=excluded.expire_unix,source=excluded.source");
+    q.number(1, role); q.number(2, b.buff_index); q.number(3, b.param0);
+    q.number(4, b.param1); q.number(5, b.overlap); q.number(6, b.expire_unix); q.str(7, b.source);
+    q.write();
+    tx.commit();
+}
+
+void Store::remove_buff(std::int64_t account, std::int64_t role, std::uint32_t buff_index) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement del(db_, "DELETE FROM native_buffs WHERE role=? AND buff_index=?");
+    del.number(1, role); del.number(2, buff_index); del.write();
+    tx.commit();
+}
+
+std::vector<Store::BuffSwapEntry> Store::load_buff_swap(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT skill_id,slot,template_id,extra_data FROM native_buff_swap WHERE role=? ORDER BY skill_id,slot");
+    q.number(1, role);
+    std::vector<BuffSwapEntry> out;
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint16_t>(q.number(0)),
+            static_cast<std::uint16_t>(q.number(1)),
+            static_cast<std::uint32_t>(q.number(2)),
+            static_cast<std::uint32_t>(q.number(3))
+        });
+    }
+    return out;
+}
+
+void Store::save_buff_swap_entry(std::int64_t account, std::int64_t role, const BuffSwapEntry& e) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_buff_swap(role,skill_id,slot,template_id,extra_data) "
+                     "VALUES(?,?,?,?,?) ON CONFLICT(role,skill_id,slot) DO UPDATE SET "
+                     "template_id=excluded.template_id,extra_data=excluded.extra_data");
+    q.number(1, role); q.number(2, e.skill_id); q.number(3, e.slot);
+    q.number(4, e.template_id); q.number(5, e.extra_data);
+    q.write();
+    tx.commit();
+}
+
+void Store::remove_buff_swap_entry(std::int64_t account, std::int64_t role, std::uint16_t skill_id, std::uint16_t slot) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "DELETE FROM native_buff_swap WHERE role=? AND skill_id=? AND slot=?");
+    q.number(1, role); q.number(2, skill_id); q.number(3, slot); q.write();
+    tx.commit();
+}
+
+std::optional<Store::GuildRecord> Store::load_character_guild(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT g.id,g.name,g.level,g.sub_level,g.exp,g.exp_max,g.fund,g.mileage,g.mark,g.notice,g.promote_msg,g.master_char_id,g.master_name,g.join_mode "
+                     "FROM native_guilds g JOIN native_guild_members m ON m.guild_id=g.id WHERE m.character_id=?");
+    q.number(1, role);
+    if (!q.next()) return std::nullopt;
+    return read_guild_row(q);
+}
+
+std::optional<Store::GuildRecord> Store::load_guild_by_id(std::uint32_t guild_id) {
+    const std::scoped_lock lock(mu_);
+    Statement q(db_, "SELECT id,name,level,sub_level,exp,exp_max,fund,mileage,mark,notice,promote_msg,master_char_id,master_name,join_mode "
+                     "FROM native_guilds WHERE id=?");
+    q.number(1, guild_id);
+    if (!q.next()) return std::nullopt;
+    return read_guild_row(q);
+}
+
+std::vector<Store::GuildRecord> Store::search_guilds(std::string_view query, std::size_t limit) {
+    const std::scoped_lock lock(mu_);
+    const std::string pat = "%" + std::string(query) + "%";
+    Statement q(db_, "SELECT id,name,level,sub_level,exp,exp_max,fund,mileage,mark,notice,promote_msg,master_char_id,master_name,join_mode "
+                     "FROM native_guilds WHERE name LIKE ? ORDER BY level DESC, exp DESC, id ASC LIMIT ?");
+    q.str(1, pat); q.number(2, static_cast<std::int64_t>(std::clamp<std::size_t>(limit, 1, 100)));
+    std::vector<GuildRecord> out;
+    while (q.next()) out.push_back(read_guild_row(q));
+    return out;
+}
+
+bool Store::guild_name_exists(std::string_view name) {
+    const std::scoped_lock lock(mu_);
+    Statement q(db_, "SELECT count(*) FROM native_guilds WHERE name=?");
+    q.str(1, name);
+    return q.next() && q.number(0) > 0;
+}
+
+Store::GuildRecord Store::create_guild(std::int64_t account, std::int64_t role, std::string_view name, std::string_view notice) {
+    if (name.empty() || name.size() > 48) throw std::runtime_error("invalid guild name");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    const auto r = get_role(db_, account, role);
+    if (!r) throw std::runtime_error("role ownership mismatch");
+    Statement ins(db_, "INSERT INTO native_guilds(name,notice,master_char_id,master_name) VALUES(?,?,?,?)");
+    ins.str(1, name); ins.str(2, notice); ins.number(3, role); ins.str(4, r->name);
+    ins.write(true);
+    const auto gid = static_cast<std::uint32_t>(sqlite3_last_insert_rowid(db_));
+    Statement mem(db_, "INSERT INTO native_guild_members(guild_id,account_id,character_id,char_name,job,level,grade) VALUES(?,?,?,?,?,?,0)");
+    mem.number(1, gid); mem.number(2, account); mem.number(3, role); mem.str(4, r->name);
+    mem.number(5, 0); mem.number(6, r->level); mem.write();
+    Statement sel(db_, "SELECT id,name,level,sub_level,exp,exp_max,fund,mileage,mark,notice,promote_msg,master_char_id,master_name,join_mode FROM native_guilds WHERE id=?");
+    sel.number(1, gid);
+    if (!sel.next()) throw std::runtime_error("guild insert readback failed");
+    auto out = read_guild_row(sel);
+    tx.commit();
+    return out;
+}
+
+void Store::join_guild(std::int64_t account, std::int64_t role, std::uint32_t guild_id) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    const auto r = get_role(db_, account, role);
+    if (!r) throw std::runtime_error("role ownership mismatch");
+    Statement mem(db_, "INSERT INTO native_guild_members(guild_id,account_id,character_id,char_name,job,level,grade) VALUES(?,?,?,?,?,?,2)");
+    mem.number(1, guild_id); mem.number(2, account); mem.number(3, role); mem.str(4, r->name);
+    mem.number(5, 0); mem.number(6, r->level); mem.write(true);
+    tx.commit();
+}
+
+void Store::leave_guild(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement del(db_, "DELETE FROM native_guild_members WHERE account_id=? AND character_id=?");
+    del.number(1, account); del.number(2, role); del.write();
+    tx.commit();
+}
+
+void Store::disband_guild(std::int64_t account, std::int64_t role, std::uint32_t guild_id) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement chk(db_, "SELECT master_char_id FROM native_guilds WHERE id=?");
+    chk.number(1, guild_id);
+    if (!chk.next() || chk.number(0) != role) throw std::runtime_error("only guild master can disband");
+    Statement del(db_, "DELETE FROM native_guilds WHERE id=?");
+    del.number(1, guild_id); del.write();
+    tx.commit();
+}
+
+void Store::update_guild_notice(std::uint32_t guild_id, std::string_view notice) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement upd(db_, "UPDATE native_guilds SET notice=? WHERE id=?");
+    upd.str(1, notice); upd.number(2, guild_id); upd.write();
+    tx.commit();
+}
+
+void Store::update_guild_name(std::uint32_t guild_id, std::string_view name) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement upd(db_, "UPDATE native_guilds SET name=? WHERE id=?");
+    upd.str(1, name); upd.number(2, guild_id); upd.write(true);
+    tx.commit();
+}
+
+void Store::update_guild_member_memo(std::uint32_t guild_id, std::int64_t role, std::string_view memo) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement upd(db_, "UPDATE native_guild_members SET memo=? WHERE guild_id=? AND character_id=?");
+    upd.str(1, memo); upd.number(2, guild_id); upd.number(3, role); upd.write();
+    tx.commit();
+}
+
+void Store::donate_guild_fund(std::uint32_t guild_id, std::uint32_t amount) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement upd(db_, "UPDATE native_guilds SET fund=fund+?,exp=exp+? WHERE id=?");
+    upd.number(1, amount); upd.number(2, amount / 100); upd.number(3, guild_id); upd.write();
+    tx.commit();
+}
+
+std::uint32_t Store::mark_guild_attendance(std::int64_t account, std::int64_t role, std::uint32_t guild_id, std::int64_t day_key) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT coin,attendance_day FROM native_guild_members WHERE guild_id=? AND character_id=?");
+    q.number(1, guild_id); q.number(2, role);
+    if (!q.next()) throw std::runtime_error("not a guild member");
+    auto coins = static_cast<std::uint32_t>(q.number(0));
+    const auto last_day = q.number(1);
+    if (last_day != day_key) {
+        coins += 10;
+        Statement upd(db_, "UPDATE native_guild_members SET coin=?,attendance_day=? WHERE guild_id=? AND character_id=?");
+        upd.number(1, coins); upd.number(2, day_key); upd.number(3, guild_id); upd.number(4, role); upd.write();
+    }
+    tx.commit();
+    return coins;
+}
+
+std::vector<Store::GuildMemberRecord> Store::load_guild_members(std::uint32_t guild_id) {
+    const std::scoped_lock lock(mu_);
+    Statement q(db_, "SELECT guild_id,account_id,character_id,char_name,job,level,grade,memo,coin,attendance_day "
+                     "FROM native_guild_members WHERE guild_id=? ORDER BY grade ASC, character_id ASC");
+    q.number(1, guild_id);
+    std::vector<GuildMemberRecord> out;
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint32_t>(q.number(0)),
+            q.number(1), q.number(2), q.str(3),
+            static_cast<std::uint8_t>(q.number(4)),
+            static_cast<std::uint8_t>(q.number(5)),
+            static_cast<std::uint8_t>(q.number(6)),
+            q.str(7),
+            static_cast<std::uint32_t>(q.number(8)),
+            q.number(9)
+        });
+    }
+    return out;
+}
+
+std::vector<Store::GuildContentRecord> Store::load_guild_contents(std::uint32_t guild_id) {
+    const std::scoped_lock lock(mu_);
+    Statement q(db_, "SELECT guild_id,content_type,content_id,flag,expire_unix FROM native_guild_contents WHERE guild_id=? ORDER BY content_type,content_id");
+    q.number(1, guild_id);
+    std::vector<GuildContentRecord> out;
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint32_t>(q.number(0)),
+            static_cast<std::uint8_t>(q.number(1)),
+            static_cast<std::uint32_t>(q.number(2)),
+            static_cast<std::uint8_t>(q.number(3)),
+            q.number(4)
+        });
+    }
+    return out;
+}
+
+void Store::upsert_guild_content(const GuildContentRecord& c) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_, "INSERT INTO native_guild_contents(guild_id,content_type,content_id,flag,expire_unix) "
+                     "VALUES(?,?,?,?,?) ON CONFLICT(guild_id,content_type,content_id) DO UPDATE SET "
+                     "flag=excluded.flag,expire_unix=excluded.expire_unix");
+    q.number(1, c.guild_id); q.number(2, c.content_type); q.number(3, c.content_id);
+    q.number(4, c.flag); q.number(5, c.expire_unix); q.write();
+    tx.commit();
+}
+
+std::vector<Store::GuildBoardPost> Store::load_guild_board(std::uint32_t guild_id, std::size_t limit) {
+    const std::scoped_lock lock(mu_);
+    Statement q(db_, "SELECT post_id,guild_id,author_char_id,author_name,message,created_utc_ms "
+                     "FROM native_guild_board WHERE guild_id=? ORDER BY post_id DESC LIMIT ?");
+    q.number(1, guild_id); q.number(2, static_cast<std::int64_t>(std::clamp<std::size_t>(limit, 1, 100)));
+    std::vector<GuildBoardPost> out;
+    while (q.next()) {
+        out.push_back({q.number(0), static_cast<std::uint32_t>(q.number(1)), q.number(2), q.str(3), q.str(4), q.number(5)});
+    }
+    return out;
+}
+
+Store::GuildBoardPost Store::add_guild_board_post(std::uint32_t guild_id, std::int64_t role, std::string_view author, std::string_view message) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    const auto ts = now_utc_ms_store();
+    Statement ins(db_, "INSERT INTO native_guild_board(guild_id,author_char_id,author_name,message,created_utc_ms) VALUES(?,?,?,?,?)");
+    ins.number(1, guild_id); ins.number(2, role); ins.str(3, author); ins.str(4, message); ins.number(5, ts); ins.write();
+    const auto pid = sqlite3_last_insert_rowid(db_);
+    tx.commit();
+    return {pid, guild_id, role, std::string(author), std::string(message), ts};
+}
+
+void Store::delete_guild_board_post(std::uint32_t guild_id, std::int64_t post_id) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement del(db_, "DELETE FROM native_guild_board WHERE guild_id=? AND post_id=?");
+    del.number(1, guild_id); del.number(2, post_id); del.write();
+    tx.commit();
+}
+
+std::vector<NativeInventoryItem> Store::load_guild_cargo(std::uint32_t guild_id) {
+    const std::scoped_lock lock(mu_);
+    Statement q(db_, "SELECT slot,template_id,data,durability,revision FROM native_guild_cargo WHERE guild_id=? ORDER BY slot");
+    q.number(1, guild_id);
+    std::vector<NativeInventoryItem> out;
+    while (q.next()) {
+        out.push_back({static_cast<int>(q.number(0)), static_cast<std::uint32_t>(q.number(1)),
+                       static_cast<std::uint32_t>(q.number(2)), static_cast<std::uint16_t>(q.number(3)), q.number(4)});
+    }
+    return out;
+}
+
+void Store::upsert_guild_cargo(std::uint32_t guild_id, const NativeInventoryItem& item) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_, "INSERT INTO native_guild_cargo(guild_id,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,1) "
+                     "ON CONFLICT(guild_id,slot) DO UPDATE SET template_id=excluded.template_id,data=excluded.data,"
+                     "durability=excluded.durability,revision=native_guild_cargo.revision+1");
+    q.number(1, guild_id); q.number(2, item.slot); q.number(3, item.template_id);
+    q.number(4, item.data); q.number(5, item.durability); q.write();
+    tx.commit();
+}
+
+void Store::delete_guild_cargo(std::uint32_t guild_id, std::uint16_t slot) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement del(db_, "DELETE FROM native_guild_cargo WHERE guild_id=? AND slot=?");
+    del.number(1, guild_id); del.number(2, slot); del.write();
+    tx.commit();
+}
+
+std::vector<Store::EventStateRecord> Store::load_events(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT event_id,state_json,updated_utc_ms FROM native_events WHERE role=? ORDER BY event_id");
+    q.number(1, role);
+    std::vector<EventStateRecord> out;
+    while (q.next()) {
+        out.push_back({static_cast<std::uint16_t>(q.number(0)), q.str(1), q.number(2)});
+    }
+    return out;
+}
+
+void Store::save_event_state(std::int64_t account, std::int64_t role, std::uint16_t event_id, std::string_view state_json) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_events(role,event_id,state_json,updated_utc_ms) VALUES(?,?,?,?) "
+                     "ON CONFLICT(role,event_id) DO UPDATE SET state_json=excluded.state_json,updated_utc_ms=excluded.updated_utc_ms");
+    q.number(1, role); q.number(2, event_id); q.str(3, state_json); q.number(4, now_utc_ms_store()); q.write();
+    tx.commit();
+}
+
+bool Store::has_event_claim(std::int64_t account, std::int64_t role, std::uint16_t event_id, std::uint32_t reward_idx) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT count(*) FROM native_event_claims WHERE role=? AND event_id=? AND reward_idx=?");
+    q.number(1, role); q.number(2, event_id); q.number(3, reward_idx);
+    return q.next() && q.number(0) > 0;
+}
+
+void Store::record_event_claim(std::int64_t account, std::int64_t role, std::uint16_t event_id, std::uint32_t reward_idx) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_event_claims(role,event_id,reward_idx,claimed_utc_ms) VALUES(?,?,?,?) "
+                     "ON CONFLICT(role,event_id,reward_idx) DO UPDATE SET claimed_utc_ms=excluded.claimed_utc_ms");
+    q.number(1, role); q.number(2, event_id); q.number(3, reward_idx); q.number(4, now_utc_ms_store()); q.write();
+    tx.commit();
+}
+
+std::vector<std::uint32_t> Store::load_event_claims(std::int64_t account, std::int64_t role, std::uint16_t event_id) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT reward_idx FROM native_event_claims WHERE role=? AND event_id=? ORDER BY reward_idx");
+    q.number(1, role); q.number(2, event_id);
+    std::vector<std::uint32_t> out;
+    while (q.next()) out.push_back(static_cast<std::uint32_t>(q.number(0)));
+    return out;
+}
+
+std::vector<Store::TitleBookEntry> Store::load_titlebook(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT quest_id,tab_idx,slot_idx,item_id,upgrade,completed FROM native_titlebook WHERE role=? ORDER BY quest_id");
+    q.number(1, role);
+    std::vector<TitleBookEntry> out;
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint32_t>(q.number(0)),
+            static_cast<std::uint32_t>(q.number(1)),
+            static_cast<std::uint32_t>(q.number(2)),
+            static_cast<std::uint32_t>(q.number(3)),
+            static_cast<std::uint16_t>(q.number(4)),
+            static_cast<std::uint8_t>(q.number(5))
+        });
+    }
+    return out;
+}
+
+void Store::upsert_titlebook_entry(std::int64_t account, std::int64_t role, const TitleBookEntry& e) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_titlebook(role,quest_id,tab_idx,slot_idx,item_id,upgrade,completed) VALUES(?,?,?,?,?,?,?) "
+                     "ON CONFLICT(role,quest_id) DO UPDATE SET tab_idx=excluded.tab_idx,slot_idx=excluded.slot_idx,"
+                     "item_id=excluded.item_id,upgrade=excluded.upgrade,completed=excluded.completed");
+    q.number(1, role); q.number(2, e.quest_id); q.number(3, e.tab_idx); q.number(4, e.slot_idx);
+    q.number(5, e.item_id); q.number(6, e.upgrade); q.number(7, e.completed); q.write();
+    tx.commit();
+}
+
+void Store::record_seen_cinematic(std::int64_t account, std::uint16_t cinematic_id) {
+    if (cinematic_id >= 40000) throw std::runtime_error("cinematic id out of range");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_, "INSERT OR IGNORE INTO native_seen_cinematics(account,cinematic_id) VALUES(?,?)");
+    q.number(1, account); q.number(2, cinematic_id); q.write();
+    tx.commit();
+}
+
+std::vector<std::uint16_t> Store::load_seen_cinematics(std::int64_t account) {
+    const std::scoped_lock lock(mu_);
+    Statement q(db_, "SELECT cinematic_id FROM native_seen_cinematics WHERE account=? ORDER BY cinematic_id");
+    q.number(1, account);
+    std::vector<std::uint16_t> out;
+    while (q.next()) out.push_back(static_cast<std::uint16_t>(q.number(0)));
+    return out;
+}
+
+std::uint32_t Store::load_story_digest_level(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT seen_level FROM native_story_digest WHERE role=?");
+    q.number(1, role);
+    if (!q.next()) return 0;
+    return static_cast<std::uint32_t>(q.number(0));
+}
+
+void Store::save_story_digest_level(std::int64_t account, std::int64_t role, std::uint32_t level) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "INSERT INTO native_story_digest(role,seen_level) VALUES(?,?) "
+                     "ON CONFLICT(role) DO UPDATE SET seen_level=MAX(seen_level,excluded.seen_level)");
+    q.number(1, role); q.number(2, level); q.write();
+    tx.commit();
 }
 
 }

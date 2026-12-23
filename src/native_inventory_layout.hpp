@@ -69,4 +69,32 @@ inline Bytes normal_bag(std::span<const OrdinaryItem> items = {},
     }
     return result;
 }
+
+// Personal Safe (space=2) and Account Vault (space=0x2d), verified against
+// DFO 2.38.8.22 NOTI 13 handler 0x1453c6270: u8 space, u16 capacity, u16 count,
+// followed by count * 181B item records (no trailing bytes when count == 0).
+// Calls SetCargoCapacity(capacity, 0/1) at 0x146adb6e0; valid personal safe
+// table capacities (0x14008f6f0) start at 8, 24, 40 (multiples of 8).
+inline Bytes cargo_space(byte space, std::uint16_t capacity,
+                         std::span<const OrdinaryItem> items = {}) {
+    if (space != 2 && space != 0x2d)
+        throw std::runtime_error("unsupported cargo space");
+    if (capacity < 8 || capacity % 8 != 0)
+        throw std::runtime_error("cargo capacity must be a positive multiple of 8");
+    if (items.size() > max_rows)
+        throw std::runtime_error("cargo item list bounds");
+    std::array<bool, 0x8000> seen{};
+    Bytes result(5, 0);
+    result[0] = space;
+    detail::put16(result, 1, capacity);
+    detail::put16(result, 3, static_cast<std::uint16_t>(items.size()));
+    result.reserve(5 + items.size() * ordinary_record_size);
+    for (const auto& item : items) {
+        const auto row = ordinary_record(item);
+        if (seen[item.slot]) throw std::runtime_error("duplicate cargo slot");
+        seen[item.slot] = true;
+        result.insert(result.end(), row.begin(), row.end());
+    }
+    return result;
+}
 } // namespace dfo115::native_inventory

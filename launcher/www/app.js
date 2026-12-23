@@ -629,41 +629,150 @@
     });
   }
 
+  const JOB_DEFS = [
+    { id: 0, name: "男鬼剑士", advs: ["未转职", "剑魂", "鬼泣", "狂战士", "阿修罗", "剑影"] },
+    { id: 1, name: "女格斗家", advs: ["未转职", "气功师", "散打", "街霸", "柔道家"] },
+    { id: 2, name: "男神枪手", advs: ["未转职", "漫游枪手", "枪炮师", "机械师", "弹药专家", "合金战士"] },
+    { id: 3, name: "女魔法师", advs: ["未转职", "元素师", "召唤师", "战斗法师", "魔道学者", "小魔女"] },
+    { id: 4, name: "男圣职者", advs: ["未转职", "圣骑士", "蓝拳圣使", "驱魔师", "复仇者"] },
+    { id: 5, name: "女神枪手", advs: ["未转职", "漫游枪手", "枪炮师", "机械师", "弹药专家"] },
+    { id: 6, name: "暗夜使者", advs: ["未转职", "刺客", "死灵术士", "忍者", "影舞者"] },
+    { id: 7, name: "男格斗家", advs: ["未转职", "气功师", "散打", "街霸", "柔道家"] },
+    { id: 8, name: "男魔法师", advs: ["未转职", "元素爆破师", "冰结师", "血法师", "逐风者", "次元行者"] },
+    { id: 9, name: "黑暗武士", advs: ["黑暗武士"] },
+    { id: 10, name: "缔造者", advs: ["缔造者"] },
+    { id: 11, name: "女鬼剑士", advs: ["未转职", "驭剑士", "暗殿骑士", "契魔者", "流浪武士", "刃影"] },
+    { id: 12, name: "守护者", advs: ["未转职", "精灵骑士", "混沌魔灵", "帕拉丁", "龙骑士"] },
+    { id: 13, name: "魔枪士", advs: ["未转职", "征战者", "决战者", "狩猎者", "暗枪士"] },
+    { id: 14, name: "女圣职者", advs: ["未转职", "圣骑士", "异端审判者", "巫女", "诱魔者"] },
+    { id: 15, name: "枪剑士", advs: ["未转职", "特工", "战线佣兵", "暗刃", "源能专家"] },
+    { id: 16, name: "弓箭手", advs: ["未转职", "缪斯", "旅人", "猎人", "妖护使", "奇美拉"] },
+    { id: 17, name: "帝国骑士", advs: ["帝国骑士"] }
+  ];
+  const AWAK_LABELS = ["未觉醒", "一觉", "二觉", "三觉"];
+
+  function populateProfJobSelect() {
+    const sel = document.getElementById("gmProfJob");
+    if (!sel || sel.options.length > 0) return;
+    sel.innerHTML = JOB_DEFS.map((j) => `<option value="${j.id}">${esc(j.name)}</option>`).join("");
+  }
+
+  function populateProfAdvSelect(jobId, selectedAdv = 0) {
+    const sel = document.getElementById("gmProfAdv");
+    if (!sel) return;
+    const def = JOB_DEFS.find((j) => j.id === Number(jobId)) || JOB_DEFS[0];
+    sel.innerHTML = def.advs.map((label, idx) => `<option value="${idx}">${esc(label)}</option>`).join("");
+    sel.value = String(selectedAdv >= 0 && selectedAdv < def.advs.length ? selectedAdv : 0);
+  }
+
+  function formatRoleClassBadge(prof) {
+    if (!prof) return "男鬼剑士 · 未转职";
+    const def = JOB_DEFS.find((j) => j.id === prof.job) || JOB_DEFS[0];
+    const advName = def.advs[prof.adv] || def.advs[0];
+    const awak = prof.awakening > 0 ? ` · ${AWAK_LABELS[prof.awakening] || ""}` : "";
+    return `${def.name} · ${advName}${awak}`;
+  }
+
   function renderGmRoles() {
     const snap = state.gm;
     if (!snap) return;
+    populateProfJobSelect();
     const grid = document.getElementById("gmRoleCards");
     grid.innerHTML = snap.characters.map((c) => {
       const sel = c.id === state.activeRoleId;
+      const p = c.profile || { level: c.level, gold: 0, cera: 0, fame: 0 };
       const hpPct = c.vitals?.hpMax ? Math.min(100, Math.round((c.vitals.hp / c.vitals.hpMax) * 100)) : 100;
       const mpPct = c.vitals?.mpMax ? Math.min(100, Math.round((c.vitals.mp / c.vitals.mpMax) * 100)) : 100;
       return `
         <div class="role-card ${sel ? "selected" : ""}" data-select-role="${c.id}">
           <div class="role-card-head">
             <strong>${esc(c.name)}</strong>
-            <span class="badge ${sel ? "ok" : "info"}">Lv.${c.level}</span>
+            <span class="badge ${sel ? "ok" : "info"}">Lv.${p.level}</span>
           </div>
-          <div class="role-card-sub">账号 ${esc(c.accountName)} · ${c.town != null ? `Town ${c.town} (${c.nativeX}, ${c.nativeY})` : `(${c.x}, ${c.y})`}</div>
+          <div class="role-card-sub">${esc(formatRoleClassBadge(c.profile))} · 账号 ${esc(c.accountName)}</div>
+          <div class="role-card-meta-row">
+            <span>金币 ${(p.gold || 0).toLocaleString()}</span>
+            <span class="cera">点券 ${(p.cera || 0).toLocaleString()}</span>
+            <span class="fame">名望 ${(p.fame || 0).toLocaleString()}</span>
+          </div>
+          <div class="role-card-sub">${c.town != null ? `Town ${c.town} · Area ${c.area} (${c.nativeX}, ${c.nativeY})` : `(${c.x}, ${c.y})`}</div>
           ${c.vitals ? `
             <div class="bar-row"><span>HP</span><div class="bar-track"><div class="bar-fill hp" style="width:${hpPct}%"></div></div><span>${c.vitals.hp}/${c.vitals.hpMax}</span></div>
             <div class="bar-row"><span>MP</span><div class="bar-track"><div class="bar-fill mp" style="width:${mpPct}%"></div></div><span>${c.vitals.mp}/${c.vitals.mpMax}</span></div>
-          ` : `<div class="role-card-sub">Schema &lt; 8 无 HP/MP 表</div>`}
+          ` : ""}
         </div>`;
     }).join("") || `<div class="card">暂无角色，请点击右上角「+ 新建角色」。</div>`;
 
     const active = snap.characters.find((c) => c.id === state.activeRoleId);
     document.getElementById("gmTpRoleName").textContent = active ? `#${active.id} ${active.name}` : "--";
+    document.getElementById("gmProfRoleBadge").textContent = active ? `#${active.id} ${active.name}` : "--";
     if (active) {
       document.getElementById("gmTpTown").value = active.town ?? 38;
       document.getElementById("gmTpArea").value = active.area ?? 0;
       document.getElementById("gmTpX").value = active.nativeX ?? active.x ?? 561;
       document.getElementById("gmTpY").value = active.nativeY ?? active.y ?? 234;
-      if (active.vitals) {
-        document.getElementById("gmVHp").value = active.vitals.hp;
-        document.getElementById("gmVHpMax").value = active.vitals.hpMax;
-        document.getElementById("gmVMp").value = active.vitals.mp;
-        document.getElementById("gmVMpMax").value = active.vitals.mpMax;
-      }
+
+      const p = active.profile || {};
+      document.getElementById("gmProfJob").value = String(p.job ?? 0);
+      populateProfAdvSelect(p.job ?? 0, p.adv ?? 0);
+      document.getElementById("gmProfAwak").value = String(p.awakening ?? 0);
+      document.getElementById("gmProfLevel").value = p.level ?? active.level ?? 1;
+      document.getElementById("gmProfExp").value = p.exp ?? 0;
+      document.getElementById("gmProfFame").value = p.fame ?? 0;
+      document.getElementById("gmProfGold").value = p.gold ?? 100000;
+      document.getElementById("gmProfCera").value = p.cera ?? 0;
+      document.getElementById("gmProfSp").value = p.sp ?? 0;
+      document.getElementById("gmProfTp").value = p.tp ?? 0;
+      document.getElementById("gmProfFatUsed").value = p.fatigueUsed ?? 0;
+      document.getElementById("gmProfFatMax").value = p.fatigueMax ?? 156;
+
+      const st = active.stats || {};
+      document.getElementById("gmStatsEnabled").checked = Boolean(st.enabled);
+      document.getElementById("gmStHpMax").value = st.hpMax ?? active.vitals?.hpMax ?? 5200;
+      document.getElementById("gmStMpMax").value = st.mpMax ?? active.vitals?.mpMax ?? 4800;
+      document.getElementById("gmStStr").value = st.str ?? 1015;
+      document.getElementById("gmStInt").value = st.intl ?? 1015;
+      document.getElementById("gmStVit").value = st.vit ?? 985;
+      document.getElementById("gmStSpr").value = st.spr ?? 985;
+      document.getElementById("gmStFire").value = st.elemFire ?? 0;
+      document.getElementById("gmStWater").value = st.elemWater ?? 0;
+      document.getElementById("gmStLight").value = st.elemLight ?? 200;
+      document.getElementById("gmStDark").value = st.elemDark ?? -200;
+      document.getElementById("gmStMove").value = st.moveSpeed ?? 8500;
+      document.getElementById("gmStAtk").value = st.attackSpeed ?? 8500;
+      document.getElementById("gmStCast").value = st.castSpeed ?? 7000;
+      document.getElementById("gmStHr").value = st.hitRecovery ?? 6000;
+      document.getElementById("gmStJump").value = st.jumpPower ?? 4300;
+      document.getElementById("gmStInv").value = st.inventoryLimit ?? 480000;
+
+      document.getElementById("gmVHp").value = active.vitals?.hp ?? st.hpMax ?? 5200;
+      document.getElementById("gmVMp").value = active.vitals?.mp ?? st.mpMax ?? 4800;
+      document.getElementById("gmVHpMax").value = active.vitals?.hpMax ?? st.hpMax ?? 5200;
+      document.getElementById("gmVMpMax").value = active.vitals?.mpMax ?? st.mpMax ?? 4800;
+    }
+
+    const qBody = document.getElementById("gmQuestsTbody");
+    if (qBody) {
+      const qs = (snap.quests || []).filter((q) => q.roleId === state.activeRoleId);
+      qBody.innerHTML = qs.map((q) => {
+        const badgeCls = q.status === "completed" ? "ok" : q.status === "active" ? "warn" : "info";
+        const statusTxt = q.status === "completed" ? "已完成" : q.status === "active" ? "进行中" : "可接取";
+        const rewardTxt = (q.expReward || q.goldReward) ? `+${q.expReward}EXP / +${q.goldReward}金` : "--";
+        return `
+          <tr>
+            <td><code>#${q.questId}</code></td>
+            <td>${esc(q.title)} <span class="sub-text">Lv.${q.minLevel}</span></td>
+            <td class="sub-text">${rewardTxt}</td>
+            <td><span class="badge ${badgeCls}">${statusTxt}</span></td>
+            <td>
+              <div class="btn-row">
+                ${q.status !== "completed" ? `<button class="btn-gold btn-sm-h" data-quest-act="completed" data-qid="${q.questId}">完成</button>` : ""}
+                ${q.status === "available" ? `<button class="btn-sm" data-quest-act="active" data-qid="${q.questId}">接取</button>` : ""}
+                ${q.status !== "available" ? `<button class="btn-sm" data-quest-act="reset" data-qid="${q.questId}">重置</button>` : ""}
+              </div>
+            </td>
+          </tr>`;
+      }).join("") || `<tr><td colspan="5">暂无任务记录</td></tr>`;
     }
   }
 
@@ -817,18 +926,193 @@
       toast("角色坐标传送已保存", "ok");
     } catch (e) { toast(e.message, "error"); }
   });
+  document.getElementById("gmProfJob").addEventListener("change", (e) => {
+    populateProfAdvSelect(e.target.value, 0);
+  });
+  document.querySelectorAll("[data-set-lvl]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("gmProfLevel").value = btn.dataset.setLvl;
+    });
+  });
+  document.querySelectorAll("[data-add-gold]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = document.getElementById("gmProfGold");
+      el.value = String(Math.min(4294967295, (Number(el.value) || 0) + Number(btn.dataset.addGold)));
+    });
+  });
+  document.querySelectorAll("[data-set-gold]").forEach((btn) => {
+    btn.addEventListener("click", () => { document.getElementById("gmProfGold").value = btn.dataset.setGold; });
+  });
+  document.querySelectorAll("[data-add-cera]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = document.getElementById("gmProfCera");
+      el.value = String(Math.min(4294967295, (Number(el.value) || 0) + Number(btn.dataset.addCera)));
+    });
+  });
+  document.getElementById("btnGmFullFatigue").addEventListener("click", () => {
+    document.getElementById("gmProfFatUsed").value = "0";
+    if ((Number(document.getElementById("gmProfFatMax").value) || 0) < 156)
+      document.getElementById("gmProfFatMax").value = "156";
+  });
+  document.getElementById("btnGmMaxSpTp").addEventListener("click", () => {
+    document.getElementById("gmProfSp").value = "30000";
+    document.getElementById("gmProfTp").value = "120";
+  });
+  document.getElementById("btnGmSaveProfile").addEventListener("click", async () => {
+    try {
+      const r = await rpc("gm.updateProfile", {
+        dbPath: state.activeDbPath,
+        roleId: state.activeRoleId,
+        job: Number(document.getElementById("gmProfJob").value),
+        adv: Number(document.getElementById("gmProfAdv").value),
+        awakening: Number(document.getElementById("gmProfAwak").value),
+        level: Number(document.getElementById("gmProfLevel").value),
+        exp: Number(document.getElementById("gmProfExp").value),
+        fame: Number(document.getElementById("gmProfFame").value),
+        gold: Number(document.getElementById("gmProfGold").value),
+        cera: Number(document.getElementById("gmProfCera").value),
+        sp: Number(document.getElementById("gmProfSp").value),
+        tp: Number(document.getElementById("gmProfTp").value),
+        fatigueUsed: Number(document.getElementById("gmProfFatUsed").value),
+        fatigueMax: Number(document.getElementById("gmProfFatMax").value)
+      });
+      state.gm = r.snapshot;
+      renderGm(r.snapshot);
+      toast("角色等级、转职与货币已保存", "ok");
+    } catch (e) { toast(e.message, "error"); }
+  });
+
+  document.querySelectorAll("[data-stat-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.statPreset;
+      const presets = {
+        default: { enabled: false, hpMax: 5200, mpMax: 4800, str: 1015, intl: 1015, vit: 985, spr: 985, ef: 0, ew: 0, el: 200, ed: -200, ms: 8500, as: 8500, cs: 7000, hr: 6000, jp: 4300, inv: 480000 },
+        max:     { enabled: true,  hpMax: 185000, mpMax: 140000, str: 5200, intl: 5200, vit: 4800, spr: 4800, ef: 350, ew: 350, el: 350, ed: 350, ms: 12000, as: 12000, cs: 11000, hr: 9000, jp: 5200, inv: 1200000 },
+        god:     { enabled: true,  hpMax: 999999, mpMax: 999999, str: 30000, intl: 30000, vit: 30000, spr: 30000, ef: 1000, ew: 1000, el: 1000, ed: 1000, ms: 20000, as: 20000, cs: 20000, hr: 20000, jp: 6500, inv: 9999999 }
+      };
+      const v = presets[p];
+      if (!v) return;
+      document.getElementById("gmStatsEnabled").checked = v.enabled;
+      document.getElementById("gmStHpMax").value = v.hpMax;
+      document.getElementById("gmStMpMax").value = v.mpMax;
+      document.getElementById("gmVHp").value = v.hpMax;
+      document.getElementById("gmVMp").value = v.mpMax;
+      document.getElementById("gmStStr").value = v.str;
+      document.getElementById("gmStInt").value = v.intl;
+      document.getElementById("gmStVit").value = v.vit;
+      document.getElementById("gmStSpr").value = v.spr;
+      document.getElementById("gmStFire").value = v.ef;
+      document.getElementById("gmStWater").value = v.ew;
+      document.getElementById("gmStLight").value = v.el;
+      document.getElementById("gmStDark").value = v.ed;
+      document.getElementById("gmStMove").value = v.ms;
+      document.getElementById("gmStAtk").value = v.as;
+      document.getElementById("gmStCast").value = v.cs;
+      document.getElementById("gmStHr").value = v.hr;
+      document.getElementById("gmStJump").value = v.jp;
+      document.getElementById("gmStInv").value = v.inv;
+      toast("已填充属性预设，请点击「保存属性与 HP/MP」生效", "info");
+    });
+  });
+
+  document.getElementById("btnGmSaveStats").addEventListener("click", async () => {
+    try {
+      const stats = {
+        enabled: document.getElementById("gmStatsEnabled").checked,
+        hpMax: Number(document.getElementById("gmStHpMax").value),
+        mpMax: Number(document.getElementById("gmStMpMax").value),
+        str: Number(document.getElementById("gmStStr").value),
+        intl: Number(document.getElementById("gmStInt").value),
+        vit: Number(document.getElementById("gmStVit").value),
+        spr: Number(document.getElementById("gmStSpr").value),
+        elemFire: Number(document.getElementById("gmStFire").value),
+        elemWater: Number(document.getElementById("gmStWater").value),
+        elemLight: Number(document.getElementById("gmStLight").value),
+        elemDark: Number(document.getElementById("gmStDark").value),
+        moveSpeed: Number(document.getElementById("gmStMove").value),
+        attackSpeed: Number(document.getElementById("gmStAtk").value),
+        castSpeed: Number(document.getElementById("gmStCast").value),
+        hitRecovery: Number(document.getElementById("gmStHr").value),
+        jumpPower: Number(document.getElementById("gmStJump").value),
+        inventoryLimit: Number(document.getElementById("gmStInv").value)
+      };
+      const r = await rpc("gm.updateStats", { dbPath: state.activeDbPath, roleId: state.activeRoleId, stats, syncVitals: true });
+      state.gm = r.snapshot;
+      renderGm(r.snapshot);
+      toast("角色属性与 HP/MP 已保存", "ok");
+    } catch (e) { toast(e.message, "error"); }
+  });
+
   document.getElementById("btnGmSaveVitals").addEventListener("click", async () => {
     try {
+      const hpMax = Number(document.getElementById("gmStHpMax").value);
+      const mpMax = Number(document.getElementById("gmStMpMax").value);
       const r = await rpc("gm.updateVitals", {
         dbPath: state.activeDbPath, roleId: state.activeRoleId,
-        hp: Number(document.getElementById("gmVHp").value),
-        hpMax: Number(document.getElementById("gmVHpMax").value),
-        mp: Number(document.getElementById("gmVMp").value),
-        mpMax: Number(document.getElementById("gmVMpMax").value)
+        hp: Math.min(hpMax, Number(document.getElementById("gmVHp").value)),
+        hpMax,
+        mp: Math.min(mpMax, Number(document.getElementById("gmVMp").value)),
+        mpMax
       });
       state.gm = r.snapshot;
       renderGm(r.snapshot);
       toast("HP / MP 已保存", "ok");
+    } catch (e) { toast(e.message, "error"); }
+  });
+
+  async function applyQuestAction(qid, status) {
+    try {
+      const grantRewards = document.getElementById("gmQuestGrantRewards").checked;
+      const r = await rpc("gm.setQuest", {
+        dbPath: state.activeDbPath, roleId: state.activeRoleId,
+        questId: Number(qid), status, progress: 1, grantRewards
+      });
+      state.gm = r.snapshot;
+      renderGm(r.snapshot);
+      toast(`任务 #${qid} 已${status === "completed" ? "完成" : status === "active" ? "接取" : "重置"}`, "ok");
+    } catch (e) { toast(e.message, "error"); }
+  }
+  document.getElementById("gmQuestsTbody").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-quest-act]");
+    if (!btn) return;
+    applyQuestAction(btn.dataset.qid, btn.dataset.questAct);
+  });
+  document.getElementById("btnGmQuestAcceptCustom").addEventListener("click", () => {
+    const id = Number(document.getElementById("gmQuestCustomId").value);
+    if (!id) { toast("请输入有效的任务 ID", "error"); return; }
+    applyQuestAction(id, "active");
+  });
+  document.getElementById("btnGmQuestFinishCustom").addEventListener("click", () => {
+    const id = Number(document.getElementById("gmQuestCustomId").value);
+    if (!id) { toast("请输入有效的任务 ID", "error"); return; }
+    applyQuestAction(id, "completed");
+  });
+  document.getElementById("btnGmQuestResetCustom").addEventListener("click", () => {
+    const id = Number(document.getElementById("gmQuestCustomId").value);
+    if (!id) { toast("请输入有效的任务 ID", "error"); return; }
+    applyQuestAction(id, "reset");
+  });
+  document.getElementById("btnGmFinishActiveQuests").addEventListener("click", async () => {
+    try {
+      const grantRewards = document.getElementById("gmQuestGrantRewards").checked;
+      const r = await rpc("gm.completeAllQuests", { dbPath: state.activeDbPath, roleId: state.activeRoleId, includeCatalog: false, grantRewards });
+      state.gm = r.snapshot; renderGm(r.snapshot);
+      toast(`已完成 ${r.completedCount} 个进行中任务`, "ok");
+    } catch (e) { toast(e.message, "error"); }
+  });
+  document.getElementById("btnGmFinishAllQuests").addEventListener("click", async () => {
+    try {
+      const grantRewards = document.getElementById("gmQuestGrantRewards").checked;
+      const r = await rpc("gm.completeAllQuests", { dbPath: state.activeDbPath, roleId: state.activeRoleId, includeCatalog: true, grantRewards });
+      state.gm = r.snapshot; renderGm(r.snapshot);
+      toast(`已一键完成全部主线任务（${r.completedCount} 项）`, "ok");
+    } catch (e) { toast(e.message, "error"); }
+  });
+  document.getElementById("btnGmSkipAllTut").addEventListener("click", async () => {
+    try {
+      const r = await rpc("gm.completeAllTutorials", { dbPath: state.activeDbPath, roleId: state.activeRoleId });
+      state.gm = r.snapshot; renderGm(r.snapshot);
+      toast("已一键跳过新手引导", "ok");
     } catch (e) { toast(e.message, "error"); }
   });
 
@@ -1089,7 +1373,7 @@
     queryCatalog();
   });
   document.getElementById("catJobSelect").addEventListener("change", (e) => {
-    state.cat.job = e.target.value; state.cat.page = 1; queryCatalog();
+    state.cat.job = e.target.value; state.cat.subCategory = ""; state.cat.page = 1; queryCatalog();
   });
   document.getElementById("catSubSelect").addEventListener("change", (e) => {
     state.cat.subCategory = e.target.value; state.cat.page = 1; queryCatalog();

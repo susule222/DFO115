@@ -1,4 +1,5 @@
 #pragma once
+#include "native_progression.hpp"
 // Source-derived 2.38 candidate, NOT the US100/V224 roster encoder.
 // Reference (read only): server-us100/internal/game/protocol/characters.go
 // CharacterList, DecodeNameRequest, DecodeCreateRequest, CreateSuccess.
@@ -19,7 +20,14 @@ inline constexpr bool native_115_layout_verified = false;
 inline constexpr bool male_slayer_only = true;
 inline constexpr std::uint16_t capacity = 16;
 inline constexpr std::size_t row_fixed_bytes = 111; // Includes slot and name length.
-struct Row { std::uint16_t slot; std::string name; };
+struct Row {
+    std::uint16_t slot;
+    std::string name;
+    byte level = 1;
+    byte job = 0;
+    byte grow_type = 0;
+    std::uint32_t fame = 0;
+};
 
 namespace detail {
 inline void name_valid(std::string_view name) {
@@ -66,10 +74,11 @@ inline Bytes roster(std::span<const Row> rows) {
     detail::u32(out, 0); detail::u16(out, static_cast<std::uint16_t>(rows.size()));
     for (std::size_t index = 0; index < rows.size(); ++index) {
         const auto& row = rows[index];
+        if (row.level < 1 || row.level > 115) throw std::runtime_error("unsupported roster level");
         if (row.slot != index) throw std::runtime_error("candidate roster slots must be sequential positions");
         detail::u16(out, row.slot); detail::name(out, row.name);
         // RosterRowPad=0. Fields follow CharacterList, not CharacterListV224.
-        out.insert(out.end(), {0, 0, 0, 1, 0, 0}); // reserved, profession, advancement, level, unknowns
+        out.insert(out.end(), {0, row.job, row.grow_type, row.level, 0, 0}); // reserved, profession, advancement, level, unknowns
         out.push_back(0); // equipment count
         detail::u32(out, 0); detail::zero(out, 4);
         out.push_back(0); // cosmetic collection count

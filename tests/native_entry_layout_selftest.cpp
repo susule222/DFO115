@@ -34,6 +34,13 @@ int main(int argc, char** argv) {
         for(std::size_t off=22;off<202;off+=6)
             require(u16(select,off)==0xffff && u32(select,off+2)==0,"ACK4 empty quest sentinel");
         require(std::all_of(select.begin()+226,select.end(),[](auto b){return b==0;}),"ACK4 empty tail");
+        auto with_tut=s; with_tut.completed_tutorials={1,2,30,31,36};
+        const auto select_tut=ne::select_success(with_tut);
+        require(select_tut.size()==245 && select_tut[226]==0 && select_tut[227]==5 &&
+                select_tut[228]==1 && select_tut[229]==2 && select_tut[230]==30 &&
+                select_tut[231]==31 && select_tut[232]==36,"ACK4 completed tutorials");
+        auto bad_tut=s; bad_tut.completed_tutorials={101};
+        reject([&]{(void)ne::select_success(bad_tut);});
         const auto actor=ne::actor_basic(s);
         require(actor.size()==307+s.name.size(),"2.38 mode0 width");
         require(actor[0]==0 && u16(actor,1)==1 && actor[3]==1 && actor[4]==1,"mode0 context");

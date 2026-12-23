@@ -157,6 +157,103 @@ public sealed class GmDatabaseService
         return result;
     }
 
+    private static readonly (int QuestId, string Title, int MinLevel, long ExpReward, long GoldReward)[] BuiltInQuests =
+    [
+        (3145, "拜访赛丽亚的房间", 1, 500, 5000),
+        (3146, "返回艾尔文防线", 1, 1200, 10000),
+        (3147, "拜访公会大厅", 2, 2500, 15000),
+        (3148, "前往赫顿玛尔", 5, 5000, 25000),
+        (3149, "副职业入门", 10, 12000, 50000)
+    ];
+
+    private static bool TableHasColumn(SqliteConnection conn, string table, string column, SqliteTransaction? tx = null)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"PRAGMA table_info({table})";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            if (string.Equals(r.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static void EnsureExtendedProfileTables(SqliteConnection conn, SqliteTransaction? tx = null)
+    {
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS native_character_profile(
+                    role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
+                    job INTEGER NOT NULL DEFAULT 0,
+                    grow_type INTEGER NOT NULL DEFAULT 0,
+                    level INTEGER NOT NULL DEFAULT 1,
+                    exp INTEGER NOT NULL DEFAULT 0,
+                    gold INTEGER NOT NULL DEFAULT 100000,
+                    cera INTEGER NOT NULL DEFAULT 0,
+                    fame INTEGER NOT NULL DEFAULT 0,
+                    fatigue_used INTEGER NOT NULL DEFAULT 0,
+                    fatigue_max INTEGER NOT NULL DEFAULT 156,
+                    active_skill_tree INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS native_skill_profiles(
+                    role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
+                    job INTEGER NOT NULL CHECK(job BETWEEN 0 AND 17),
+                    adv INTEGER NOT NULL CHECK(adv BETWEEN 0 AND 5),
+                    awakening INTEGER NOT NULL CHECK(awakening BETWEEN 0 AND 3)
+                );
+                CREATE TABLE IF NOT EXISTS native_skill_trees(
+                    role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    bank INTEGER NOT NULL CHECK(bank IN(0,1)),
+                    sp INTEGER NOT NULL CHECK(sp BETWEEN 0 AND 65535),
+                    tp INTEGER NOT NULL CHECK(tp BETWEEN 0 AND 65535),
+                    revision INTEGER NOT NULL CHECK(revision>0),
+                    PRIMARY KEY(role,bank)
+                );
+                CREATE TABLE IF NOT EXISTS native_character_stats(
+                    role INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    hp_max INTEGER NOT NULL DEFAULT 5200,
+                    mp_max INTEGER NOT NULL DEFAULT 4800,
+                    str INTEGER NOT NULL DEFAULT 1015,
+                    intl INTEGER NOT NULL DEFAULT 1015,
+                    vit INTEGER NOT NULL DEFAULT 985,
+                    spr INTEGER NOT NULL DEFAULT 985,
+                    elem_fire INTEGER NOT NULL DEFAULT 0,
+                    elem_water INTEGER NOT NULL DEFAULT 0,
+                    elem_light INTEGER NOT NULL DEFAULT 200,
+                    elem_dark INTEGER NOT NULL DEFAULT -200,
+                    move_speed INTEGER NOT NULL DEFAULT 8500,
+                    attack_speed INTEGER NOT NULL DEFAULT 8500,
+                    cast_speed INTEGER NOT NULL DEFAULT 7000,
+                    hit_recovery INTEGER NOT NULL DEFAULT 6000,
+                    jump_power INTEGER NOT NULL DEFAULT 4300,
+                    inventory_limit INTEGER NOT NULL DEFAULT 480000
+                );
+                CREATE TABLE IF NOT EXISTS native_quests(
+                    role INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    quest_id INTEGER NOT NULL CHECK(quest_id BETWEEN 1 AND 65534),
+                    status TEXT NOT NULL CHECK(status IN('active','completed')),
+                    progress INTEGER NOT NULL DEFAULT 0,
+                    updated_utc_ms INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(role,quest_id)
+                );
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        if (!TableHasColumn(conn, "native_character_profile", "cera", tx))
+        {
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = "ALTER TABLE native_character_profile ADD COLUMN cera INTEGER NOT NULL DEFAULT 0;";
+            alter.ExecuteNonQuery();
+        }
+    }
+
     public GmDatabaseSnapshot InspectDatabase(string dbPath)
     {
         var snap = new GmDatabaseSnapshot
@@ -288,6 +385,100 @@ public sealed class GmDatabaseService
                 }
             }
 
+            var profMap = new Dictionary<long, GmCharacterProfile>();
+            if (tables.Contains("native_character_profile"))
+            {
+                bool hasCera = TableHasColumn(conn, "native_character_profile", "cera");
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = hasCera
+                    ? "SELECT role, job, grow_type, level, exp, gold, fame, fatigue_used, fatigue_max, active_skill_tree, cera FROM native_character_profile"
+                    : "SELECT role, job, grow_type, level, exp, gold, fame, fatigue_used, fatigue_max, active_skill_tree, 0 FROM native_character_profile";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var gt = r.GetInt32(2);
+                    var adv = gt & 0x0F;
+                    var awak = (gt >> 4) & 0x03;
+                    profMap[r.GetInt64(0)] = new GmCharacterProfile
+                    {
+                        Job = r.GetInt32(1),
+                        GrowType = gt,
+                        Adv = adv > 5 ? 0 : adv,
+                        Awakening = awak > 3 ? 0 : awak,
+                        Level = Math.Clamp(r.GetInt32(3), 1, 115),
+                        Exp = Math.Max(0, r.GetInt64(4)),
+                        Gold = Math.Max(0, r.GetInt64(5)),
+                        Fame = Math.Max(0, r.GetInt64(6)),
+                        FatigueUsed = Math.Clamp(r.GetInt32(7), 0, 65535),
+                        FatigueMax = Math.Clamp(r.GetInt32(8), 0, 65535),
+                        ActiveSkillTree = r.GetInt32(9) != 0 ? 1 : 0,
+                        Cera = Math.Max(0, r.GetInt64(10))
+                    };
+                }
+            }
+
+            if (tables.Contains("native_skill_profiles"))
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT role, job, adv, awakening FROM native_skill_profiles";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var rid = r.GetInt64(0);
+                    if (!profMap.TryGetValue(rid, out var p))
+                        profMap[rid] = p = new GmCharacterProfile();
+                    p.Job = r.GetInt32(1);
+                    p.Adv = r.GetInt32(2);
+                    p.Awakening = r.GetInt32(3);
+                }
+            }
+
+            var skillTreeMap = new Dictionary<(long Role, int Bank), (int Sp, int Tp)>();
+            if (tables.Contains("native_skill_trees"))
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT role, bank, sp, tp FROM native_skill_trees";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    skillTreeMap[(r.GetInt64(0), r.GetInt32(1))] = (r.GetInt32(2), r.GetInt32(3));
+            }
+
+            var statsMap = new Dictionary<long, GmCharacterStats>();
+            if (tables.Contains("native_character_stats"))
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    SELECT role, enabled, hp_max, mp_max, str, intl, vit, spr,
+                           elem_fire, elem_water, elem_light, elem_dark,
+                           move_speed, attack_speed, cast_speed, hit_recovery, jump_power, inventory_limit
+                    FROM native_character_stats
+                    """;
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    statsMap[r.GetInt64(0)] = new GmCharacterStats
+                    {
+                        Enabled = r.GetInt32(1) != 0,
+                        HpMax = Math.Max(1, r.GetInt64(2)),
+                        MpMax = Math.Max(1, r.GetInt64(3)),
+                        Str = r.GetInt32(4),
+                        Intl = r.GetInt32(5),
+                        Vit = r.GetInt32(6),
+                        Spr = r.GetInt32(7),
+                        ElemFire = r.GetInt32(8),
+                        ElemWater = r.GetInt32(9),
+                        ElemLight = r.GetInt32(10),
+                        ElemDark = r.GetInt32(11),
+                        MoveSpeed = r.GetInt32(12),
+                        AttackSpeed = r.GetInt32(13),
+                        CastSpeed = r.GetInt32(14),
+                        HitRecovery = r.GetInt32(15),
+                        JumpPower = r.GetInt32(16),
+                        InventoryLimit = r.GetInt32(17)
+                    };
+                }
+            }
+
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText = "SELECT id, account, name, level, x, y FROM characters ORDER BY id";
@@ -316,6 +507,28 @@ public sealed class GmDatabaseService
                     }
                     if (vitalsMap.TryGetValue(roleId, out var v)) ch.Vitals = v;
                     if (birthMap.TryGetValue(roleId, out var b)) ch.Birth = b;
+                    if (profMap.TryGetValue(roleId, out var pr))
+                    {
+                        if (skillTreeMap.TryGetValue((roleId, pr.ActiveSkillTree), out var st) ||
+                            skillTreeMap.TryGetValue((roleId, 0), out st))
+                        {
+                            pr.Sp = st.Sp;
+                            pr.Tp = st.Tp;
+                        }
+                        ch.Profile = pr;
+                        ch.Level = pr.Level;
+                    }
+                    else
+                    {
+                        ch.Profile = new GmCharacterProfile { Level = Math.Clamp(ch.Level, 1, 115) };
+                    }
+                    ch.Stats = statsMap.TryGetValue(roleId, out var cs)
+                        ? cs
+                        : new GmCharacterStats
+                        {
+                            HpMax = ch.Vitals?.HpMax ?? 5200,
+                            MpMax = ch.Vitals?.MpMax ?? 4800
+                        };
                     snap.Characters.Add(ch);
                 }
             }
@@ -378,6 +591,50 @@ public sealed class GmDatabaseService
                     RoleId = r.GetInt64(0),
                     GuideIndex = r.GetInt32(1),
                     Completed = r.GetInt32(2) != 0
+                });
+            }
+        }
+
+        var questByRole = new Dictionary<(long Role, int QuestId), (string Status, long Progress, long Updated)>();
+        if (tables.Contains("native_quests"))
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT role, quest_id, status, progress, updated_utc_ms FROM native_quests ORDER BY role, quest_id";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                questByRole[(r.GetInt64(0), r.GetInt32(1))] = (r.GetString(2), r.GetInt64(3), r.GetInt64(4));
+        }
+
+        var builtInIds = BuiltInQuests.Select(q => q.QuestId).ToHashSet();
+        foreach (var ch in snap.Characters)
+        {
+            foreach (var bq in BuiltInQuests)
+            {
+                var found = questByRole.TryGetValue((ch.Id, bq.QuestId), out var row);
+                snap.Quests.Add(new GmQuestEntry
+                {
+                    RoleId = ch.Id,
+                    QuestId = bq.QuestId,
+                    Title = bq.Title,
+                    MinLevel = bq.MinLevel,
+                    ExpReward = bq.ExpReward,
+                    GoldReward = bq.GoldReward,
+                    Status = found ? row.Status : "available",
+                    Progress = found ? row.Progress : 0,
+                    UpdatedUtcMs = found ? row.Updated : 0
+                });
+            }
+            foreach (var ((rid, qid), row) in questByRole.Where(kv => kv.Key.Role == ch.Id && !builtInIds.Contains(kv.Key.QuestId)).OrderBy(kv => kv.Key.QuestId))
+            {
+                snap.Quests.Add(new GmQuestEntry
+                {
+                    RoleId = rid,
+                    QuestId = qid,
+                    Title = $"自定义任务 #{qid}",
+                    MinLevel = 1,
+                    Status = row.Status,
+                    Progress = row.Progress,
+                    UpdatedUtcMs = row.Updated
                 });
             }
         }
@@ -918,6 +1175,392 @@ public sealed class GmDatabaseService
         cmd.Parameters.AddWithValue("$mpm", mpMax);
         cmd.Parameters.AddWithValue("$now", nowMs);
         cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public void UpdateCharacterProfile(
+        string dbPath, long roleId, int job, int adv, int awakening,
+        int level, long exp, long gold, long cera, long fame,
+        int fatigueUsed, int fatigueMax, int? sp = null, int? tp = null)
+    {
+        if (job is < 0 or > 17) throw new ArgumentException("职业编号必须在 0..17 范围内");
+        if (adv is < 0 or > 5) throw new ArgumentException("转职分支必须在 0..5 范围内");
+        if (awakening is < 0 or > 3) throw new ArgumentException("觉醒阶段必须在 0..3 范围内");
+        if (level is < 1 or > 115) throw new ArgumentException("等级必须在 1..115 范围内");
+        if (exp < 0) throw new ArgumentException("经验值不能为负数");
+        if (gold is < 0 or > 4294967295L) throw new ArgumentException("金币范围必须为 0..4294967295");
+        if (cera is < 0 or > 4294967295L) throw new ArgumentException("点券范围必须为 0..4294967295");
+        if (fame is < 0 or > 4294967295L) throw new ArgumentException("名望范围必须为 0..4294967295");
+        if (fatigueUsed is < 0 or > 65535 || fatigueMax is < 0 or > 65535) throw new ArgumentException("疲劳值范围必须为 0..65535");
+
+        AutoBackupIfEnabled(dbPath, "profile");
+
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        using var tx = conn.BeginTransaction();
+        EnsureExtendedProfileTables(conn, tx);
+
+        using (var chk = conn.CreateCommand())
+        {
+            chk.Transaction = tx;
+            chk.CommandText = "SELECT 1 FROM characters WHERE id=$r";
+            chk.Parameters.AddWithValue("$r", roleId);
+            if (chk.ExecuteScalar() == null) throw new InvalidOperationException($"未找到角色 ID={roleId}");
+        }
+
+        int growType = adv == 0 ? 0 : adv + (awakening * 16);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO native_character_profile(role, job, grow_type, level, exp, gold, cera, fame, fatigue_used, fatigue_max, active_skill_tree)
+                VALUES($r, $job, $gt, $lv, $exp, $gold, $cera, $fame, $fu, $fm, 0)
+                ON CONFLICT(role) DO UPDATE SET
+                    job=excluded.job,
+                    grow_type=excluded.grow_type,
+                    level=excluded.level,
+                    exp=excluded.exp,
+                    gold=excluded.gold,
+                    cera=excluded.cera,
+                    fame=excluded.fame,
+                    fatigue_used=excluded.fatigue_used,
+                    fatigue_max=excluded.fatigue_max
+                """;
+            cmd.Parameters.AddWithValue("$r", roleId);
+            cmd.Parameters.AddWithValue("$job", job);
+            cmd.Parameters.AddWithValue("$gt", growType);
+            cmd.Parameters.AddWithValue("$lv", level);
+            cmd.Parameters.AddWithValue("$exp", exp);
+            cmd.Parameters.AddWithValue("$gold", gold);
+            cmd.Parameters.AddWithValue("$cera", cera);
+            cmd.Parameters.AddWithValue("$fame", fame);
+            cmd.Parameters.AddWithValue("$fu", fatigueUsed);
+            cmd.Parameters.AddWithValue("$fm", fatigueMax);
+            cmd.ExecuteNonQuery();
+        }
+
+        using (var spCmd = conn.CreateCommand())
+        {
+            spCmd.Transaction = tx;
+            spCmd.CommandText = """
+                INSERT INTO native_skill_profiles(role, job, adv, awakening)
+                VALUES($r, $job, $adv, $awak)
+                ON CONFLICT(role) DO UPDATE SET job=excluded.job, adv=excluded.adv, awakening=excluded.awakening
+                """;
+            spCmd.Parameters.AddWithValue("$r", roleId);
+            spCmd.Parameters.AddWithValue("$job", job);
+            spCmd.Parameters.AddWithValue("$adv", adv);
+            spCmd.Parameters.AddWithValue("$awak", awakening);
+            spCmd.ExecuteNonQuery();
+        }
+
+        if (sp.HasValue || tp.HasValue)
+        {
+            int sv = Math.Clamp(sp ?? 0, 0, 65535);
+            int tv = Math.Clamp(tp ?? 0, 0, 65535);
+            for (int bank = 0; bank <= 1; bank++)
+            {
+                using var tCmd = conn.CreateCommand();
+                tCmd.Transaction = tx;
+                tCmd.CommandText = """
+                    INSERT INTO native_skill_trees(role, bank, sp, tp, revision)
+                    VALUES($r, $b, $sp, $tp, 1)
+                    ON CONFLICT(role, bank) DO UPDATE SET
+                        sp = CASE WHEN $hasSp = 1 THEN excluded.sp ELSE native_skill_trees.sp END,
+                        tp = CASE WHEN $hasTp = 1 THEN excluded.tp ELSE native_skill_trees.tp END,
+                        revision = native_skill_trees.revision + 1
+                    """;
+                tCmd.Parameters.AddWithValue("$r", roleId);
+                tCmd.Parameters.AddWithValue("$b", bank);
+                tCmd.Parameters.AddWithValue("$sp", sv);
+                tCmd.Parameters.AddWithValue("$tp", tv);
+                tCmd.Parameters.AddWithValue("$hasSp", sp.HasValue ? 1 : 0);
+                tCmd.Parameters.AddWithValue("$hasTp", tp.HasValue ? 1 : 0);
+                tCmd.ExecuteNonQuery();
+            }
+        }
+
+        tx.Commit();
+    }
+
+    public void UpdateCharacterStats(string dbPath, long roleId, GmCharacterStats s, bool syncVitals = true)
+    {
+        if (s.HpMax is < 1 or > 99999999 || s.MpMax is < 1 or > 99999999)
+            throw new ArgumentException("HP/MP 上限范围必须为 1..99999999");
+        if (s.Str is < 0 or > 65535 || s.Intl is < 0 or > 65535 || s.Vit is < 0 or > 65535 || s.Spr is < 0 or > 65535)
+            throw new ArgumentException("四维属性范围必须为 0..65535");
+        if (s.MoveSpeed is < 0 or > 100000 || s.AttackSpeed is < 0 or > 65535 || s.CastSpeed is < 0 or > 65535)
+            throw new ArgumentException("三速数值越界");
+        if (s.ElemFire is < -30000 or > 30000 || s.ElemWater is < -30000 or > 30000 ||
+            s.ElemLight is < -30000 or > 30000 || s.ElemDark is < -30000 or > 30000)
+            throw new ArgumentException("属强数值范围必须为 -30000..30000");
+
+        AutoBackupIfEnabled(dbPath, "stats");
+
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        var tables = GetTables(conn);
+        using var tx = conn.BeginTransaction();
+        EnsureExtendedProfileTables(conn, tx);
+
+        using (var chk = conn.CreateCommand())
+        {
+            chk.Transaction = tx;
+            chk.CommandText = "SELECT 1 FROM characters WHERE id=$r";
+            chk.Parameters.AddWithValue("$r", roleId);
+            if (chk.ExecuteScalar() == null) throw new InvalidOperationException($"未找到角色 ID={roleId}");
+        }
+
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO native_character_stats(
+                    role, enabled, hp_max, mp_max, str, intl, vit, spr,
+                    elem_fire, elem_water, elem_light, elem_dark,
+                    move_speed, attack_speed, cast_speed, hit_recovery, jump_power, inventory_limit
+                ) VALUES(
+                    $r, $en, $hp, $mp, $str, $intl, $vit, $spr,
+                    $ef, $ew, $el, $ed,
+                    $ms, $as, $cs, $hr, $jp, $inv
+                )
+                ON CONFLICT(role) DO UPDATE SET
+                    enabled=excluded.enabled, hp_max=excluded.hp_max, mp_max=excluded.mp_max,
+                    str=excluded.str, intl=excluded.intl, vit=excluded.vit, spr=excluded.spr,
+                    elem_fire=excluded.elem_fire, elem_water=excluded.elem_water,
+                    elem_light=excluded.elem_light, elem_dark=excluded.elem_dark,
+                    move_speed=excluded.move_speed, attack_speed=excluded.attack_speed, cast_speed=excluded.cast_speed,
+                    hit_recovery=excluded.hit_recovery, jump_power=excluded.jump_power,
+                    inventory_limit=excluded.inventory_limit
+                """;
+            cmd.Parameters.AddWithValue("$r", roleId);
+            cmd.Parameters.AddWithValue("$en", s.Enabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$hp", s.HpMax);
+            cmd.Parameters.AddWithValue("$mp", s.MpMax);
+            cmd.Parameters.AddWithValue("$str", s.Str);
+            cmd.Parameters.AddWithValue("$intl", s.Intl);
+            cmd.Parameters.AddWithValue("$vit", s.Vit);
+            cmd.Parameters.AddWithValue("$spr", s.Spr);
+            cmd.Parameters.AddWithValue("$ef", s.ElemFire);
+            cmd.Parameters.AddWithValue("$ew", s.ElemWater);
+            cmd.Parameters.AddWithValue("$el", s.ElemLight);
+            cmd.Parameters.AddWithValue("$ed", s.ElemDark);
+            cmd.Parameters.AddWithValue("$ms", s.MoveSpeed);
+            cmd.Parameters.AddWithValue("$as", s.AttackSpeed);
+            cmd.Parameters.AddWithValue("$cs", s.CastSpeed);
+            cmd.Parameters.AddWithValue("$hr", Math.Clamp(s.HitRecovery, 0, 30000));
+            cmd.Parameters.AddWithValue("$jp", Math.Clamp(s.JumpPower, 0, 30000));
+            cmd.Parameters.AddWithValue("$inv", Math.Clamp(s.InventoryLimit, 0, 999999999));
+            cmd.ExecuteNonQuery();
+        }
+
+        if (syncVitals && tables.Contains("native_vitals"))
+        {
+            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            using var vCmd = conn.CreateCommand();
+            vCmd.Transaction = tx;
+            vCmd.CommandText = """
+                INSERT INTO native_vitals(role, hp, hp_max, mp, mp_max, ruleset, revision, last_utc_ms)
+                VALUES($r, $hp, $hp, $mp, $mp, 'gm_launcher', 1, $now)
+                ON CONFLICT(role) DO UPDATE SET
+                    hp=excluded.hp, hp_max=excluded.hp_max,
+                    mp=excluded.mp, mp_max=excluded.mp_max,
+                    revision=native_vitals.revision + 1,
+                    last_utc_ms=MAX(native_vitals.last_utc_ms, excluded.last_utc_ms)
+                """;
+            vCmd.Parameters.AddWithValue("$r", roleId);
+            vCmd.Parameters.AddWithValue("$hp", s.HpMax);
+            vCmd.Parameters.AddWithValue("$mp", s.MpMax);
+            vCmd.Parameters.AddWithValue("$now", nowMs);
+            vCmd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+    }
+
+    public void SetQuestStatus(string dbPath, long roleId, int questId, string status, long progress = 1, bool grantRewards = false)
+    {
+        if (questId is < 1 or > 65534) throw new ArgumentException("任务 ID 必须在 1..65534 范围内");
+        status = (status ?? "").Trim().ToLowerInvariant();
+        if (status is not ("active" or "completed" or "reset"))
+            throw new ArgumentException("任务状态必须为 active / completed / reset");
+
+        AutoBackupIfEnabled(dbPath, "quest");
+
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        using var tx = conn.BeginTransaction();
+        EnsureExtendedProfileTables(conn, tx);
+
+        if (status == "reset")
+        {
+            using var del = conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM native_quests WHERE role=$r AND quest_id=$q";
+            del.Parameters.AddWithValue("$r", roleId);
+            del.Parameters.AddWithValue("$q", questId);
+            del.ExecuteNonQuery();
+            tx.Commit();
+            return;
+        }
+
+        bool wasCompleted = false;
+        using (var chk = conn.CreateCommand())
+        {
+            chk.Transaction = tx;
+            chk.CommandText = "SELECT status FROM native_quests WHERE role=$r AND quest_id=$q";
+            chk.Parameters.AddWithValue("$r", roleId);
+            chk.Parameters.AddWithValue("$q", questId);
+            wasCompleted = string.Equals(Convert.ToString(chk.ExecuteScalar()), "completed", StringComparison.OrdinalIgnoreCase);
+        }
+
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        using (var up = conn.CreateCommand())
+        {
+            up.Transaction = tx;
+            up.CommandText = """
+                INSERT INTO native_quests(role, quest_id, status, progress, updated_utc_ms)
+                VALUES($r, $q, $s, $p, $t)
+                ON CONFLICT(role, quest_id) DO UPDATE SET
+                    status=excluded.status,
+                    progress=excluded.progress,
+                    updated_utc_ms=excluded.updated_utc_ms
+                """;
+            up.Parameters.AddWithValue("$r", roleId);
+            up.Parameters.AddWithValue("$q", questId);
+            up.Parameters.AddWithValue("$s", status);
+            up.Parameters.AddWithValue("$p", status == "completed" ? Math.Max(1, progress) : Math.Max(0, progress));
+            up.Parameters.AddWithValue("$t", nowMs);
+            up.ExecuteNonQuery();
+        }
+
+        if (status == "completed" && grantRewards && !wasCompleted)
+        {
+            var bq = BuiltInQuests.FirstOrDefault(x => x.QuestId == questId);
+            if (bq.QuestId == questId)
+            {
+                using var rCmd = conn.CreateCommand();
+                rCmd.Transaction = tx;
+                rCmd.CommandText = """
+                    INSERT INTO native_character_profile(role, exp, gold)
+                    VALUES($r, $exp, 100000 + $gold)
+                    ON CONFLICT(role) DO UPDATE SET
+                        exp = native_character_profile.exp + $exp,
+                        gold = MIN(4294967295, native_character_profile.gold + $gold)
+                    """;
+                rCmd.Parameters.AddWithValue("$r", roleId);
+                rCmd.Parameters.AddWithValue("$exp", bq.ExpReward);
+                rCmd.Parameters.AddWithValue("$gold", bq.GoldReward);
+                rCmd.ExecuteNonQuery();
+            }
+        }
+
+        tx.Commit();
+    }
+
+    public int CompleteAllQuests(string dbPath, long roleId, bool includeCatalog = true, bool grantRewards = false)
+    {
+        AutoBackupIfEnabled(dbPath, "quest_all");
+
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        using var tx = conn.BeginTransaction();
+        EnsureExtendedProfileTables(conn, tx);
+
+        var toComplete = new HashSet<int>();
+        var alreadyCompleted = new HashSet<int>();
+        using (var q = conn.CreateCommand())
+        {
+            q.Transaction = tx;
+            q.CommandText = "SELECT quest_id, status FROM native_quests WHERE role=$r";
+            q.Parameters.AddWithValue("$r", roleId);
+            using var r = q.ExecuteReader();
+            while (r.Read())
+            {
+                int qid = r.GetInt32(0);
+                if (string.Equals(r.GetString(1), "completed", StringComparison.OrdinalIgnoreCase))
+                    alreadyCompleted.Add(qid);
+                else
+                    toComplete.Add(qid);
+            }
+        }
+
+        if (includeCatalog)
+        {
+            foreach (var bq in BuiltInQuests)
+            {
+                if (!alreadyCompleted.Contains(bq.QuestId))
+                    toComplete.Add(bq.QuestId);
+            }
+        }
+
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long addExp = 0, addGold = 0;
+        foreach (var qid in toComplete)
+        {
+            using var up = conn.CreateCommand();
+            up.Transaction = tx;
+            up.CommandText = """
+                INSERT INTO native_quests(role, quest_id, status, progress, updated_utc_ms)
+                VALUES($r, $q, 'completed', 1, $t)
+                ON CONFLICT(role, quest_id) DO UPDATE SET status='completed', progress=1, updated_utc_ms=excluded.updated_utc_ms
+                """;
+            up.Parameters.AddWithValue("$r", roleId);
+            up.Parameters.AddWithValue("$q", qid);
+            up.Parameters.AddWithValue("$t", nowMs);
+            up.ExecuteNonQuery();
+
+            if (grantRewards && !alreadyCompleted.Contains(qid))
+            {
+                var bq = BuiltInQuests.FirstOrDefault(x => x.QuestId == qid);
+                if (bq.QuestId == qid)
+                {
+                    addExp += bq.ExpReward;
+                    addGold += bq.GoldReward;
+                }
+            }
+        }
+
+        if (grantRewards && (addExp > 0 || addGold > 0))
+        {
+            using var rCmd = conn.CreateCommand();
+            rCmd.Transaction = tx;
+            rCmd.CommandText = """
+                INSERT INTO native_character_profile(role, exp, gold)
+                VALUES($r, $exp, 100000 + $gold)
+                ON CONFLICT(role) DO UPDATE SET
+                    exp = native_character_profile.exp + $exp,
+                    gold = MIN(4294967295, native_character_profile.gold + $gold)
+                """;
+            rCmd.Parameters.AddWithValue("$r", roleId);
+            rCmd.Parameters.AddWithValue("$exp", addExp);
+            rCmd.Parameters.AddWithValue("$gold", addGold);
+            rCmd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+        return toComplete.Count;
+    }
+
+    public void CompleteAllTutorials(string dbPath, long roleId)
+    {
+        AutoBackupIfEnabled(dbPath, "tut_all");
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        var tables = GetTables(conn);
+        if (!tables.Contains("native_tutorials"))
+            throw new InvalidOperationException("当前数据库 schema 不包含 native_tutorials（需要 schema >= 2）");
+
+        int[] guides = [1, 2, 3, 4, 5, 10, 20, 30, 31, 36];
+        using var tx = conn.BeginTransaction();
+        foreach (var g in guides)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO native_tutorials(role, guide_index, completed)
+                VALUES($r, $g, 1)
+                ON CONFLICT(role, guide_index) DO UPDATE SET completed=1
+                """;
+            cmd.Parameters.AddWithValue("$r", roleId);
+            cmd.Parameters.AddWithValue("$g", g);
+            cmd.ExecuteNonQuery();
+        }
         tx.Commit();
     }
 }

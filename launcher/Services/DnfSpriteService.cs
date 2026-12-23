@@ -591,12 +591,12 @@ public sealed class DnfSpriteService
         return (parts, entryMap);
     }
 
-    private List<(string Layer, string NpkPath, NpkEntry Entry)>? ResolveWeaponEntries(string clientDir, JobDef job, string rawCode)
+    private (List<(string Layer, string NpkPath, NpkEntry Entry)>? Entries, int ImpliedPalette) ResolveWeaponEntries(string clientDir, JobDef job, string rawCode)
     {
-        if (string.IsNullOrWhiteSpace(rawCode)) return null;
+        if (string.IsNullOrWhiteSpace(rawCode)) return (null, 0);
         var (_, entryMap) = EnsureWeaponIndex(clientDir, job);
         var trimmed = rawCode.Trim();
-        if (entryMap.TryGetValue(trimmed, out var direct) && direct.Count > 0) return direct;
+        if (entryMap.TryGetValue(trimmed, out var direct) && direct.Count > 0) return (direct, 0);
 
         var lower = trimmed.ToLowerInvariant();
         string leftType = "";
@@ -616,16 +616,9 @@ public sealed class DnfSpriteService
 
         var dm = Regex.Match(rightToken, @"(\d{4,})$");
         if (!dm.Success) dm = Regex.Match(rightToken, @"(\d{2,})$");
-        if (!dm.Success) return null;
+        if (!dm.Success) return (null, 0);
 
         var digits = dm.Groups[1].Value;
-        var digitCandidates = new List<string> { digits };
-        var stripped = digits.TrimStart('0');
-        var padded4 = stripped.PadLeft(4, '0');
-        if (!digitCandidates.Contains(padded4, StringComparer.Ordinal)) digitCandidates.Add(padded4);
-        if (digits.Length > 4 && stripped.Length > 0 && !digitCandidates.Contains(stripped, StringComparer.Ordinal))
-            digitCandidates.Add(stripped);
-
         var rawPrefix = rightToken[..dm.Index].TrimEnd('_');
         var rightType = rawPrefix;
         foreach (var jp in WeaponJobPrefixes)
@@ -655,32 +648,52 @@ public sealed class DnfSpriteService
         AddType(rightType);
         AddType(leftType);
 
-        foreach (var ct in typeCandidates)
+        List<(string Layer, string NpkPath, NpkEntry Entry)>? TryByDigits(string d)
         {
+            var digitCandidates = new List<string> { d };
+            var stripped = d.TrimStart('0');
+            var padded4 = stripped.PadLeft(4, '0');
+            if (!digitCandidates.Contains(padded4, StringComparer.Ordinal)) digitCandidates.Add(padded4);
+            if (d.Length > 4 && stripped.Length > 0 && !digitCandidates.Contains(stripped, StringComparer.Ordinal))
+                digitCandidates.Add(stripped);
+
+            foreach (var ct in typeCandidates)
+            {
+                foreach (var cd in digitCandidates)
+                {
+                    if (entryMap.TryGetValue($"{ct}:{cd}", out var hit) && hit.Count > 0)
+                        return hit;
+                }
+            }
+
+            // Final fallback: any weapon NPK of this job matching the trailing digits
             foreach (var cd in digitCandidates)
             {
-                if (entryMap.TryGetValue($"{ct}:{cd}", out var hit) && hit.Count > 0)
-                    return hit;
+                var suffix = ":" + cd;
+                foreach (var kv in entryMap)
+                {
+                    if (kv.Key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && kv.Value.Count > 0)
+                        return kv.Value;
+                }
             }
+            return null;
         }
 
-        // Final fallback: any weapon NPK of this job matching the trailing digits
-        foreach (var cd in digitCandidates)
+        var exact = TryByDigits(digits);
+        if (exact != null) return (exact, 0);
+
+        if (digits.Length >= 4 && int.TryParse(digits[^2..], out var palIdx) && palIdx > 0)
         {
-            var suffix = ":" + cd;
-            foreach (var kv in entryMap)
-            {
-                if (kv.Key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && kv.Value.Count > 0)
-                    return kv.Value;
-            }
+            var baseHit = TryByDigits(digits[..^2] + "00");
+            if (baseHit != null) return (baseHit, palIdx);
         }
-        return null;
+        return (null, 0);
     }
 
-    private static List<(string Layer, string EntryName)>? ResolveSlotEntries(CachedNpk npk, string slot, string rawCode)
+    private static (List<(string Layer, string EntryName)>? Entries, int ImpliedPalette) ResolveSlotEntries(CachedNpk npk, string slot, string rawCode)
     {
         if (string.IsNullOrWhiteSpace(rawCode) || !npk.PartLayerEntries.TryGetValue(slot, out var byCode))
-            return null;
+            return (null, 0);
 
         var trimmed = rawCode.Trim();
         var bare = trimmed;
@@ -690,41 +703,58 @@ public sealed class DnfSpriteService
             if (close >= 0) bare = bare[(close + 1)..];
         }
 
-        var digitForms = new List<string> { bare };
-        if (bare.Length > 0 && bare.All(char.IsDigit))
+        static List<(string Layer, string EntryName)>? TryLookupSlot(
+            Dictionary<string, List<(string Layer, string EntryName)>> dict,
+            string? exactKey,
+            string bareCode)
         {
-            var noZero = bare.TrimStart('0');
-            var pad4 = noZero.PadLeft(4, '0');
-            if (!digitForms.Contains(pad4, StringComparer.OrdinalIgnoreCase)) digitForms.Add(pad4);
-            if (bare.Length > 5 && noZero.Length > 0 && !digitForms.Contains(noZero, StringComparer.OrdinalIgnoreCase))
-                digitForms.Add(noZero);
+            var digitForms = new List<string> { bareCode };
+            if (bareCode.Length > 0 && bareCode.All(char.IsDigit))
+            {
+                var noZero = bareCode.TrimStart('0');
+                var pad4 = noZero.PadLeft(4, '0');
+                if (!digitForms.Contains(pad4, StringComparer.OrdinalIgnoreCase)) digitForms.Add(pad4);
+                if (bareCode.Length > 5 && noZero.Length > 0 && !digitForms.Contains(noZero, StringComparer.OrdinalIgnoreCase))
+                    digitForms.Add(noZero);
+            }
+
+            var candidateKeys = new List<string>();
+            if (!string.IsNullOrWhiteSpace(exactKey)) candidateKeys.Add(exactKey);
+            string[] tags = ["", "(tn)", "(chn)", "(jpn)", "(usa)"];
+            foreach (var d in digitForms)
+            {
+                foreach (var t in tags)
+                {
+                    var k = t + d;
+                    if (!candidateKeys.Contains(k, StringComparer.OrdinalIgnoreCase))
+                        candidateKeys.Add(k);
+                }
+            }
+
+            var seenLayers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var merged = new List<(string Layer, string EntryName)>();
+            foreach (var k in candidateKeys)
+            {
+                if (!dict.TryGetValue(k, out var layers) || layers.Count == 0) continue;
+                foreach (var (layer, entryName) in layers)
+                {
+                    var lKey = string.IsNullOrEmpty(layer) ? "a" : layer;
+                    if (seenLayers.Add(lKey))
+                        merged.Add((layer, entryName));
+                }
+            }
+            return merged.Count > 0 ? merged : null;
         }
 
-        var candidateKeys = new List<string> { trimmed };
-        string[] tags = ["", "(tn)", "(chn)", "(jpn)", "(usa)"];
-        foreach (var d in digitForms)
-        {
-            foreach (var t in tags)
-            {
-                var k = t + d;
-                if (!candidateKeys.Contains(k, StringComparer.OrdinalIgnoreCase))
-                    candidateKeys.Add(k);
-            }
-        }
+        var direct = TryLookupSlot(byCode, trimmed, bare);
+        if (direct != null) return (direct, 0);
 
-        var seenLayers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var merged = new List<(string Layer, string EntryName)>();
-        foreach (var k in candidateKeys)
+        if (bare.Length >= 4 && bare.All(char.IsDigit) && int.TryParse(bare[^2..], out var palIdx) && palIdx > 0)
         {
-            if (!byCode.TryGetValue(k, out var layers) || layers.Count == 0) continue;
-            foreach (var (layer, entryName) in layers)
-            {
-                var lKey = string.IsNullOrEmpty(layer) ? "a" : layer;
-                if (seenLayers.Add(lKey))
-                    merged.Add((layer, entryName));
-            }
+            var baseHit = TryLookupSlot(byCode, null, bare[..^2] + "00");
+            if (baseHit != null) return (baseHit, palIdx);
         }
-        return merged.Count > 0 ? merged : null;
+        return (null, 0);
     }
 
     private static byte[] BuildNpkXorKey()
@@ -1062,12 +1092,13 @@ public sealed class DnfSpriteService
                 if (File.Exists(npkPath))
                 {
                     var npk = LoadOrIndexNpk(npkPath, job, slot);
-                    var layers = ResolveSlotEntries(npk, slot, code);
+                    var (layers, impliedPal) = ResolveSlotEntries(npk, slot, code);
                     if (layers != null && layers.Count > 0)
                     {
+                        int effPal = palette > 0 ? palette : impliedPal;
                         const int thumbSize = 84;
                         var canvas = new byte[thumbSize * thumbSize * 4];
-                        var ordered = OrderPartLayers(layers);
+                        var ordered = OrderPartLayers(slot, layers);
 
                         // Probe candidate frames until at least one non-empty layer is decoded
                         int[] probeFrames = [0, GetDefaultAnchorFrame(job.Id), 1, 2, 10, 20, 40];
@@ -1086,7 +1117,7 @@ public sealed class DnfSpriteService
                                 if (resolved < 0) continue;
                                 var f = img.Frames[resolved];
                                 if (f.W <= 1 && f.H <= 1) continue;
-                                var buf = DecodeFrameCropped(img, resolved, palette);
+                                var buf = DecodeFrameCropped(img, resolved, effPal);
                                 if (buf == null) continue;
                                 decoded.Add((buf, f.X, f.Y, f.MaxW, f.MaxH));
                                 minX = Math.Min(minX, f.X);
@@ -1175,13 +1206,13 @@ public sealed class DnfSpriteService
 
     private byte[] RenderWeaponThumbPng(string clientDir, JobDef job, string code, string cacheKey)
     {
-        var list = ResolveWeaponEntries(clientDir, job, code);
+        var (list, impliedPal) = ResolveWeaponEntries(clientDir, job, code);
         if (list == null || list.Count == 0) return EmptyTransparentPng;
         const int sz = 84;
         var canvas = new byte[sz * sz * 4];
         int anchorFrame = Math.Clamp(GetDefaultAnchorFrame(job.Id), 0, 200);
         int[] probeFrames = [anchorFrame, 0, 1, 2, 10, 13, 20, 40, 60];
-        var ordered = list.OrderBy(x => (x.Layer.StartsWith('b') || x.Layer.StartsWith('d')) ? 0 : 1).ToList();
+        var ordered = list.OrderBy(x => GetLayerZOrder("weapon", x.Layer)).ToList();
         var decoded = new List<(RgbaBuffer Buf, int X, int Y)>();
         int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
 
@@ -1197,7 +1228,7 @@ public sealed class DnfSpriteService
                 if (res < 0) continue;
                 var f = img.Frames[res];
                 if (f.W <= 1 && f.H <= 1) continue;
-                var buf = DecodeFrameCropped(img, res, 0);
+                var buf = DecodeFrameCropped(img, res, impliedPal);
                 if (buf == null) continue;
                 decoded.Add((buf, f.X, f.Y));
                 minX = Math.Min(minX, f.X); minY = Math.Min(minY, f.Y);
@@ -1252,21 +1283,8 @@ public sealed class DnfSpriteService
             var skinSpec = normLayers.First(l => l.Slot == "skin");
             var (anchorX, anchorY, _) = GetJobAnchor(clientDir, job, skinSpec.Code);
 
-            // Gather all layer images grouped by Z-order bucket
-            // DNF layer draw order (back -> front):
-            // 0. aura back (bucket 50)
-            // 1. d/g/h back fx: cap, hair, neck, coat, belt, pants, shoes (100..130)
-            // 2. b back layer:  hair, cap, face, neck, coat, pants, belt, shoes (200..210)
-            // 2b. weapon back (bucket 250)
-            // 3. skin body (300)
-            // 4. a main layer:  shoes, pants, coat, belt, neck, face, hair, cap (400..410)
-            // 5. x/f/c/m front: shoes, pants, coat, belt, neck, face, hair, cap (500..540)
-            // 5b. weapon front (bucket 550)
-            // 6. aura front (bucket 620)
+            // Gather all layer images ordered by official DNF 115US Script.pvf [layer variation] Z-order
             var drawQueue = new List<(int Bucket, RgbaBuffer Buf, int X, int Y, bool Additive)>();
-
-            string[] backOrder = ["cap", "hair", "face", "neck", "coat", "belt", "pants", "shoes"];
-            string[] frontOrder = ["shoes", "pants", "coat", "belt", "neck", "face", "hair", "cap"];
             int offsetX = CanvasSize / 2 - anchorX;
             int offsetY = CanvasSize / 2 + 64 - anchorY; // anchor feet near lower-center
 
@@ -1292,15 +1310,16 @@ public sealed class DnfSpriteService
                         // Center aura canvas horizontally on character feet anchor
                         int ax = CanvasSize / 2 - cw / 2 + f.X - offsetX;
                         int ay = (CanvasSize / 2 + 64) - ch / 2 - 10 + f.Y - offsetY;
-                        drawQueue.Add((kind == "back" ? 50 : 620, buf, ax, ay, add));
+                        drawQueue.Add((kind == "back" ? 10 : 2950, buf, ax, ay, add));
                     }
                     continue;
                 }
 
                 if (spec.Slot == "weapon")
                 {
-                    var wList = ResolveWeaponEntries(clientDir, job, spec.Code);
+                    var (wList, wImpliedPal) = ResolveWeaponEntries(clientDir, job, spec.Code);
                     if (wList == null) continue;
+                    int wEffPal = spec.Palette > 0 ? spec.Palette : wImpliedPal;
                     foreach (var (layer, npkPath, rec) in wList)
                     {
                         var img = LoadDecodedImgDirect(npkPath, rec.Name, rec.Offset, rec.Size);
@@ -1309,10 +1328,9 @@ public sealed class DnfSpriteService
                         if (res < 0) continue;
                         var f = img.Frames[res];
                         if (f.W <= 1 && f.H <= 1) continue;
-                        var buf = DecodeFrameCropped(img, res, 0);
+                        var buf = DecodeFrameCropped(img, res, wEffPal);
                         if (buf == null) continue;
-                        int bucket = layer.StartsWith('b') ? 250 : layer.StartsWith('d') ? 130 : 550;
-                        drawQueue.Add((bucket, buf, f.X, f.Y, false));
+                        drawQueue.Add((GetLayerZOrder("weapon", layer), buf, f.X, f.Y, false));
                     }
                     continue;
                 }
@@ -1320,26 +1338,11 @@ public sealed class DnfSpriteService
                 var npkPath2 = GetNpkPath(clientDir, job, spec.Slot);
                 if (!File.Exists(npkPath2)) continue;
                 var npk = LoadOrIndexNpk(npkPath2, job, spec.Slot);
-                var entries = ResolveSlotEntries(npk, spec.Slot, spec.Code);
+                var (entries, impliedPal) = ResolveSlotEntries(npk, spec.Slot, spec.Code);
                 if (entries == null || entries.Count == 0)
                     continue;
 
-                if (spec.Slot == "skin")
-                {
-                    var img = LoadDecodedImg(npk, entries[0].EntryName);
-                    if (img == null || img.Frames.Count == 0) continue;
-                    int resolved = img.ResolveIndex(frameIdx);
-                    if (resolved < 0) continue;
-                    var f = img.Frames[resolved];
-                    if (f.W <= 1 && f.H <= 1) continue;
-                    var buf = DecodeFrameCropped(img, resolved, spec.Palette);
-                    if (buf != null) drawQueue.Add((300, buf, f.X, f.Y, false));
-                    continue;
-                }
-
-                int backRank = Math.Max(0, Array.IndexOf(backOrder, spec.Slot));
-                int frontRank = Math.Max(0, Array.IndexOf(frontOrder, spec.Slot));
-
+                int effPal = spec.Palette > 0 ? spec.Palette : impliedPal;
                 foreach (var (layerLetter, entryName) in entries)
                 {
                     var img = LoadDecodedImg(npk, entryName);
@@ -1348,23 +1351,10 @@ public sealed class DnfSpriteService
                     if (resolved < 0) continue;
                     var f = img.Frames[resolved];
                     if (f.W <= 1 && f.H <= 1) continue;
-                    var buf = DecodeFrameCropped(img, resolved, spec.Palette);
+                    var buf = DecodeFrameCropped(img, resolved, effPal);
                     if (buf == null) continue;
 
-                    int bucket = layerLetter switch
-                    {
-                        "d" => 100 + backRank,
-                        "g" => 110 + backRank,
-                        "h" => 120 + backRank,
-                        "b" => 200 + backRank,
-                        "a" => 400 + frontRank,
-                        "c" => 500 + frontRank,
-                        "f" => 510 + frontRank,
-                        "m" => 520 + frontRank,
-                        "x" => 530 + frontRank,
-                        _ => 420 + frontRank
-                    };
-                    drawQueue.Add((bucket, buf, f.X, f.Y, false));
+                    drawQueue.Add((GetLayerZOrder(spec.Slot, layerLetter), buf, f.X, f.Y, false));
                 }
             }
 
@@ -1399,7 +1389,7 @@ public sealed class DnfSpriteService
             var npk = LoadOrIndexNpk(npkPath, job, "skin");
             if (npk.PartLayerEntries.TryGetValue("skin", out var byCode))
             {
-                var entries = ResolveSlotEntries(npk, "skin", skinCode);
+                var (entries, _) = ResolveSlotEntries(npk, "skin", skinCode);
                 if ((entries == null || entries.Count == 0) && byCode.Count > 0)
                     entries = byCode.Values.First();
                 if (entries is { Count: > 0 })
@@ -1438,24 +1428,162 @@ public sealed class DnfSpriteService
         return AllSlots.Contains(s) ? s : "coat";
     }
 
-    private static List<(string Layer, string EntryName)> OrderPartLayers(List<(string Layer, string EntryName)> layers)
+    private static int GetLayerZOrder(string slot, string layer)
     {
-        static int Rank(string l) => l switch
+        var l = (layer ?? "").Trim().ToLowerInvariant();
+        switch (slot)
         {
-            "d" => 1,
-            "g" => 2,
-            "h" => 3,
-            "b" => 4,
-            "" => 5,
-            "a" => 6,
-            "c" => 7,
-            "f" => 8,
-            "m" => 9,
-            "x" => 10,
-            _ => 6
-        };
-        return layers.OrderBy(x => Rank(x.Layer)).ToList();
+            case "skin":
+                return l switch
+                {
+                    "d" => 510,
+                    "h" => 926,
+                    "a" => 1899,
+                    _ => 1050
+                };
+            case "hair":
+                return l switch
+                {
+                    "f1" => 20,
+                    "d" => 400,
+                    "d1" => 405,
+                    "b" => 800,
+                    "a" or "" => 2000,
+                    "f" => 2820,
+                    _ => 2000
+                };
+            case "cap":
+                return l switch
+                {
+                    "k" => 88,
+                    "d" => 300,
+                    "dh" => 320,
+                    "b" => 700,
+                    "h" => 750,
+                    "a" or "" => 2100,
+                    "g" => 2125,
+                    "af" => 2145,
+                    "c" => 2500,
+                    "cg" => 2510,
+                    "e" => 2808,
+                    "f" => 2810,
+                    _ => 2100
+                };
+            case "face":
+                return l switch
+                {
+                    "b" => 1915,
+                    "h" => 1920,
+                    "c" => 1925,
+                    "x" => 1962,
+                    "a" or "" => 2700,
+                    "g" => 2750,
+                    _ => 1925
+                };
+            case "neck":
+                return l switch
+                {
+                    "p" => 179,
+                    "k" => 290,
+                    "kf" => 292,
+                    "kh" => 293,
+                    "d" => 545,
+                    "h" => 550,
+                    "df" => 601,
+                    "b" => 1000,
+                    "a" or "" => 1900,
+                    "z" => 1963,
+                    "x" => 1975,
+                    "xf" => 1976,
+                    "c" => 2200,
+                    "cf" => 2201,
+                    "e" => 2793,
+                    "ef" => 2794,
+                    "eg" => 2803,
+                    _ => 1900
+                };
+            case "coat":
+                return l switch
+                {
+                    "d" => 500,
+                    "dh" => 515,
+                    "m" => 672,
+                    "b" => 900,
+                    "b1" => 905,
+                    "h" => 925,
+                    "a" or "" => 1800,
+                    "a1" => 1805,
+                    "g" => 1850,
+                    "af" => 1860,
+                    "x" => 1960,
+                    "x1" => 1961,
+                    "xg" => 1962,
+                    "c" => 2300,
+                    "cg" => 2310,
+                    "f" => 2850,
+                    _ => 1800
+                };
+            case "pants":
+                return l switch
+                {
+                    "d" => 1150,
+                    "h" => 1151,
+                    "b" => 1300,
+                    "a" or "" => 1500,
+                    "g" => 1501,
+                    "f" => 1505,
+                    _ => 1500
+                };
+            case "belt":
+                return l switch
+                {
+                    "d" => 850,
+                    "h" => 851,
+                    "d1" => 852,
+                    "b" => 1100,
+                    "b1" => 1101,
+                    "a" or "" => 1700,
+                    "c" => 1950,
+                    "g" => 1951,
+                    "f" => 1952,
+                    "c1" => 1953,
+                    "e" => 2804,
+                    _ => 1950
+                };
+            case "shoes":
+                return l switch
+                {
+                    "h" => 825,
+                    "d" => 1130,
+                    "b" => 1200,
+                    "a" or "" => 1400,
+                    "c" => 1600,
+                    "f" => 1605,
+                    _ => 1400
+                };
+            case "weapon":
+                {
+                    int sub = l.EndsWith('2') ? 10 : l.EndsWith('1') ? 5 : 0;
+                    int baseOrd = l.Length == 0 ? 2050 : l[0] switch
+                    {
+                        'd' => 200,
+                        'b' => 650,
+                        'x' => 1350,
+                        'a' => 2050,
+                        'c' => 2790,
+                        _ => 2050
+                    };
+                    return baseOrd + sub;
+                }
+            case "aura":
+                return l == "back" ? 10 : 2950;
+            default:
+                return 1800;
+        }
     }
+
+    private static List<(string Layer, string EntryName)> OrderPartLayers(string slot, List<(string Layer, string EntryName)> layers)
+        => layers.OrderBy(x => GetLayerZOrder(slot, x.Layer)).ToList();
 
     private CachedNpk LoadOrIndexNpk(string npkPath, JobDef job, string slot)
     {
@@ -1477,8 +1605,8 @@ public sealed class DnfSpriteService
             cached.ByName.TryAdd(e.Name, e);
 
         // Parse part grouping
-        // Supports optional (tn) / (chn) prefixes, optional digits (for gn_body.img), and optional layer letter (a/b/c/d/f/g/h/m/x)
-        var rx = new Regex(@"^(\([^)]*\))?[a-z]+_(?:body|hair|cap|face|neck|coat|pants|belt|shoes)(\d*)([a-z])?\.img$", RegexOptions.IgnoreCase);
+        // Supports optional (tn) / (chn) prefixes, optional digits (for gn_body.img), and multi-char layer suffixes (a/b/c/d/dh/df/cg/xg/b1/f1/etc.)
+        var rx = new Regex(@"^(\([^)]*\))?[a-z0-9_]+_(?:body|hair|cap|face|neck|coat|pants|belt|shoes)(\d*)([a-z][a-z0-9]*)?\.img$", RegexOptions.IgnoreCase);
         var grouped = new Dictionary<string, (string Tag, string Digits, List<(string Layer, string EntryName)> Layers)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var e in entries)
@@ -1566,10 +1694,11 @@ public sealed class DnfSpriteService
             var npkPath = GetNpkPath(clientDir, job, slot);
             if (!File.Exists(npkPath)) return fallback;
             var npk = LoadOrIndexNpk(npkPath, job, slot);
-            var layers = ResolveSlotEntries(npk, slot, code.Trim());
+            var (layers, impliedPal) = ResolveSlotEntries(npk, slot, code.Trim());
             if (layers == null || layers.Count == 0)
                 return fallback;
 
+            int effPal = palette > 0 ? palette : impliedPal;
             var main = layers.FirstOrDefault(x => x.Layer == "a" || x.Layer == "").EntryName ?? layers[0].EntryName;
             var img = LoadDecodedImg(npk, main);
             if (img == null || img.Frames.Count == 0) return fallback;
@@ -1577,7 +1706,7 @@ public sealed class DnfSpriteService
             int res = img.ResolveIndex(frameRef);
             if (res < 0) res = img.ResolveIndex(0);
             if (res < 0) return fallback;
-            var buf = DecodeFrameCropped(img, res, palette);
+            var buf = DecodeFrameCropped(img, res, effPal);
             if (buf == null || buf.Bgra.Length < 4) return fallback;
 
             long sumR = 0, sumG = 0, sumB = 0, cnt = 0;
@@ -1619,7 +1748,7 @@ public sealed class DnfSpriteService
     {
         try
         {
-            var entries = ResolveSlotEntries(npk, slot, code);
+            var (entries, _) = ResolveSlotEntries(npk, slot, code);
             if (entries == null || entries.Count == 0)
                 return 1;
             var main = entries.FirstOrDefault(x => x.Layer == "a" || x.Layer == "").EntryName ?? entries[0].EntryName;

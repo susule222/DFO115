@@ -46,12 +46,16 @@ int main(){try{
     }
     require(nl::precheck_name(p)=="lab");
     auto bad=p;bad[0]=64;reject([&]{nl::precheck_name(bad);});
-    // NOTI3, NOTI31 and CMD45 use the existing Twofish slot. Other commands
-    // with the same remainder are still not implicitly supported.
-    reject([&]{nl::crypt(seed,17,p,true);});
+    // Full 14-slot id % 14 cipher dispatch (including Twofish slot 3, KASUMI slot 6, Multi2 slot 13);
+    // command admission is enforced by NativeSession.
+    require(nl::crypt(seed,17,p,true)==nl::crypt(seed,3,p,true));
     require(nl::crypt(seed,31,p,true)==nl::crypt(seed,3,p,true));
-    reject([&]{nl::crypt(seed,59,p,true);});
-    reject([&]{nl::response(seed,475,p);});
+    require(nl::crypt(seed,59,p,true)==nl::crypt(seed,3,p,true));
+    require(nl::crypt(seed,475,p,true)==nl::crypt(seed,13,p,true));
+    {
+        const auto k6=nl::crypt(seed,6,p,true);
+        require(k6.size()==p.size()&&nl::crypt(seed,6,k6,false)==p);
+    }
     reject([&]{nl::crypt(seed,1,std::span<const nl::byte>(p).first(7),false);});
     std::cout<<"{\"self_test\":true,\"roundtrips\":2540,\"bad_checksum_rejected\":true,\"account_authenticated\":false}\n";
     return 0;

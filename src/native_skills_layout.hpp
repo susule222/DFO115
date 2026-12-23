@@ -11,8 +11,16 @@
 namespace dfo115::native_skills {
 using byte=std::uint8_t;
 using Bytes=std::vector<byte>;
-struct Skill { unsigned id,rank,slot=65535; };
-struct Tree { unsigned sp{},tp{},flag{};std::vector<Skill> skills; };
+struct Skill { unsigned id,rank,slot=65535; Bytes commands{}; };
+struct VpIntension { unsigned slot{},id{},option{}; };
+struct VpVariation { unsigned id{},option{},flag{}; };
+struct Tree {
+    unsigned sp{},tp{},flag{};
+    std::vector<Skill> skills;
+    unsigned vp_point{};
+    std::vector<VpIntension> vp_intensions{};
+    std::vector<VpVariation> vp_variations{};
+};
 namespace detail {
 inline void varint(Bytes& out,unsigned value){
     do {const auto part=static_cast<byte>(value&127u);value>>=7;out.push_back(static_cast<byte>(part|(value?128u:0u)));}while(value);
@@ -44,6 +52,8 @@ inline Bytes skill_info(unsigned level,const std::array<Tree,2>& trees){
     for(const auto& tree:trees){
         if(tree.sp>65535||tree.tp>65535||tree.flag!=0||tree.skills.size()>1024)
             throw std::runtime_error("unsupported native skill tree");
+        if(tree.vp_point>65535||tree.vp_intensions.size()>3||tree.vp_variations.size()>5)
+            throw std::runtime_error("unsupported native skill VP tree");
         Bytes pb;detail::scalar(pb,1,tree.sp);detail::scalar(pb,2,tree.tp);
         std::array<bool,65536> seen{};std::array<bool,256> slots{};
         for(const auto& skill:tree.skills){
@@ -52,9 +62,28 @@ inline Bytes skill_info(unsigned level,const std::array<Tree,2>& trees){
             if(skill.slot!=65535){if(slots[skill.slot])throw std::runtime_error("duplicate skill slot");slots[skill.slot]=true;}
             seen[skill.id]=true;Bytes row;
             detail::scalar(row,1,skill.slot);detail::scalar(row,2,skill.id);detail::scalar(row,3,skill.rank);
+            for(const auto cmd:skill.commands)detail::scalar(row,4,cmd);
             detail::nested(pb,3,row);
         }
-        detail::scalar(pb,4,tree.flag); // generated serializer order; VP fields5/6 absent
+        detail::scalar(pb,4,tree.vp_point); // generated serializer order: field4=vp_point
+        for(const auto& vi:tree.vp_intensions){
+            if(vi.slot>2||vi.id==0||vi.id>=65535)
+                throw std::runtime_error("unsupported native skill VP intension");
+            Bytes row;
+            detail::scalar(row,1,vi.slot);
+            detail::scalar(row,2,vi.id);
+            detail::scalar(row,3,vi.option);
+            detail::nested(pb,5,row);
+        }
+        for(const auto& vv:tree.vp_variations){
+            if(vv.id==0||vv.id>=65535)
+                throw std::runtime_error("unsupported native skill VP variation");
+            Bytes row;
+            detail::scalar(row,1,vv.id);
+            detail::scalar(row,2,vv.option);
+            detail::scalar(row,3,vv.flag);
+            detail::nested(pb,6,row);
+        }
         detail::nested(body,2,pb);
     }
     if(body.size()>65516)throw std::runtime_error("native skills body too large");

@@ -18,10 +18,12 @@ namespace {
 std::atomic_bool g_initialized{false};
 std::atomic_bool g_plugins_loaded{false};
 std::atomic_bool g_dismiss_started{false};
+std::atomic_bool g_dpi_applied{false};
 std::mutex g_mutex;
 std::uint64_t g_ret[7]{0, 0, 0, 0, 0, 0, 0};
 bool g_plugins_enabled = false;
 bool g_fast_channel_select = true;
+bool g_high_dpi = true;
 std::wstring g_plugins_dir = L"plugins";
 std::filesystem::path g_base_dir;
 std::vector<HMODULE> g_loaded_plugins;
@@ -67,6 +69,10 @@ LONG CALLBACK veh_logger(PEXCEPTION_POINTERS ep) {
                 std::snprintf(buf, sizeof(buf), "  RAX=0x%llX RCX=0x%llX RDX=0x%llX R12=0x%llX R14=0x%llX R15=0x%llX",
                               (unsigned long long)ctx->Rax, (unsigned long long)ctx->Rcx, (unsigned long long)ctx->Rdx,
                               (unsigned long long)ctx->R12, (unsigned long long)ctx->R14, (unsigned long long)ctx->R15);
+                log_line(buf);
+                std::snprintf(buf, sizeof(buf), "  RSI=0x%llX RDI=0x%llX RBX=0x%llX RBP=0x%llX RSP=0x%llX",
+                              (unsigned long long)ctx->Rsi, (unsigned long long)ctx->Rdi, (unsigned long long)ctx->Rbx,
+                              (unsigned long long)ctx->Rbp, (unsigned long long)ctx->Rsp);
                 log_line(buf);
                 auto readable = [](std::uintptr_t p, std::size_t len) -> bool {
                     if (p < 0x10000) return false;
@@ -148,6 +154,8 @@ void init_from_module(HMODULE self) {
             g_plugins_enabled = (val == "1");
         } else if (key == "fast_channel_select") {
             g_fast_channel_select = (val != "0");
+        } else if (key == "high_dpi") {
+            g_high_dpi = (val != "0");
         } else if (key == "plugins_dir" && !val.empty()) {
             const int wlen = MultiByteToWideChar(CP_UTF8, 0, val.c_str(), -1, nullptr, 0);
             if (wlen > 1) {
@@ -156,6 +164,35 @@ void init_from_module(HMODULE self) {
                 g_plugins_dir = std::move(w);
             }
         }
+    }
+}
+
+void apply_high_dpi_awareness() {
+    if (!g_high_dpi || g_dpi_applied.exchange(true)) return;
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32) {
+        g_dpi_applied.store(false);
+        return;
+    }
+    using FnSetDpiCtx = BOOL(WINAPI*)(void*);
+    auto set_ctx = reinterpret_cast<FnSetDpiCtx>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+    if (set_ctx) {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (DPI_AWARENESS_CONTEXT)-4
+        if (set_ctx(reinterpret_cast<void*>(static_cast<std::intptr_t>(-4)))) {
+            log_line("high_dpi: SetProcessDpiAwarenessContext(PerMonitorV2) succeeded");
+            return;
+        }
+        const DWORD err = GetLastError();
+        char msg[128]{};
+        std::snprintf(msg, sizeof(msg), "high_dpi: PerMonitorV2 returned false (err=%lu, likely already dpi-aware)",
+                      static_cast<unsigned long>(err));
+        log_line(msg);
+        return;
+    }
+    using FnSetDpiAware = BOOL(WINAPI*)();
+    auto set_aware = reinterpret_cast<FnSetDpiAware>(GetProcAddress(user32, "SetProcessDPIAware"));
+    if (set_aware && set_aware()) {
+        log_line("high_dpi: SetProcessDPIAware() succeeded");
     }
 }
 
@@ -223,6 +260,12 @@ using FnGetContainer = void*(__fastcall*)(void*);
 struct DfoSharedPtr {
     void* ptr = nullptr;
     void* ctrl = nullptr;
+};
+
+struct DfoSsoWString {
+    wchar_t buf[8]{};
+    std::uint64_t size = 0;
+    std::uint64_t cap = 7;
 };
 
 FnInitControl g_orig_channel_init_control = nullptr;
@@ -459,12 +502,92 @@ void shift_channel_slots_down(void* self, float delta_y) {
     log_line(msg);
 }
 
+void fix_channel_start_button(void* self) {
+    if (!g_exe_base || !is_readable(self, sizeof(void*))) return;
+    auto** self_vtbl = *reinterpret_cast<void***>(self);
+    if (!self_vtbl || !is_readable(self_vtbl, 0x2D0)) return;
+    auto* container = reinterpret_cast<FnGetContainer>(self_vtbl[0x2C8 / sizeof(void*)])(self);
+    if (!container || !is_readable(container, sizeof(void*))) return;
+
+    auto find_child = reinterpret_cast<FnFindChild>(g_exe_base + 0x6063440);
+    DfoSharedPtr btn_sp{}, ref_sp{};
+    find_child(container, &btn_sp, 0x7D3);
+    find_child(container, &ref_sp, 0x7D0);
+
+    auto* btn = static_cast<unsigned char*>(btn_sp.ptr);
+    auto* ref = static_cast<unsigned char*>(ref_sp.ptr);
+    if (btn && is_readable(btn, 0x6E0)) {
+        auto** bvt = *reinterpret_cast<void***>(btn);
+        std::uint64_t v2a0_rva = 0;
+        if (bvt && is_readable(bvt, 0x2A8)) {
+            v2a0_rva = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(bvt[0x2A0 / sizeof(void*)]) - g_exe_base);
+        }
+        const auto text_len = *reinterpret_cast<const std::uint64_t*>(btn + 0x418);
+        const auto c0 = *reinterpret_cast<const std::uint32_t*>(btn + 0x428);
+        const auto c1 = *reinterpret_cast<const std::uint32_t*>(btn + 0x42C);
+        const auto c2 = *reinterpret_cast<const std::uint32_t*>(btn + 0x430);
+        const auto c3 = *reinterpret_cast<const std::uint32_t*>(btn + 0x434);
+        const auto align = *reinterpret_cast<const std::int32_t*>(btn + 0x43C);
+        const auto off_x = *reinterpret_cast<const float*>(btn + 0x440);
+        const auto off_y = *reinterpret_cast<const float*>(btn + 0x444);
+        const auto font_q0 = *reinterpret_cast<const std::uint64_t*>(btn + 0x660);
+
+        const bool ref_ok = (ref && is_readable(ref, 0x6E0));
+        char msg[512]{};
+        std::snprintf(msg, sizeof(msg),
+                      "channel_start_btn: ptr=%p v2a0_rva=0x%llX text_len=%llu colors=(0x%08X,0x%08X,0x%08X,0x%08X) align=%d off=(%.1f,%.1f) font_q0=0x%llX | ref7d0=%p ref_colors=(0x%08X,0x%08X) ref_align=%d ref_off=(%.1f,%.1f) ref_font_q0=0x%llX",
+                      btn, static_cast<unsigned long long>(v2a0_rva),
+                      static_cast<unsigned long long>(text_len),
+                      c0, c1, c2, c3, align, off_x, off_y,
+                      static_cast<unsigned long long>(font_q0),
+                      ref,
+                      ref_ok ? *reinterpret_cast<const std::uint32_t*>(ref + 0x428) : 0u,
+                      ref_ok ? *reinterpret_cast<const std::uint32_t*>(ref + 0x42C) : 0u,
+                      ref_ok ? *reinterpret_cast<const std::int32_t*>(ref + 0x43C) : 0,
+                      ref_ok ? *reinterpret_cast<const float*>(ref + 0x440) : 0.0f,
+                      ref_ok ? *reinterpret_cast<const float*>(ref + 0x444) : 0.0f,
+                      static_cast<unsigned long long>(ref_ok ? *reinterpret_cast<const std::uint64_t*>(ref + 0x660) : 0ULL));
+        log_line(msg);
+
+        if (v2a0_rva == 0x6FDABF0 && text_len == 0) {
+            if (*reinterpret_cast<const std::uint64_t*>(btn + 0x670) == 0 && font_q0 == 0 && ref_ok) {
+                std::memcpy(btn + 0x660, ref + 0x660, 0x70);
+            }
+            if (c0 == 0) {
+                *reinterpret_cast<std::uint32_t*>(btn + 0x428) = 0xFFFFF2CC;
+                *reinterpret_cast<std::uint32_t*>(btn + 0x42C) = 0xFFFFFFFF;
+                *reinterpret_cast<std::uint32_t*>(btn + 0x430) = 0xFFE8D090;
+                *reinterpret_cast<std::uint32_t*>(btn + 0x434) = 0xFF8C8C8C;
+                if (ref_ok) {
+                    *reinterpret_cast<std::int32_t*>(btn + 0x43C) = *reinterpret_cast<const std::int32_t*>(ref + 0x43C);
+                } else {
+                    *reinterpret_cast<std::int32_t*>(btn + 0x43C) = 0;
+                }
+            }
+            DfoSsoWString ws{};
+            std::memcpy(ws.buf, L"开始游戏", 5 * sizeof(wchar_t));
+            ws.size = 4;
+            ws.cap = 7;
+            reinterpret_cast<void(__fastcall*)(void*, void*)>(bvt[0x2A0 / sizeof(void*)])(btn, &ws);
+            log_line("channel_start_btn: set text -> 开始游戏");
+        }
+    } else {
+        char msg[128]{};
+        std::snprintf(msg, sizeof(msg), "channel_start_btn: btn=%p unreadable or null", btn);
+        log_line(msg);
+    }
+
+    release_dfo_sp(ref_sp);
+    release_dfo_sp(btn_sp);
+}
+
 bool __fastcall hook_channel_init_control(void* self, void* a2, void* a3) {
     const bool ok = g_orig_channel_init_control ? g_orig_channel_init_control(self, a2, a3) : false;
     if (ok) {
         shift_channel_slots_down(self, 26.0f);
         apply_channel_window_scale(self);
         fix_channel_page_label(self);
+        fix_channel_start_button(self);
     }
     return ok;
 }
@@ -640,6 +763,7 @@ void apply_115us_ngs_start_patch() {
 
 extern "C" {
 std::uint64_t __cdecl ngs_fn1(std::uint64_t a1, std::uint64_t a2, std::uint64_t a3, std::uint64_t a4, std::uint64_t a5) {
+    apply_high_dpi_awareness();
     apply_115us_ngs_start_patch();
     ensure_dismiss_watcher();
     ensure_plugins_loaded();
@@ -661,6 +785,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
         init_from_module(hinst);
+        apply_high_dpi_awareness();
         log_line("ngs_stub115 attached");
         AddVectoredExceptionHandler(1, veh_logger);
     }

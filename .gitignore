@@ -1,13 +1,10 @@
 /build/
+/build-*/
 /runtime/
 /launcher/bin/
 /launcher/obj/
-/tools/PvfInterop/bin/
-/tools/PvfInterop/obj/
-/tools/PvfInventoryRead/bin/
-/tools/PvfInventoryRead/obj/
-/tools/PvfUiAudit115/bin/
-/tools/PvfUiAudit115/obj/
+/tools/*/bin/
+/tools/*/obj/
 **/__pycache__/
 *.py[cod]
 *.lnk

@@ -1,4 +1,5 @@
 #pragma once
+#include "native_baseline.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -17,7 +18,7 @@ inline constexpr bool strawberry_use_ready = false;
 
 struct Maxima { std::int64_t hp; std::int32_t mp; float hp_factor; float mp_factor; };
 
-struct SlayerLv1TownProjection {
+struct SlayerTownProjection {
     std::int32_t vitality, spirit, physical_defense, magical_defense;
     Maxima maxima;
 };
@@ -101,9 +102,10 @@ inline float pve_core_factor(float effective_core, float limit, float control) {
 // Explicitly scope-bound, source-derived baseline. It does not heal a player,
 // update persisted HP, infer equipment values, or accept arbitrary character
 // contexts. Parent code must enforce the described profile before use.
-inline Maxima male_slayer_lv1_neutral_maxima(std::int32_t vitality,std::int32_t spirit) {
-    constexpr std::int64_t base_hp = 520;
-    constexpr std::int32_t base_mp = 480;
+inline Maxima slayer_neutral_maxima(std::int32_t vitality,std::int32_t spirit,
+                                    std::int64_t base_hp,std::int32_t base_mp) {
+    if(base_hp<1||base_hp>1000000||base_mp<1||base_mp>1000000)
+        throw std::invalid_argument("invalid slayer fixture base");
     const float hf = pve_core_factor(static_cast<float>(vitality), 15.0f, 500.0f);
     const float mf = pve_core_factor(static_cast<float>(spirit), 15.0f, 500.0f);
     const double hp = static_cast<double>(base_hp) * static_cast<double>(hf);
@@ -111,27 +113,29 @@ inline Maxima male_slayer_lv1_neutral_maxima(std::int32_t vitality,std::int32_t 
     return {static_cast<std::int64_t>(hp), static_cast<std::int32_t>(mp), hf, mf};
 }
 
+inline Maxima male_slayer_lv1_neutral_maxima(std::int32_t vitality,std::int32_t spirit){
+    return slayer_neutral_maxima(vitality,spirit,520,480);
+}
+
 inline Maxima male_slayer_lv1_neutral_initial_profile() {
     // Wire core1015/985 -> native base i32 101/98; not 101.5/98.5.
     return male_slayer_lv1_neutral_maxima(101,98);
 }
 
-// Original neutral maleSlayer Lv1, initial skill511, town38 area0. The worn
-// fixture is exactly plain coat10400, seed0, no enhance and full durability60.
-// 37 is its confirmed decoded item contribution, not a generic quality
-// algorithm. Caller establishes this profile from authoritative rows.
-// No current HP/MP, combat authority, new wire fields or equipment mutations.
-inline SlayerLv1TownProjection male_slayer_lv1_town_fixture(bool wear_coat10400) {
-    const float slot_weight=wear_coat10400?0.3f:0.0f;
-    const float weighted_level=0.0f;
-    const float vitality_skill511=6.0f*slot_weight+1.2f*weighted_level;
-    const std::int32_t vitality=101+static_cast<std::int32_t>(vitality_skill511);
-    constexpr std::int32_t spirit=98;
-    const float item_physical=wear_coat10400?37.0f:0.0f;
-    const auto physical=static_cast<std::int32_t>(5.0f*static_cast<float>(vitality)+item_physical);
-    // Neutral this-fixture magic defense is unchanged on both measured states.
-    constexpr std::int32_t verified_fixture_magic=490;
-    return {vitality,spirit,physical,verified_fixture_magic,male_slayer_lv1_neutral_maxima(vitality,spirit)};
+// Project only the isolated, neutral, initial skill511 profile. Item level
+// is not player level. Never add these equipment terms to the base wire row.
+inline SlayerTownProjection slayer_town_fixture(unsigned level,bool wearing) {
+    const auto stats=native_baseline::slayer_unadvanced_stats(level);
+    const int vitality=stats.core[1]/10+(wearing?1:0); // int(6 * .3 + 1.2 * 0)
+    const int spirit=stats.core[3]/10;
+    const int physical=5*vitality+(wearing?37:0); // seed0, full-durability 10400
+    const int magical=5*spirit;
+    return {vitality,spirit,physical,magical,
+            slayer_neutral_maxima(vitality,spirit,stats.hp/10,static_cast<int>(stats.mp/10))};
+}
+using SlayerLv1TownProjection=SlayerTownProjection;
+inline SlayerLv1TownProjection male_slayer_lv1_town_fixture(bool wearing){
+    return slayer_town_fixture(1,wearing);
 }
 
 // Original getter 14732ad80 physical, 14732a980 magical. Arguments must be

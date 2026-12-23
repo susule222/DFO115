@@ -1,4 +1,5 @@
 #pragma once
+#include "native_progression.hpp"
 // Source-bound unadvanced male Slayer Lv1, read from original115 Script.pvf.
 // See evidence/native-basic-swordman-source.json; not a universal character table.
 // Skill shortcuts, SP/TP growth, inventory rewards and combat are not fabricated.
@@ -13,6 +14,25 @@ inline native_stats::Stats slayer_level1_stats(){
     s.element={0,0,200,-200};s.inventory=480000;
     s.regeneration={0,500};s.movement=8500;s.attack_casting={8500,7000};
     s.recovery_jump={6000,4300};s.weight=500000;s.base_percent=100;s.extra=0;
+    return s;
+}
+// character/swordman/swordman.chr [growtype 1], pre-advancement only.
+// Keep tenths until the native decoder. Always start from the level-one
+// sheet, never from an already leveled or equipment-modified record.
+inline native_stats::Stats slayer_unadvanced_stats(unsigned level){
+    if(level<1||level>115)throw std::runtime_error("unsupported growth level");
+    const int n=static_cast<int>(level)-1;
+    auto s=slayer_level1_stats();
+    s.hp+=550u*static_cast<unsigned>(n);
+    s.mp+=350u*static_cast<unsigned>(n);
+    constexpr std::array<int,4> per{58,58,52,52};
+    for(std::size_t i=0;i<per.size();++i){
+        const int v=static_cast<int>(s.core[i])+n*per[i];
+        s.core[i]=static_cast<std::uint16_t>(v>65535?65535:v);
+    }
+    s.inventory+=3000*n;
+    s.regeneration[1]=static_cast<std::int16_t>(std::min(30000,static_cast<int>(s.regeneration[1])+25*n));
+    s.recovery_jump[0]=static_cast<std::int16_t>(std::min(30000,static_cast<int>(s.recovery_jump[0])+15*n));
     return s;
 }
 inline std::vector<native_skills::Skill> slayer_level1_skills(){

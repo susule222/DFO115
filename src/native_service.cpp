@@ -226,6 +226,21 @@ int wmain(int argc,wchar_t** argv){
   dfo115::native_session::Scenario scenario{38,0,561,234,{{10,196,2670,142},{1362,332,89,33},{2265,133,109,80},{1418,163,210,80},{2193,149,210,80},{571,172,210,80},{2573,191,109,80}}};scenario.validate();
   scenario.observe_slayer_prologue=prologue_observe;
   scenario.replay_saved_slayer=replay_mode;
+  if(local_loopback_mode){
+   scenario.skill_tree_enabled=true;
+   scenario.full_systems_enabled=true;
+   auto catalog=std::make_shared<dfo115::native_dungeon::Catalog>();
+   auto dgn_path=db.parent_path()/L"dungeons_115us.tsv";
+   if(!std::filesystem::is_regular_file(dgn_path))dgn_path=std::filesystem::path(L"runtime/native/dungeons_115us.tsv");
+   if(catalog->load_from_file(dgn_path)){
+    scenario.dungeon_catalog=catalog;
+    std::cout<<"[NATIVE] {\"event\":\"dungeon_catalog_loaded\",\"dungeons\":"<<catalog->dungeon_count()<<",\"maps\":"<<catalog->map_count()<<"}"<<std::endl;
+   }else{
+    catalog->add_builtin_7115_fallback();
+    scenario.dungeon_catalog=catalog;
+    std::cout<<"[NATIVE] {\"event\":\"dungeon_catalog_fallback\",\"dungeons\":"<<catalog->dungeon_count()<<"}"<<std::endl;
+   }
+  }
   const auto channels=parse_channels(script,game_port());
   const auto dir_bytes=directory(channels);
   const Socket dir(listener(0x7f000001u,directory_port()));

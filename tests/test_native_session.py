@@ -20,11 +20,10 @@ class NativeSession(unittest.TestCase):
                 self.assertFalse(result[field],field)
             self.assertTrue(db.is_file())
             with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as check:
-                # Five independent connections and a simulated superseding
-                # attempt; combat reports must not complete the tutorial.
+                # Full R57 prologue replay completion and return to town (1677, 222).
                 rows=check.execute("""SELECT b.stage,b.attempts,b.revision,b.clear_event_id,p.x,p.y
                     FROM native_birth b JOIN native_positions p ON p.role=b.role
                     JOIN characters c ON c.id=b.role WHERE c.name='LabSlayer9'""").fetchall()
-                self.assertEqual(rows,[(1,6,7,'',1096,207)])
+                self.assertEqual(rows,[(2,5,7,'clear-7115-r25-5-5',1677,222)])
 
 if __name__=='__main__':unittest.main(verbosity=2)

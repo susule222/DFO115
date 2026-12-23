@@ -141,6 +141,114 @@ public sealed class ItemCatalogService
             CREATE INDEX IF NOT EXISTS idx_items_avatar_set ON items(job, avatar_slot, part_set_index);
             """;
         idx.ExecuteNonQuery();
+
+        MigrateWeaponSubCategories(conn);
+    }
+
+    private static readonly (string Folder, string Label)[] WeaponSubCategoryMap =
+    [
+        // 鬼剑士 / 守护者
+        ("katana", "太刀"),
+        ("ssword", "短剑"),
+        ("hsword", "巨剑"),
+        ("club", "钝器"),
+        ("beamsword", "光剑"),
+        ("shield", "盾牌"),
+        // 格斗家
+        ("knuckle", "手套"),
+        ("gauntlet", "臂铠"),
+        ("claw", "爪"),
+        ("boxglove", "拳套"),
+        ("tonfa", "东方棍"),
+        // 神枪手
+        ("revolver", "左轮枪"),
+        ("automatic", "自动手枪"),
+        ("musket", "步枪"),
+        ("hcannon", "手炮"),
+        ("bowgun", "手弩"),
+        // 魔法师
+        ("spear", "矛"),
+        ("pole", "棍棒"),
+        ("rod", "魔杖"),
+        ("staff", "法杖"),
+        ("broom", "扫把"),
+        // 圣职者
+        ("cross", "十字架"),
+        ("rosary", "念珠"),
+        ("totem", "图腾"),
+        ("scythe", "镰刀"),
+        ("axe", "战斧"),
+        // 暗夜使者
+        ("dagger", "匕首"),
+        ("twinsword", "双剑"),
+        ("wand", "权杖"),
+        ("chakraweapon", "苦无"),
+        // 魔枪士
+        ("pike", "长枪"),
+        ("halberd", "战戟"),
+        ("beamspear", "光枪"),
+        ("javelin", "暗矛"),
+        // 枪剑士
+        ("lblade", "长刀"),
+        ("sblade", "小太刀"),
+        ("mswd", "重剑"),
+        ("coreswd", "源力剑"),
+        // 弓箭手
+        ("lbow", "长弓"),
+        ("sbow", "神弦弓"),
+        ("cbow", "玄机弓"),
+        ("ebow", "妖影弓"),
+        ("pbow", "潜影弓"),
+        // 帝国骑士
+        ("anchor", "铁锚")
+    ];
+
+    private static string ClassifyWeaponSubCategory(string lowPath)
+    {
+        foreach (var (folder, label) in WeaponSubCategoryMap)
+        {
+            if (lowPath.Contains($"/weapon/{folder}/", StringComparison.Ordinal))
+                return label;
+        }
+        return "武器";
+    }
+
+    private static string[] ExpandWeaponJobs(string job) => job.ToLowerInvariant() switch
+    {
+        "atswordman" => ["atswordman", "swordman"],
+        "atfighter" => ["atfighter", "fighter"],
+        "atgunner" => ["atgunner", "gunner"],
+        "atmage" => ["atmage", "mage"],
+        "atpriest" => ["atpriest", "priest"],
+        "knight" => ["knight", "swordman"],
+        _ => [job.ToLowerInvariant()]
+    };
+
+    private static void MigrateWeaponSubCategories(SqliteConnection conn)
+    {
+        using (var probe = conn.CreateCommand())
+        {
+            probe.CommandText = "SELECT 1 FROM items WHERE category = 'weapon' AND (sub_category = '' OR sub_category = '武器') LIMIT 1";
+            if (probe.ExecuteScalar() == null) return;
+        }
+
+        using var tx = conn.BeginTransaction();
+        using var upd = conn.CreateCommand();
+        upd.Transaction = tx;
+        upd.CommandText = """
+            UPDATE items
+            SET sub_category = $label
+            WHERE category = 'weapon' AND (sub_category = '' OR sub_category = '武器') AND lower(pvf_path) LIKE $pat
+            """;
+        var pLabel = upd.Parameters.Add("$label", SqliteType.Text);
+        var pPat = upd.Parameters.Add("$pat", SqliteType.Text);
+        foreach (var (folder, label) in WeaponSubCategoryMap)
+        {
+            pLabel.Value = label;
+            pPat.Value = $"%/weapon/{folder}/%";
+            upd.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     private static void SeedBuiltInVerifiedItems(SqliteConnection conn, SqliteTransaction? existingTx = null)
@@ -312,8 +420,18 @@ public sealed class ItemCatalogService
 
         if (!string.IsNullOrEmpty(job) && job != "all")
         {
-            where.Add("(job = $job OR job = 'common')");
-            parms.Add(("$job", job));
+            if (cat == "weapon")
+            {
+                var jobs = ExpandWeaponJobs(job);
+                var phs = jobs.Select((_, i) => $"$wj{i}").ToArray();
+                where.Add($"(job IN ({string.Join(",", phs)}) OR job = 'common')");
+                for (int i = 0; i < jobs.Length; i++) parms.Add((phs[i], jobs[i]));
+            }
+            else
+            {
+                where.Add("(job = $job OR job = 'common')");
+                parms.Add(("$job", job));
+            }
         }
 
         if (req.Rarity >= 0)
@@ -363,10 +481,22 @@ public sealed class ItemCatalogService
         var subList = new List<string>();
         {
             var subWhere = new List<string>();
-            if (cat is not ("all" or "verified" or "")) subWhere.Add("category = $subCatFilter");
+            var subParms = new List<(string, object)>();
+            if (cat is not ("all" or "verified" or ""))
+            {
+                subWhere.Add("category = $subCatFilter");
+                subParms.Add(("$subCatFilter", cat));
+            }
+            if (!string.IsNullOrEmpty(job) && job != "all")
+            {
+                var sJobs = cat == "weapon" ? ExpandWeaponJobs(job) : [job];
+                var phs = sJobs.Select((_, i) => $"$sj{i}").ToArray();
+                subWhere.Add($"(job IN ({string.Join(",", phs)}) OR job = 'common')");
+                for (int i = 0; i < sJobs.Length; i++) subParms.Add((phs[i], sJobs[i]));
+            }
             using var sc = conn.CreateCommand();
-            sc.CommandText = $"SELECT DISTINCT sub_category FROM items {(subWhere.Count > 0 ? "WHERE " + string.Join(" AND ", subWhere) : "")} ORDER BY sub_category LIMIT 60";
-            if (subWhere.Count > 0) sc.Parameters.AddWithValue("$subCatFilter", cat);
+            sc.CommandText = $"SELECT DISTINCT sub_category FROM items {(subWhere.Count > 0 ? "WHERE " + string.Join(" AND ", subWhere) : "")} ORDER BY sub_category LIMIT 100";
+            foreach (var (k, v) in subParms) sc.Parameters.AddWithValue(k, v);
             using var sr = sc.ExecuteReader();
             while (sr.Read())
             {
@@ -1582,7 +1712,7 @@ public sealed class ItemCatalogService
             return ("avatar", sub, job, aslot);
         }
 
-        if (low.Contains("/weapon/")) return ("weapon", "武器", job, "");
+        if (low.Contains("/weapon/")) return ("weapon", ClassifyWeaponSubCategory(low), job, "");
         if (low.Contains("/jacket/") || low.Contains("/coat/")) return ("armor", "上衣", job, "");
         if (low.Contains("/pants/")) return ("armor", "下装", job, "");
         if (low.Contains("/shoulder/")) return ("armor", "头肩", job, "");

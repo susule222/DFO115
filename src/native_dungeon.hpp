@@ -1,0 +1,431 @@
+#pragma once
+// Normal dungeon catalog, wire codecs, and active-run state for DFO 2.38.8.22 (115US).
+// Verified against DFO.exe handlers:
+//   NOTI 5  (DUNGEON_PERMISSION):  0x539EC80 (u16 count, count * (u32 id, u8 clear_state))
+//   NOTI 27 (ENTER_SELECT_DUNGEON): 36-byte solo layout (native_prologue_bootstrap.hpp)
+//   ACK  17 (EXIT_SELECT_DUNGEON): 0x5373650 ({1}) + NOTI 132 (0x539F820, {0})
+//   NOTI 28 (DUNGEON_INFO):        0x539D210 (41 bytes solo layout)
+//   NOTI 29 (START_MAP):           0x53A7920 (fresh room_mode=1 / revisit room_mode=0)
+//   NOTI 30 (LOADING_FINISH):      0x53A0330 ({0,0,0,0,0})
+//   NOTI 31 (ENABLE_CLEAR):        {0,0,0,0}
+//   NOTI 38 (MONSTER_DIE):         no_drop_death(uid)
+#include "native_prologue_bootstrap.hpp"
+#include "native_replay_monsters.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace dfo115::native_dungeon {
+using byte = std::uint8_t;
+using Bytes = std::vector<byte>;
+
+struct MapMonsterDef {
+    std::uint32_t source_index{};
+    std::uint32_t template_id{};
+    byte rank{};
+    std::uint32_t team{100};
+};
+
+struct RoomDef {
+    byte x{};
+    byte y{};
+    std::uint32_t map_id{};
+    bool is_boss{};
+};
+
+struct MazeDef {
+    byte index{};
+    byte w{};
+    byte h{};
+    byte start_x{};
+    byte start_y{};
+    byte boss_x{};
+    byte boss_y{};
+    std::uint32_t quest_id{};
+    std::vector<RoomDef> rooms;
+
+    const RoomDef* find_room(byte x, byte y) const noexcept {
+        for (const auto& r : rooms) {
+            if (r.x == x && r.y == y) return &r;
+        }
+        return nullptr;
+    }
+};
+
+struct DungeonDef {
+    std::uint32_t id{};
+    byte min_level{1};
+    byte basis_level{1};
+    std::vector<MazeDef> mazes;
+
+    const MazeDef* find_maze(byte idx) const noexcept {
+        for (const auto& m : mazes) {
+            if (m.index == idx) return &m;
+        }
+        return nullptr;
+    }
+};
+
+class Catalog {
+    std::unordered_map<std::uint32_t, DungeonDef> dungeons_;
+    std::unordered_map<std::uint32_t, std::vector<MapMonsterDef>> map_monsters_;
+    std::vector<std::uint32_t> sorted_ids_;
+
+    void rebuild_index() {
+        sorted_ids_.clear();
+        sorted_ids_.reserve(dungeons_.size());
+        for (const auto& [id, _] : dungeons_) sorted_ids_.push_back(id);
+        std::sort(sorted_ids_.begin(), sorted_ids_.end());
+    }
+
+    static std::uint32_t parse_u32(const std::string& s) {
+        return static_cast<std::uint32_t>(std::stoul(s));
+    }
+
+public:
+    void add_builtin_7115_fallback() {
+        if (dungeons_.find(7115u) != dungeons_.end()) return;
+        DungeonDef d{};
+        d.id = 7115u;
+        d.min_level = 1;
+        d.basis_level = 1;
+        MazeDef m{};
+        m.index = 0;
+        m.w = 4;
+        m.h = 1;
+        m.start_x = 0;
+        m.start_y = 0;
+        m.boss_x = 3;
+        m.boss_y = 0;
+        m.rooms = {
+            {0, 0, 53127u, false},
+            {1, 0, 53128u, false},
+            {2, 0, 53129u, false},
+            {3, 0, 53130u, true},
+        };
+        d.mazes.push_back(std::move(m));
+        dungeons_.emplace(d.id, std::move(d));
+        for (std::size_t r = 0; r < native_prologue::bootstrap::rosters.size(); ++r) {
+            const auto mid = native_prologue::rooms[r].map;
+            if (map_monsters_.find(mid) != map_monsters_.end()) continue;
+            std::vector<MapMonsterDef> mons;
+            const auto& roster = native_prologue::bootstrap::rosters[r];
+            for (std::size_t i = 0; i < roster.size(); ++i) {
+                mons.push_back({static_cast<std::uint32_t>(i), roster[i], 0, 100u});
+            }
+            map_monsters_.emplace(mid, std::move(mons));
+        }
+        rebuild_index();
+    }
+
+    bool load_from_file(const std::filesystem::path& path) {
+        std::ifstream in(path);
+        if (!in) return false;
+        std::unordered_map<std::uint32_t, DungeonDef> dmap;
+        std::unordered_map<std::uint32_t, std::vector<MapMonsterDef>> mmap;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            std::vector<std::string> cols;
+            std::istringstream ss(line);
+            std::string tok;
+            while (std::getline(ss, tok, '\t')) cols.push_back(std::move(tok));
+            if (cols.empty()) continue;
+            try {
+                if (cols[0] == "D" && cols.size() >= 12) {
+                    const auto did = parse_u32(cols[1]);
+                    const auto min_lv = static_cast<byte>(std::clamp(std::stoi(cols[2]), 1, 115));
+                    const auto basis_lv = static_cast<byte>(std::clamp(std::stoi(cols[3]), 1, 115));
+                    MazeDef m{};
+                    m.index = static_cast<byte>(parse_u32(cols[4]));
+                    m.w = static_cast<byte>(parse_u32(cols[5]));
+                    m.h = static_cast<byte>(parse_u32(cols[6]));
+                    m.start_x = static_cast<byte>(parse_u32(cols[7]));
+                    m.start_y = static_cast<byte>(parse_u32(cols[8]));
+                    m.boss_x = static_cast<byte>(parse_u32(cols[9]));
+                    m.boss_y = static_cast<byte>(parse_u32(cols[10]));
+                    m.quest_id = parse_u32(cols[11]);
+                    auto& d = dmap[did];
+                    d.id = did;
+                    d.min_level = min_lv;
+                    d.basis_level = basis_lv;
+                    d.mazes.push_back(std::move(m));
+                } else if (cols[0] == "R" && cols.size() >= 7) {
+                    const auto did = parse_u32(cols[1]);
+                    const auto midx = static_cast<byte>(parse_u32(cols[2]));
+                    const auto dit = dmap.find(did);
+                    if (dit == dmap.end()) continue;
+                    for (auto& m : dit->second.mazes) {
+                        if (m.index == midx) {
+                            RoomDef r{};
+                            r.x = static_cast<byte>(parse_u32(cols[3]));
+                            r.y = static_cast<byte>(parse_u32(cols[4]));
+                            r.map_id = parse_u32(cols[5]);
+                            r.is_boss = (parse_u32(cols[6]) != 0);
+                            m.rooms.push_back(r);
+                            break;
+                        }
+                    }
+                } else if (cols[0] == "M" && cols.size() >= 6) {
+                    const auto map_id = parse_u32(cols[1]);
+                    MapMonsterDef mon{};
+                    mon.source_index = parse_u32(cols[2]);
+                    mon.template_id = parse_u32(cols[3]);
+                    mon.rank = static_cast<byte>(std::min<std::uint32_t>(parse_u32(cols[4]), 3u));
+                    mon.team = parse_u32(cols[5]);
+                    if (mon.template_id > 0) mmap[map_id].push_back(mon);
+                }
+            } catch (...) {
+                continue;
+            }
+        }
+        // Drop empty mazes / dungeons without a valid start room.
+        for (auto it = dmap.begin(); it != dmap.end();) {
+            auto& ms = it->second.mazes;
+            ms.erase(std::remove_if(ms.begin(), ms.end(), [](const MazeDef& m) {
+                return m.rooms.empty() || !m.find_room(m.start_x, m.start_y);
+            }), ms.end());
+            if (ms.empty()) it = dmap.erase(it);
+            else ++it;
+        }
+        if (dmap.empty()) return false;
+        dungeons_ = std::move(dmap);
+        map_monsters_ = std::move(mmap);
+        add_builtin_7115_fallback();
+        rebuild_index();
+        return true;
+    }
+
+    std::size_t dungeon_count() const noexcept { return dungeons_.size(); }
+    std::size_t map_count() const noexcept { return map_monsters_.size(); }
+    const std::vector<std::uint32_t>& all_dungeon_ids() const noexcept { return sorted_ids_; }
+
+    const DungeonDef* find_dungeon(std::uint32_t id) const noexcept {
+        const auto it = dungeons_.find(id);
+        return it == dungeons_.end() ? nullptr : &it->second;
+    }
+
+    const MazeDef* select_maze(const DungeonDef& d, const std::unordered_set<std::uint16_t>& active_quests) const noexcept {
+        for (const auto& m : d.mazes) {
+            if (m.quest_id != 0 && m.quest_id <= 65535u &&
+                active_quests.find(static_cast<std::uint16_t>(m.quest_id)) != active_quests.end()) {
+                return &m;
+            }
+        }
+        for (const auto& m : d.mazes) {
+            if (m.quest_id == 0) return &m;
+        }
+        return d.mazes.empty() ? nullptr : &d.mazes.front();
+    }
+
+    std::span<const MapMonsterDef> monsters_for_map(std::uint32_t map_id) const noexcept {
+        const auto it = map_monsters_.find(map_id);
+        if (it == map_monsters_.end()) return {};
+        return it->second;
+    }
+};
+
+namespace detail {
+inline void put_u8(Bytes& b, byte v) { b.push_back(v); }
+inline void put_u16(Bytes& b, std::uint16_t v) {
+    b.push_back(static_cast<byte>(v));
+    b.push_back(static_cast<byte>(v >> 8));
+}
+inline void put_u32(Bytes& b, std::uint32_t v) {
+    for (unsigned i = 0; i < 4; ++i) b.push_back(static_cast<byte>(v >> (8u * i)));
+}
+inline std::uint16_t u16(std::span<const byte> p, std::size_t off) {
+    return static_cast<std::uint16_t>(static_cast<unsigned>(p[off]) | (static_cast<unsigned>(p[off + 1]) << 8));
+}
+inline std::uint32_t u32(std::span<const byte> p, std::size_t off) {
+    return static_cast<std::uint32_t>(p[off]) |
+           (static_cast<std::uint32_t>(p[off + 1]) << 8) |
+           (static_cast<std::uint32_t>(p[off + 2]) << 16) |
+           (static_cast<std::uint32_t>(p[off + 3]) << 24);
+}
+} // namespace detail
+
+// NOTI 5 (DUNGEON_PERMISSION, 0x539EC80): u16 count, count * (u32 id, u8 clear_state)
+inline Bytes encode_dungeon_permissions(std::span<const std::uint32_t> ids, byte clear_state = 4) {
+    if (ids.size() > 65535u) throw std::runtime_error("dungeon permission chunk too large");
+    Bytes out;
+    out.reserve(2 + ids.size() * 5);
+    detail::put_u16(out, static_cast<std::uint16_t>(ids.size()));
+    for (const auto id : ids) {
+        detail::put_u32(out, id);
+        detail::put_u8(out, clear_state);
+    }
+    return out;
+}
+
+// NOTI 27 (ENTER_SELECT_DUNGEON): 36-byte solo selection screen trigger
+inline Bytes encode_enter_select_dungeon() {
+    const auto arr = native_prologue::bootstrap::select_fields({0, 0, 0, 1, 1, 0, false, 0, 1});
+    return Bytes(arr.begin(), arr.end());
+}
+
+// NOTI 132 (0x539F820): return to town from dungeon select screen
+inline Bytes encode_exit_select_return() { return {0}; }
+
+struct SelectDungeonRequest {
+    std::uint32_t dungeon_id{};
+    byte difficulty{};
+    std::uint16_t entry_option{};
+    byte entry_mode{};
+};
+
+// CMD 16 (SELECT_DUNGEON): accept 17..32 bytes (26 plaintext bytes padded to 32 for RC6)
+inline std::optional<SelectDungeonRequest> decode_select_dungeon(std::span<const byte> body) {
+    if (body.size() < 17 || body.size() > 32) return std::nullopt;
+    SelectDungeonRequest req{};
+    req.dungeon_id = detail::u32(body, 0);
+    req.difficulty = body[4];
+    req.entry_option = detail::u16(body, 5);
+    req.entry_mode = body[7];
+    if (req.dungeon_id == 0 || req.difficulty > 5) return std::nullopt;
+    return req;
+}
+
+inline Bytes encode_dungeon_select_refusal(std::uint16_t code, byte party_slot = 0) {
+    return {0, static_cast<byte>(code), static_cast<byte>(code >> 8), party_slot};
+}
+
+// NOTI 28 (DUNGEON_INFO, 0x539D210): exact 41-byte solo layout
+inline std::array<byte, 41> encode_dungeon_info(std::uint32_t dungeon_id, byte difficulty, byte maze_index, byte boss_x, byte boss_y) {
+    std::array<byte, 41> p{};
+    for (unsigned i = 0; i < 4; ++i) p[i] = static_cast<byte>(dungeon_id >> (8u * i));
+    p[4] = difficulty;
+    p[7] = maze_index;
+    p[8] = boss_x;
+    p[9] = boss_y;
+    p[10] = 0xff;
+    p[11] = 0xff;
+    p[16] = 0x0c;
+    p[17] = 0x00;
+    p[19] = 0xff;
+    p[20] = 0xff;
+    p[21] = 0xff;
+    p[22] = 0xff;
+    p[30] = 0xff;
+    return p;
+}
+
+struct SpawnedMonster {
+    std::uint16_t runtime_id{};
+    std::uint32_t source_index{};
+    std::uint32_t template_id{};
+    byte level{1};
+    byte rank{};
+    std::uint32_t team{100};
+    bool dead{};
+};
+
+inline void write_start_map_prefix(Bytes& out, byte x, byte y, std::uint32_t seed) {
+    detail::put_u8(out, x);
+    detail::put_u8(out, y);
+    detail::put_u8(out, 0); // variant
+    detail::put_u32(out, seed);
+    detail::put_u8(out, 0); // at7
+    detail::put_u8(out, 0); // at8
+    detail::put_u32(out, 0xffffffffu); // at9
+    for (int i = 0; i < 18; ++i) {
+        detail::put_u8(out, (i >= 4 && i < 12) ? byte{0xff} : byte{0});
+    }
+}
+
+// NOTI 29 (START_MAP, 0x53A7920): fresh room (room_mode=1)
+inline Bytes encode_start_map_fresh(byte x, byte y, std::uint32_t seed, std::uint32_t map_id,
+                                    std::span<const SpawnedMonster> monsters) {
+    if (monsters.size() > 255u) throw std::runtime_error("too many room monsters");
+    Bytes out;
+    out.reserve(41 + monsters.size() * 22);
+    write_start_map_prefix(out, x, y, seed);
+    detail::put_u8(out, 1); // room_mode=1 (fresh)
+    detail::put_u32(out, map_id);
+    detail::put_u8(out, static_cast<byte>(monsters.size()));
+    for (const auto& m : monsters) {
+        detail::put_u16(out, 0);
+        detail::put_u32(out, m.source_index);
+        detail::put_u16(out, m.runtime_id);
+        detail::put_u32(out, m.template_id);
+        detail::put_u8(out, m.level);
+        detail::put_u8(out, m.rank);
+        detail::put_u8(out, 0);
+        detail::put_u8(out, 0);
+        detail::put_u8(out, 0xff); // -1
+        detail::put_u32(out, m.team);
+        detail::put_u8(out, 0); // can_pass
+    }
+    detail::put_u8(out, 0); // extra APC count
+    detail::put_u8(out, 0); // ancillary flag
+    detail::put_u8(out, 0); // extra group count
+    detail::put_u8(out, 0xff); // solo sentinel
+    return out;
+}
+
+// NOTI 29 (START_MAP, 0x53A8110..0x53A87EC): revisit room (room_mode=0)
+inline Bytes encode_start_map_revisit(byte x, byte y, std::uint32_t seed) {
+    Bytes out;
+    out.reserve(34);
+    write_start_map_prefix(out, x, y, seed);
+    detail::put_u8(out, 0); // room_mode=0 (revisit cached CMap)
+    detail::put_u8(out, 0); // extra group count (0x53A8721)
+    detail::put_u8(out, 0xff); // solo sentinel
+    return out;
+}
+
+// CMD 39 (MONSTER_DIE): len >= 64 && len % 8 == 0, u32 entity_id at offset 0
+inline std::optional<std::uint16_t> decode_monster_death(std::span<const byte> body) {
+    if (body.size() < 64 || (body.size() % 8) != 0) return std::nullopt;
+    const auto id = detail::u32(body, 0);
+    if (id == 0 || id > 0xffffu) return std::nullopt;
+    return static_cast<std::uint16_t>(id);
+}
+
+// CMD 45 (MOVE_MAP): target (x, y) at bytes 0, 1
+inline std::optional<std::pair<byte, byte>> decode_move_map(std::span<const byte> body) {
+    if (body.size() < 2) return std::nullopt;
+    return std::make_pair(body[0], body[1]);
+}
+
+enum class RunPhase {
+    Selecting,
+    AwaitingLoad,
+    InRoom,
+    ClearEnabled,
+    Cleared
+};
+
+struct ActiveRun {
+    std::uint32_t dungeon_id{};
+    byte difficulty{};
+    byte maze_index{};
+    byte basis_level{1};
+    byte cur_x{};
+    byte cur_y{};
+    std::uint32_t seed{};
+    std::uint16_t next_entity_id{4096};
+    bool entered_state_sent{};
+    bool clear_enabled{};
+    bool cleared{};
+    RunPhase phase{RunPhase::Selecting};
+    std::unordered_set<std::uint16_t> visited_rooms;
+    std::vector<SpawnedMonster> room_spawns;
+    std::unordered_set<std::uint16_t> dynamic_dead;
+
+    static std::uint16_t room_key(byte x, byte y) noexcept {
+        return static_cast<std::uint16_t>((static_cast<unsigned>(x) << 8) | static_cast<unsigned>(y));
+    }
+};
+
+} // namespace dfo115::native_dungeon

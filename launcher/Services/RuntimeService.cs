@@ -331,6 +331,11 @@ public sealed class RuntimeService
                 throw new InvalidOperationException($"115US 原生服务未能监听端口 {cfg.LaunchArgs.ChannelServerPort}，请检查服务控制台日志");
         }
 
+        if (ngs.HighDpi)
+        {
+            EnsureHighDpiCompat(dfoExe);
+        }
+
         var argStr = BuildLaunchArguments(cfg.LaunchArgs, cfg.GraphicsApi);
         var psi = new ProcessStartInfo
         {
@@ -627,5 +632,25 @@ public sealed class RuntimeService
             throw new InvalidOperationException($"脚本退出码 {proc.ExitCode}\n{sb}");
 
         return sb.ToString();
+    }
+
+    private void EnsureHighDpiCompat(string dfoExePath)
+    {
+        try
+        {
+            const string keyPath = @"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(keyPath);
+            if (key == null) return;
+            var current = (key.GetValue(dfoExePath) as string)?.Trim() ?? "";
+            if (current.Contains("HIGHDPIAWARE", StringComparison.OrdinalIgnoreCase))
+                return;
+            var next = string.IsNullOrEmpty(current) ? "~ HIGHDPIAWARE" : $"{current} HIGHDPIAWARE";
+            key.SetValue(dfoExePath, next, Microsoft.Win32.RegistryValueKind.String);
+            EmitLog("DPI", $"已写入高 DPI 兼容标记: {dfoExePath} -> {next}");
+        }
+        catch (Exception ex)
+        {
+            EmitLog("DPI-WARN", $"写入 HIGHDPIAWARE 注册表失败（不影响启动）: {ex.Message}");
+        }
     }
 }

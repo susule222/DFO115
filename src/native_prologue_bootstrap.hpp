@@ -1,7 +1,7 @@
 #pragma once
 // 2.38.8.22 original readers. Offline layout builders only: scalar semantics
 // and original-client admission must be verified before wiring any live send.
-#include "native_prologue_layout.hpp"
+#include "native_replay_profile.hpp"
 #include <vector>
 
 namespace dfo115::native_prologue::bootstrap {
@@ -84,19 +84,6 @@ template<std::size_t N> struct FreshRoomFields {
 };
 using FirstRoomFields=FreshRoomFields<3>;
 inline constexpr std::size_t monster_width=22, first_room_width=41+3*monster_width;
-// Source order: evidence/pvf-native-prologue-room-5312{7,8,9}.json and
-// 53130.json. The two APCs of 53129 are not monster ordinals, and scripted
-// objects of 53130 are not evidence for granting a dungeon clear.
-inline constexpr std::array<std::uint32_t,3> m27{62969,62969,62969},m28{62965,62965,62970};
-inline constexpr std::array<std::uint32_t,5> m29{62969,62969,62969,62972,62972},m30{62971,62965,62966,62967,62968};
-inline constexpr std::array<std::span<const std::uint32_t>,4> rosters{m27,m28,m29,m30};
-static_assert(rosters.size()==rooms.size());
-inline std::uint16_t first_uid(byte x){
-    if(x>=rosters.size())throw std::runtime_error("unknown replay room");
-    std::size_t total=0;
-    for(std::size_t i=0;i<x;++i)total+=rosters[i].size();
-    return static_cast<std::uint16_t>(total);
-}
 template<std::size_t N>
 inline std::array<byte,41+N*monster_width> solo_map_fields(const FreshRoomFields<N>& s,byte x){
     if(x>=rosters.size()||N!=rosters[x].size())throw std::runtime_error("unknown prologue room profile");
@@ -113,7 +100,7 @@ inline std::array<byte,41+N*monster_width> solo_map_fields(const FreshRoomFields
         // Ordinal, template and level from the selected map; coordinates
         // come from the source ordinal on the client, not from a wire guess.
         w.u16(row.at0);w.u32(static_cast<std::uint32_t>(i));w.u16(row.runtime_id);
-        w.u32(rosters[x][i]);w.u8(1);w.u8(row.at13);w.u8(row.at14?1:0);w.u8(row.at15?1:0);
+        w.u32(rosters[x][i]);w.u8(spawn_level);w.u8(row.at13);w.u8(row.at14?1:0);w.u8(row.at15?1:0);
         w.u8(static_cast<byte>(row.at16));w.u32(row.at17);w.u8(row.at21?1:0);
     }
     w.u8(0);w.u8(s.ancillary_flag);w.u8(0);w.u8(0xff);
@@ -124,9 +111,14 @@ inline std::array<byte,first_room_width> first_room_fields(const FirstRoomFields
 }
 // Original NOTI3 reads count, then actor u16 and state u8. Unlike a town
 // roster slot, actor is the same scene key used by both NOTI2 records.
+// State 4 enters dungeon mode; state 0 restores town mode (0x145403589).
 inline std::array<byte,4> solo_dungeon_state(std::int64_t actor){
     if(actor<=0||actor>=65535)throw std::runtime_error("invalid replay actor");
     return {1,static_cast<byte>(actor),static_cast<byte>(actor>>8),4};
+}
+inline std::array<byte,4> solo_town_state(std::int64_t actor){
+    if(actor<=0||actor>=65535)throw std::runtime_error("invalid replay actor");
+    return {1,static_cast<byte>(actor),static_cast<byte>(actor>>8),0};
 }
 inline bool next_right_step(byte current,std::span<const byte> body){
     // 2.38.8.22 sendMoveMapPacket: x,y, 2 DWORDs, special direction flag,

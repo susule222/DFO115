@@ -200,7 +200,7 @@
             <div class="sub-tabs" id="gmSubTabs">
               <button class="sub-tab active" data-sub="gm-items">物品发放与筛选</button>
               <button class="sub-tab" data-sub="gm-avatar">时装动态预览</button>
-              <button class="sub-tab" data-sub="gm-roles">角色与传送</button>
+              <button class="sub-tab" data-sub="gm-roles">角色属性与任务</button>
               <button class="sub-tab" data-sub="gm-accounts">账号与选项</button>
               <button class="sub-tab" data-sub="gm-backups">备份与调试</button>
             </div>
@@ -454,15 +454,177 @@
               </div>
             </div>
 
-            <!-- SUB 3: CHARACTERS & TELEPORT -->
+            <!-- SUB 3: CHARACTER ATTRIBUTES, LEVEL, JOB, CURRENCY, QUESTS & TELEPORT -->
             <div class="sub-panel" id="gm-roles">
               <div class="section-toolbar">
-                <h3>角色列表与城镇状态</h3>
+                <h3>角色列表与属性总览</h3>
                 <button class="btn-gold btn-sm-h" id="btnOpenNewRoleModal">+ 新建角色</button>
               </div>
               <div class="role-card-grid" id="gmRoleCards"></div>
 
+              <!-- Profile: Level / Job / Adv / Awakening / Gold / Cera / Fame / SP / TP / Fatigue -->
+              <div class="card mt-12">
+                <div class="card-head-row">
+                  <h3>等级、转职与货币</h3>
+                  <span class="badge info" id="gmProfRoleBadge">--</span>
+                </div>
+                <div class="form-grid-3 mt-8">
+                  <div>
+                    <label>基础职业 (Job)</label>
+                    <select id="gmProfJob"></select>
+                  </div>
+                  <div>
+                    <label>转职分支 (Adv)</label>
+                    <select id="gmProfAdv"></select>
+                  </div>
+                  <div>
+                    <label>觉醒阶段 (Awakening)</label>
+                    <select id="gmProfAwak">
+                      <option value="0">未觉醒</option>
+                      <option value="1">一次觉醒</option>
+                      <option value="2">二次觉醒</option>
+                      <option value="3">三次觉醒 (真觉醒)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-grid-3 mt-8">
+                  <div>
+                    <label>等级 (1–115)</label>
+                    <input type="number" id="gmProfLevel" min="1" max="115" value="1" />
+                    <div class="mini-preset-row">
+                      <button class="chip" data-set-lvl="15">15一转</button>
+                      <button class="chip" data-set-lvl="50">50一觉</button>
+                      <button class="chip" data-set-lvl="75">75二觉</button>
+                      <button class="chip" data-set-lvl="100">100三觉</button>
+                      <button class="chip" data-set-lvl="115">115满级</button>
+                    </div>
+                  </div>
+                  <div>
+                    <label>经验值 (EXP)</label>
+                    <input type="number" id="gmProfExp" min="0" value="0" />
+                  </div>
+                  <div>
+                    <label>名望值 (Fame)</label>
+                    <input type="number" id="gmProfFame" min="0" value="0" />
+                  </div>
+                </div>
+
+                <div class="form-grid-2 mt-8">
+                  <div>
+                    <label>金币 (Gold)</label>
+                    <input type="number" id="gmProfGold" min="0" max="4294967295" value="100000" />
+                    <div class="mini-preset-row">
+                      <button class="chip" data-add-gold="1000000">+100万</button>
+                      <button class="chip" data-add-gold="100000000">+1亿</button>
+                      <button class="chip" data-set-gold="4000000000">40亿</button>
+                    </div>
+                  </div>
+                  <div>
+                    <label>点券 (Cera / Cash)</label>
+                    <input type="number" id="gmProfCera" min="0" max="4294967295" value="0" />
+                    <div class="mini-preset-row">
+                      <button class="chip" data-add-cera="10000">+1万</button>
+                      <button class="chip" data-add-cera="100000">+10万</button>
+                      <button class="chip" data-add-cera="1000000">+100万</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-grid-4 mt-8">
+                  <div><label>SP 点数</label><input type="number" id="gmProfSp" min="0" max="65535" value="0" /></div>
+                  <div><label>TP 点数</label><input type="number" id="gmProfTp" min="0" max="65535" value="0" /></div>
+                  <div><label>疲劳已用</label><input type="number" id="gmProfFatUsed" min="0" max="65535" value="0" /></div>
+                  <div><label>疲劳上限</label><input type="number" id="gmProfFatMax" min="0" max="65535" value="156" /></div>
+                </div>
+
+                <div class="btn-row mt-12">
+                  <button class="btn-gold" id="btnGmSaveProfile">保存角色成长与货币</button>
+                  <button class="btn-secondary btn-sm-h" id="btnGmFullFatigue">回满疲劳</button>
+                  <button class="btn-secondary btn-sm-h" id="btnGmMaxSpTp">一键满 SP/TP</button>
+                </div>
+              </div>
+
+              <!-- Custom Stats & HP/MP -->
+              <div class="card mt-12">
+                <div class="card-head-row">
+                  <div class="inline-check-title">
+                    <h3>自定义角色属性与 HP/MP</h3>
+                    <label class="switch" title="开启后进城将按此处数值覆盖角色面板">
+                      <input type="checkbox" id="gmStatsEnabled" /><i></i>
+                    </label>
+                    <span class="sub-text">进城生效</span>
+                  </div>
+                  <div class="btn-row">
+                    <button class="chip" data-stat-preset="default">默认Lv.1</button>
+                    <button class="chip" data-stat-preset="max">满级常规</button>
+                    <button class="chip" data-stat-preset="god">超级测试</button>
+                  </div>
+                </div>
+
+                <div class="form-grid-4 mt-8">
+                  <div><label>HP 上限</label><input type="number" id="gmStHpMax" value="5200" /></div>
+                  <div><label>MP 上限</label><input type="number" id="gmStMpMax" value="4800" /></div>
+                  <div><label>当前 HP (Vitals)</label><input type="number" id="gmVHp" value="5200" /></div>
+                  <div><label>当前 MP (Vitals)</label><input type="number" id="gmVMp" value="4800" /></div>
+                </div>
+                <div class="form-grid-4 mt-8">
+                  <div><label>力量 (STR)</label><input type="number" id="gmStStr" value="1015" /></div>
+                  <div><label>智力 (INT)</label><input type="number" id="gmStInt" value="1015" /></div>
+                  <div><label>体力 (VIT)</label><input type="number" id="gmStVit" value="985" /></div>
+                  <div><label>精神 (SPR)</label><input type="number" id="gmStSpr" value="985" /></div>
+                </div>
+                <div class="form-grid-4 mt-8">
+                  <div><label>火属强</label><input type="number" id="gmStFire" value="0" /></div>
+                  <div><label>冰属强</label><input type="number" id="gmStWater" value="0" /></div>
+                  <div><label>光属强</label><input type="number" id="gmStLight" value="200" /></div>
+                  <div><label>暗属强</label><input type="number" id="gmStDark" value="-200" /></div>
+                </div>
+                <div class="form-grid-4 mt-8">
+                  <div><label>移速 (wire)</label><input type="number" id="gmStMove" value="8500" /></div>
+                  <div><label>攻速 (wire)</label><input type="number" id="gmStAtk" value="8500" /></div>
+                  <div><label>施放 (wire)</label><input type="number" id="gmStCast" value="7000" /></div>
+                  <div><label>负重上限</label><input type="number" id="gmStInv" value="480000" /></div>
+                </div>
+                <div class="form-grid-2 mt-8">
+                  <div><label>硬直 (Hit Recovery)</label><input type="number" id="gmStHr" value="6000" /></div>
+                  <div><label>跳跃 (Jump Power)</label><input type="number" id="gmStJump" value="4300" /></div>
+                </div>
+                <div class="btn-row mt-12">
+                  <button class="btn-gold" id="btnGmSaveStats">保存属性与 HP/MP</button>
+                  <button class="btn-gold-outline btn-sm-h" id="btnGmSaveVitals">仅保存 HP/MP</button>
+                </div>
+                <!-- Hidden mirrors for legacy vitals sync -->
+                <input type="hidden" id="gmVHpMax" value="5200" />
+                <input type="hidden" id="gmVMpMax" value="4800" />
+              </div>
+
+              <!-- Quests & Teleport -->
               <div class="grid-2 mt-12">
+                <div class="card">
+                  <div class="card-head-row">
+                    <h3>任务完成与管理</h3>
+                    <label class="inline-check"><input type="checkbox" id="gmQuestGrantRewards" checked /> 发放奖励</label>
+                  </div>
+                  <div class="btn-row mt-8">
+                    <button class="btn-gold btn-sm-h" id="btnGmFinishActiveQuests">一键完成进行中</button>
+                    <button class="btn-gold-outline btn-sm-h" id="btnGmFinishAllQuests">一键完成全部主线</button>
+                    <button class="btn-secondary btn-sm-h" id="btnGmSkipAllTut">跳过新手引导</button>
+                  </div>
+                  <div class="quest-custom-row mt-8">
+                    <input type="number" id="gmQuestCustomId" min="1" max="65534" placeholder="自定义任务ID (如 3145)" />
+                    <button class="btn-sm" id="btnGmQuestAcceptCustom">接取</button>
+                    <button class="btn-gold btn-sm-h" id="btnGmQuestFinishCustom">完成</button>
+                    <button class="btn-sm" id="btnGmQuestResetCustom">重置</button>
+                  </div>
+                  <div class="table-wrap mt-8">
+                    <table class="data-table">
+                      <thead><tr><th>ID</th><th>任务名称</th><th>奖励</th><th>状态</th><th>操作</th></tr></thead>
+                      <tbody id="gmQuestsTbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+
                 <div class="card">
                   <h3>快捷城镇传送</h3>
                   <p class="sub-text">目标角色：<strong id="gmTpRoleName">--</strong></p>
@@ -479,20 +641,6 @@
                   </div>
                   <div class="btn-row mt-12">
                     <button class="btn-gold" id="btnGmTeleport">执行传送</button>
-                  </div>
-                </div>
-
-                <div class="card">
-                  <h3>生命值 / 魔法值 (Schema 8+)</h3>
-                  <p class="sub-text">编辑当前选中角色的 HP / MP 上限与当前值。</p>
-                  <div class="form-grid-2 mt-12">
-                    <div><label>当前 HP</label><input type="number" id="gmVHp" value="1310" /></div>
-                    <div><label>最大 HP</label><input type="number" id="gmVHpMax" value="1310" /></div>
-                    <div><label>当前 MP</label><input type="number" id="gmVMp" value="1179" /></div>
-                    <div><label>最大 MP</label><input type="number" id="gmVMpMax" value="1179" /></div>
-                  </div>
-                  <div class="btn-row mt-12">
-                    <button class="btn-gold-outline" id="btnGmSaveVitals">保存 HP / MP</button>
                   </div>
                 </div>
               </div>

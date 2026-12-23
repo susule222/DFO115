@@ -57,6 +57,7 @@ struct Entry {
     std::array<std::uint8_t, 2> context{1, 1};
     std::uint64_t experience{};
     Stats stats{};
+    std::uint32_t fame{};
 };
 inline std::vector<std::uint8_t> actor_addition(const Entry& s) {
     if (s.actor == 0 || s.actor == 0xffff) throw std::invalid_argument("invalid stats actor");
@@ -64,7 +65,9 @@ inline std::vector<std::uint8_t> actor_addition(const Entry& s) {
     std::vector<std::uint8_t> p; p.reserve(509);
     p.push_back(1); detail::u16(p, 1); // mode and row count,14572a9c4..a9cd
     p.insert(p.end(), s.context.begin(), s.context.end());
-    detail::zeros(p, 250); // 14572fe12 raw prefix
+    detail::zeros(p, 19); // 0x00..0x12 of 250B raw prefix (base 0x14e8d2fa0)
+    detail::u32(p, s.fame); // +0x13 (0x14e8d2fb3) -> 0x145ffdb90(actor, fame)
+    detail::zeros(p, 227); // 0x17..0xF9 (19 + 4 + 227 == 250 bytes)
     detail::u16(p, s.actor);
     detail::u32(p, static_cast<std::uint32_t>(s.experience));
     detail::u32(p, static_cast<std::uint32_t>(s.experience >> 32));

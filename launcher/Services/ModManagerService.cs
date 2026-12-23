@@ -640,6 +640,7 @@ public sealed class ModManagerService
                 case "net_isolate": cfg.NetIsolate = v == "1"; break;
                 case "fast_channel_select": cfg.FastChannelSelect = v == "1"; break;
                 case "ime_fix": cfg.ImeFix = v == "1"; break;
+                case "high_dpi": cfg.HighDpi = v != "0"; break;
                 case "plugins_enabled": cfg.PluginsEnabled = v == "1"; break;
                 case "plugins_dir": cfg.PluginsDir = v; break;
             }
@@ -669,6 +670,7 @@ public sealed class ModManagerService
             ["net_isolate"] = input.NetIsolate ? "1" : "0",
             ["fast_channel_select"] = input.FastChannelSelect ? "1" : "0",
             ["ime_fix"] = input.ImeFix ? "1" : "0",
+            ["high_dpi"] = input.HighDpi ? "1" : "0",
             ["plugins_enabled"] = input.PluginsEnabled ? "1" : "0",
             ["plugins_dir"] = string.IsNullOrWhiteSpace(input.PluginsDir) ? "plugins" : input.PluginsDir.Trim()
         };
@@ -737,6 +739,7 @@ public sealed class ModManagerService
                 NetIsolate = true,
                 FastChannelSelect = true,
                 ImeFix = true,
+                HighDpi = true,
                 PluginsEnabled = true,
                 PluginsDir = "plugins"
             });
