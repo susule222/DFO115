@@ -27,7 +27,7 @@ Bytes precheck(std::string_view n) { Bytes p; name(p, n); p.push_back(0); return
 Bytes login(std::string_view n, std::string_view pw) { Bytes p; name(p, n); name(p, pw); p.resize(p.size() + 28); return p; }
 Bytes select_slot(unsigned slot) { Bytes p; u32(p, slot); return p; }
 gr::Frame make_req(std::span<const byte> seed, std::uint16_t id, std::uint16_t seq, std::span<const byte> plain) {
-    if (id == 475) {
+    if (plain.empty() && (id == 475 || id == 132 || id == 42 || id == 69 || id == 70)) {
         Bytes raw(13, 0);
         raw[0] = 1;
         raw[1] = static_cast<byte>(id);
@@ -128,6 +128,69 @@ int main() {
 
             const auto rev = nd::encode_start_map_revisit(0, 1, 7u);
             require(rev.size() == 34 && rev[31] == 0 && rev[32] == 0 && rev[33] == 0xff, "NOTI 29 revisit size & mode");
+
+            // Settlement & reward codecs (2.38.8.22 verified layouts)
+            const auto n115 = nd::encode_boss_check_confirmed(4124u);
+            require(n115.size() == 4 && n115[0] == 1 && n115[1] == 1 &&
+                    gr::detail::u16le(std::span<const byte>(n115).subspan(2, 2)) == 4124u, "NOTI 115 layout");
+
+            const auto n34 = nd::encode_play_result_notice(7u, 0, 3, 12345u, 11111u, true, true);
+            require(n34.size() == 31 && n34[0] == 0 && n34[6] == 3 && n34[7] == 1 && n34[8] == 1, "NOTI 34 size & header");
+            require(gr::detail::u16le(std::span<const byte>(n34).subspan(9, 2)) == 7u, "NOTI 34 actor");
+            require(gr::detail::u32le(std::span<const byte>(n34).subspan(1, 4)) == 12345u, "NOTI 34 elapsed");
+            require(gr::detail::u32le(std::span<const byte>(n34).subspan(11, 4)) == 11111u, "NOTI 34 best");
+            require(gr::detail::u32le(std::span<const byte>(n34).subspan(15, 4)) == 0u, "NOTI 34 improved flag");
+            require(gr::detail::u32le(std::span<const byte>(n34).subspan(27, 4)) == 0xffffffffu, "NOTI 34 tail sentinel");
+
+            const auto n35_empty = nd::encode_clear_reward_281(150u, 50u, 190u);
+            require(n35_empty.size() == 281, "NOTI 35 empty card size == 281");
+            require(gr::detail::u32le(std::span<const byte>(n35_empty).subspan(0, 4)) == 150u, "NOTI 35 base exp");
+            require(gr::detail::u32le(std::span<const byte>(n35_empty).subspan(4, 4)) == 50u, "NOTI 35 score exp");
+            require(n35_empty[167] == 1, "NOTI 35 window flag");
+            require(gr::detail::u32le(std::span<const byte>(n35_empty).subspan(169, 4)) == 190u, "NOTI 35 monster exp");
+            require(gr::detail::u32le(std::span<const byte>(n35_empty).subspan(265, 4)) == 0xffffffffu, "NOTI 35 sentinel 265");
+            require(gr::detail::u32le(std::span<const byte>(n35_empty).subspan(277, 4)) == 0xffffffffu, "NOTI 35 sentinel 277");
+
+            nd::ClearRewardState cr{};
+            cr.base_exp = 150u;
+            cr.score_exp = 50u;
+            cr.monster_exp = 190u;
+            cr.cards[0].push_back({0u, 600u, {}});
+            const auto n35_card = nd::encode_clear_reward(cr);
+            require(n35_card.size() == 310, "NOTI 35 with 1 card size == 310");
+            require(n35_card[131] == 1, "NOTI 35 group 0 slot 0 count");
+            require(gr::detail::u32le(std::span<const byte>(n35_card).subspan(132, 4)) == 0u, "NOTI 35 card tpl");
+            require(gr::detail::u32le(std::span<const byte>(n35_card).subspan(136, 4)) == 600u, "NOTI 35 card gold");
+            require(n35_card[167 + 29] == 1, "NOTI 35 shifted window flag");
+            require(gr::detail::u32le(std::span<const byte>(n35_card).subspan(169 + 29, 4)) == 190u, "NOTI 35 shifted monster exp");
+            require(gr::detail::u32le(std::span<const byte>(n35_card).subspan(265 + 29, 4)) == 0xffffffffu, "NOTI 35 shifted sentinel 265");
+            require(gr::detail::u32le(std::span<const byte>(n35_card).subspan(277 + 29, 4)) == 0xffffffffu, "NOTI 35 shifted sentinel 277");
+
+            const auto a70 = nd::encode_card_layout_ack();
+            require(a70.size() == 17 && a70[0] == 1 && gr::detail::u16le(std::span<const byte>(a70).subspan(1, 2)) == 1u, "ACK 70 layout");
+            const auto a71 = nd::encode_card_selected(2, -1);
+            require(a71.size() == 33 && a71[0] == 1 && a71[1 + 2 * 4] == 0 && a71[1] == 0xff, "ACK 71 layout");
+            const auto a72 = nd::encode_settlement_exit_ack(1, 2);
+            require(a72.size() == 3 && a72[0] == 1 && a72[1] == 1 && a72[2] == 2, "ACK 72 layout");
+            const auto n14 = nd::encode_gold_inventory_update(123456u);
+            require(n14.size() == 184 && n14[0] == 0 && n14[1] == 1 && n14[2] == 0, "NOTI 14 header");
+            require(gr::detail::u32le(std::span<const byte>(n14).subspan(9, 4)) == 123456u, "NOTI 14 gold value");
+
+            // Decoders
+            Bytes bc_in(16, 0); bc_in[0] = 5; bc_in[2] = 0x1c; bc_in[3] = 0x10;
+            const auto bc_dec = nd::decode_boss_check(bc_in);
+            require(bc_dec && bc_dec->actor == 5 && bc_dec->target == 4124u, "decode CMD 117");
+            Bytes pr_in(128, 0); pr_in[3] = 1; pr_in[4] = 5; pr_in[10] = 7;
+            const auto pr_dec = nd::decode_play_result(pr_in);
+            require(pr_dec && pr_dec->parsed_solo && pr_dec->actor == 5 && pr_dec->rank_point == 7, "decode CMD 46 solo");
+            const auto pr_zero = nd::decode_play_result(Bytes(128, 0));
+            require(pr_zero && !pr_zero->parsed_solo, "decode CMD 46 zero fallback");
+            Bytes cp_in(8, 0); cp_in[0] = 0; cp_in[1] = 3;
+            const auto cp_dec = nd::decode_card_selection(cp_in);
+            require(cp_dec && cp_dec->side == 0 && cp_dec->index == 3, "decode CMD 71");
+            Bytes se_in(16, 0); se_in[0] = 1; se_in[1] = 0; se_in[2] = 1;
+            const auto se_dec = nd::decode_settlement_exit(se_in);
+            require(se_dec && se_dec->state == 1 && se_dec->option == 0, "decode CMD 72");
         }
 
         // 2. Test catalog load from real exported TSV + built-in fallback
@@ -149,6 +212,19 @@ int main() {
             require(cat->find_dungeon(7115u) != nullptr, "builtin 7115 present");
         }
 
+        // Load real 115US quest catalog if available
+        auto qcat = std::make_shared<dfo115::native_quest::Catalog>();
+        const std::filesystem::path qtsv("runtime/native/quests_115us.tsv");
+        const bool have_qtsv = std::filesystem::is_regular_file(qtsv);
+        if (have_qtsv) {
+            require(qcat->load_from_file(qtsv), "load quests_115us.tsv");
+            require(qcat->size() >= 1000, "real quest catalog size");
+            const auto* q3145 = qcat->find(3145u);
+            require(q3145 != nullptr && q3145->type == "[clear map]" && q3145->min_level == 1, "Q3145 real PVF def");
+            require(dfo115::native_quest::initial_remaining(*q3145) == 1u, "Q3145 initial remaining == 1");
+            require(qcat->job_eligible(*q3145, 0), "Q3145 job eligible for slayer");
+        }
+
         // 3. End-to-end NativeSession full_systems_enabled dungeon lifecycle
         const auto db_path = std::filesystem::temp_directory_path() / "dfo115_dungeon_selftest.sqlite";
         std::error_code ec;
@@ -167,14 +243,16 @@ int main() {
         for (std::size_t i = 0; i < seed.size(); ++i) seed[i] = static_cast<byte>((i % 127) + 1);
 
         std::vector<Bytes> sent;
+        std::vector<std::string> events;
         ns::Scenario sc{38, 0, 561, 234, {{10, 196, 2670, 142}}};
         sc.skill_tree_enabled = true;
         sc.full_systems_enabled = true;
         sc.dungeon_catalog = cat;
+        if (have_qtsv) sc.quest_catalog = qcat;
 
         ns::NativeSession session(store, seed,
             [&](std::span<const byte> f) { sent.emplace_back(f.begin(), f.end()); },
-            [&](std::string_view) {},
+            [&](std::string_view ev) { events.emplace_back(ev); },
             sc);
 
         std::uint16_t seq = 0;
@@ -185,15 +263,53 @@ int main() {
         const auto mark_entry = sent.size();
         require(session.complete_entry(), "complete_entry");
         require(has_pkt(sent, mark_entry, 0, 5), "NOTI 5 emitted on entry");
+        require(has_pkt(sent, mark_entry, 0, 291), "NOTI 291 emitted on entry");
 
-        // Gate open -> Close (CMD 17)
+        // Test CMD 585 isolation (must NOT record seen cinematic)
+        {
+            Bytes c585(16, 0);
+            c585[0] = 131;
+            require(session.receive(make_req(seed, 585, seq++, c585)), "CMD 585 observed");
+            const auto seen = store.load_seen_cinematics(acc);
+            require(std::find(seen.begin(), seen.end(), 131u) == seen.end(), "CMD 585 must NOT write seen_cinematics");
+        }
+
+        // Test real quest 3145 non-auto-complete (accept -> premature submit refused)
         auto mark = sent.size();
+        if (have_qtsv) {
+            mark = sent.size();
+            Bytes q31(8, 0); q31[0] = 31; q31[2] = 0x49; q31[3] = 0x0c; // 3145 = 0x0c49
+            require(session.receive(make_req(seed, 31, seq++, q31)), "CMD 31 accept 3145");
+            const auto ack31 = find_pkt_plain(seed, sent, mark, 1, 31);
+            require(ack31[0] == 1 && gr::detail::u32le(std::span<const byte>(ack31).subspan(3, 4)) == 1u, "ACK 31 remaining==1");
+            require(has_pkt(sent, mark, 0, 291), "NOTI 291 emitted on accept");
+
+            mark = sent.size();
+            Bytes q34(8, 0); q34[0] = 34; q34[2] = 0x49; q34[3] = 0x0c;
+            require(session.receive(make_req(seed, 34, seq++, q34)), "CMD 34 premature 3145");
+            const auto ack34_ref = find_pkt_plain(seed, sent, mark, 1, 34);
+            require(ack34_ref[0] == 0, "ACK 34 must REFUSE incomplete quest 3145");
+        }
+
+        // Gate open -> Close via CMD 132 (what live DFO 115US sends on dungeon select 返回城镇)
+        mark = sent.size();
         require(session.receive(make_req(seed, 15, seq++, Bytes(4, 0))), "CMD 15 open 1");
         require(has_pkt(sent, mark, 0, 5) && has_pkt(sent, mark, 1, 15) && has_pkt(sent, mark, 0, 27), "NOTI 5 + ACK 15 + NOTI 27");
 
         mark = sent.size();
+        require(session.receive(make_req(seed, 132, seq++, Bytes{})), "CMD 132 exit select");
+        require(has_pkt(sent, mark, 0, 132) && has_pkt(sent, mark, 0, 3) && has_pkt(sent, mark, 0, 23) && has_pkt(sent, mark, 0, 24),
+                "NOTI 132 + NOTI 3 + NOTI 23 + NOTI 24");
+        require(find_pkt_plain(seed, sent, mark, 0, 132)[0] == 0, "NOTI 132 byte0 == 0");
+        require(find_pkt_plain(seed, sent, mark, 0, 3)[3] == 0, "NOTI 3 town state == 0");
+
+        // Gate open -> Close via CMD 17 (legacy)
+        mark = sent.size();
+        require(session.receive(make_req(seed, 15, seq++, Bytes(4, 0))), "CMD 15 open 1b");
+        mark = sent.size();
         require(session.receive(make_req(seed, 17, seq++, Bytes{})), "CMD 17 exit select");
-        require(has_pkt(sent, mark, 1, 17) && has_pkt(sent, mark, 0, 132), "ACK 17 + NOTI 132");
+        require(has_pkt(sent, mark, 1, 17) && has_pkt(sent, mark, 0, 132) && has_pkt(sent, mark, 0, 23) && has_pkt(sent, mark, 0, 24),
+                "ACK 17 + NOTI 132 + NOTI 23 + NOTI 24");
 
         // Gate open again -> Enter dungeon (CMD 16)
         const std::uint32_t dgn_id = cat->find_dungeon(3u) ? 3u : 7115u;
@@ -263,24 +379,104 @@ int main() {
         require(session.receive(make_req(seed, 37, seq++, Bytes(16, 0))), "CMD 37 load revisit");
         require(has_pkt(sent, mark, 1, 37) && has_pkt(sent, mark, 0, 30), "revisit load ok");
 
-        // Clear flow: CMD 475 -> CMD 46 -> CMD 42 -> CMD 36
-        mark = sent.size();
-        require(session.receive(make_req(seed, 475, seq++, Bytes{})), "CMD 475 clear enable");
-        require(has_pkt(sent, mark, 0, 31), "NOTI 31");
+        // Clear flow: CMD 283 (silent) -> CMD 117 boss check -> CMD 46 result -> CMD 69/70/71/72
+        {
+            const auto ev_mark = events.size();
+            require(session.receive(make_req(seed, 283, seq++, Bytes(16, 0))), "CMD 283 silent");
+            for (std::size_t i = ev_mark; i < events.size(); ++i) {
+                require(events[i].find("post_login_unhandled") == std::string::npos &&
+                        events[i].find("system_query_observed") == std::string::npos &&
+                        events[i].find("post_login_verified") == std::string::npos,
+                        "CMD 283 must be silently absorbed");
+            }
+        }
+
+        const auto roles = store.roles(acc);
+        require(!roles.empty(), "role exists");
+        const auto role_id = roles.front().id;
+        const auto gold_before = store.load_character_profile(acc, role_id).gold;
 
         mark = sent.size();
-        require(session.receive(make_req(seed, 46, seq++, Bytes(128, 0))), "CMD 46 result");
-        require(has_pkt(sent, mark, 0, 37) && has_pkt(sent, mark, 0, 5), "NOTI 37 + NOTI 5 clear update");
+        Bytes bc(12, 0); bc[0] = 1; bc[2] = 0x10; bc[3] = 0x10; // actor=1, target=4112
+        require(session.receive(make_req(seed, 117, seq++, bc)), "CMD 117 boss check");
+        require(has_pkt(sent, mark, 0, 115) && has_pkt(sent, mark, 0, 31), "NOTI 115 + NOTI 31");
+        const auto n115 = find_pkt_plain(seed, sent, mark, 0, 115);
+        require(n115[0] == 1 && n115[1] == 1 && n115[2] == 0x10 && n115[3] == 0x10, "NOTI 115 target");
 
-        // Test CMD 43 retry before returning to town
+        // Idempotent duplicate CMD 117
+        mark = sent.size();
+        require(session.receive(make_req(seed, 117, seq++, bc)), "CMD 117 duplicate");
+        require(!has_pkt(sent, mark, 0, 115) && !has_pkt(sent, mark, 0, 31), "CMD 117 duplicate must be idempotent");
+
+        mark = sent.size();
+        Bytes pr46(128, 0); pr46[3] = 1; pr46[4] = static_cast<byte>(role_id); pr46[10] = 4;
+        require(session.receive(make_req(seed, 46, seq++, pr46)), "CMD 46 result");
+        require(has_pkt(sent, mark, 0, 34) && has_pkt(sent, mark, 0, 37) && has_pkt(sent, mark, 0, 35) && has_pkt(sent, mark, 0, 5),
+                "NOTI 34 + NOTI 37 + NOTI 35 + NOTI 5");
+        const auto n34_live = find_pkt_plain(seed, sent, mark, 0, 34);
+        require(n34_live.size() >= 31 && n34_live[6] == 4 && n34_live[7] == 1, "NOTI 34 live rank & all_clear");
+        const auto n35_live = find_pkt_plain(seed, sent, mark, 0, 35);
+        require(n35_live.size() >= 310 && n35_live[131] == 1, "NOTI 35 live >= 310 bytes with gold card");
+        const auto expected_card_gold = gr::detail::u32le(std::span<const byte>(n35_live).subspan(136, 4));
+        require(expected_card_gold >= 600u, "NOTI 35 card gold positive");
+
+        mark = sent.size();
+        require(session.receive(make_req(seed, 69, seq++, Bytes{})), "CMD 69 card scroll");
+        require(has_pkt(sent, mark, 1, 69), "ACK 69");
+
+        mark = sent.size();
+        require(session.receive(make_req(seed, 70, seq++, Bytes{})), "CMD 70 card layout");
+        require(has_pkt(sent, mark, 1, 70) && find_pkt_plain(seed, sent, mark, 1, 70).size() >= 17, "ACK 70 >= 17 bytes");
+
+        mark = sent.size();
+        Bytes cp(8, 0); cp[0] = 0; cp[1] = 2;
+        require(session.receive(make_req(seed, 71, seq++, cp)), "CMD 71 card pick");
+        require(has_pkt(sent, mark, 0, 14) && has_pkt(sent, mark, 1, 71), "NOTI 14 + ACK 71");
+        require(find_pkt_plain(seed, sent, mark, 1, 71).size() >= 33, "ACK 71 >= 33 bytes");
+        const auto gold_after_pick = store.load_character_profile(acc, role_id).gold;
+        require(gold_after_pick == gold_before + expected_card_gold, "CMD 71 persisted card gold");
+
+        // Test CMD 72 focus only (state=2)
+        mark = sent.size();
+        Bytes s72_focus(8, 0); s72_focus[0] = 2; s72_focus[1] = 0; s72_focus[2] = 1;
+        require(session.receive(make_req(seed, 72, seq++, s72_focus)), "CMD 72 focus");
+        require(has_pkt(sent, mark, 1, 72) && !has_pkt(sent, mark, 0, 29) && !has_pkt(sent, mark, 0, 24), "CMD 72 focus emits ACK 72 only");
+
+        // Test CMD 72 retry (state=1, option=0)
+        mark = sent.size();
+        Bytes s72_retry(8, 0); s72_retry[0] = 1; s72_retry[1] = 0; s72_retry[2] = 1;
+        require(session.receive(make_req(seed, 72, seq++, s72_retry)), "CMD 72 retry");
+        require(has_pkt(sent, mark, 1, 72) && has_pkt(sent, mark, 0, 28) && has_pkt(sent, mark, 0, 29), "ACK 72 + NOTI 28 + NOTI 29");
+
+        // Clear second run WITHOUT picking card, verify CMD 72 option=2 auto-grants free card
+        mark = sent.size();
+        require(session.receive(make_req(seed, 117, seq++, bc)), "CMD 117 run 2");
+        require(has_pkt(sent, mark, 0, 115) && has_pkt(sent, mark, 0, 31), "NOTI 115 + NOTI 31 run 2");
+        mark = sent.size();
+        require(session.receive(make_req(seed, 46, seq++, Bytes(128, 0))), "CMD 46 run 2");
+        require(has_pkt(sent, mark, 0, 34) && has_pkt(sent, mark, 0, 35), "NOTI 34 + NOTI 35 run 2");
+
+        mark = sent.size();
+        Bytes s72(8, 0); s72[0] = 1; s72[1] = 2; s72[2] = 1;
+        require(session.receive(make_req(seed, 72, seq++, s72)), "CMD 72 exit town");
+        require(has_pkt(sent, mark, 0, 14) && has_pkt(sent, mark, 1, 71) && has_pkt(sent, mark, 1, 72) &&
+                has_pkt(sent, mark, 0, 3) && has_pkt(sent, mark, 0, 23) && has_pkt(sent, mark, 0, 24),
+                "auto-grant NOTI 14 + ACK 71 + ACK 72 + NOTI 3 + NOTI 23 + NOTI 24");
+        require(store.load_character_profile(acc, role_id).gold == gold_after_pick + expected_card_gold,
+                "CMD 72 auto-granted unclaimed free card gold");
+
+        // Re-enter and test CMD 43 retry + CMD 42 direct return to town
+        mark = sent.size();
+        require(session.receive(make_req(seed, 16, seq++, make_select_dungeon(dgn_id, 0))), "CMD 16 re-enter");
         mark = sent.size();
         require(session.receive(make_req(seed, 43, seq++, Bytes{})), "CMD 43 retry");
         require(has_pkt(sent, mark, 1, 43) && has_pkt(sent, mark, 0, 28) && has_pkt(sent, mark, 0, 29), "ACK 43 + NOTI 28 + NOTI 29");
 
-        // Return to town (CMD 42 -> CMD 36)
+        // Return to town (CMD 42 must directly emit ACK 42 + NOTI 3 + NOTI 23 + NOTI 24)
         mark = sent.size();
         require(session.receive(make_req(seed, 42, seq++, Bytes{})), "CMD 42 return town");
-        require(has_pkt(sent, mark, 1, 42) && has_pkt(sent, mark, 0, 3), "ACK 42 + NOTI 3");
+        require(has_pkt(sent, mark, 1, 42) && has_pkt(sent, mark, 0, 3) && has_pkt(sent, mark, 0, 23) && has_pkt(sent, mark, 0, 24),
+                "ACK 42 + NOTI 3 + NOTI 23 + NOTI 24");
         require(find_pkt_plain(seed, sent, mark, 0, 3)[3] == 0, "NOTI 3 restores town state 0");
 
         mark = sent.size();

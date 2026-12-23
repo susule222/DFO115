@@ -398,6 +398,198 @@ inline std::optional<std::pair<byte, byte>> decode_move_map(std::span<const byte
     return std::make_pair(body[0], body[1]);
 }
 
+struct BossCheckRequest {
+    std::uint16_t actor{};
+    std::uint16_t target{};
+    std::uint32_t check{};
+};
+
+// CMD 117 (BOSS_CHECK): 12 bytes padded to 16; u16 actor, u16 target, u32(0), u32 check.
+inline std::optional<BossCheckRequest> decode_boss_check(std::span<const byte> body) {
+    if (body.size() < 12 || body.size() > 16) return std::nullopt;
+    const auto actor = detail::u16(body, 0);
+    const auto target = detail::u16(body, 2);
+    if (actor == 0 || actor == 0xffffu || target == 0 || target == 0xffffu) return std::nullopt;
+    return BossCheckRequest{actor, target, detail::u32(body, 8)};
+}
+
+// NOTI 115 (0x1453961e0): {1, 1, u16(boss_runtime_id)}
+inline Bytes encode_boss_check_confirmed(std::uint16_t target) {
+    Bytes out{1, 1};
+    detail::put_u16(out, target);
+    return out;
+}
+
+struct PlayResultRequest {
+    std::uint16_t actor{};
+    byte rank_point{};
+    bool parsed_solo{};
+};
+
+// CMD 46 (REQUEST_PLAY_RESULT, 0x145f1fd56): 113B plaintext + 4B MD5 folded = 117B (AES slot 4 -> 128B).
+// Solo row has p[0]==0, p[3]==1, u16 actor at [4..5], u8 rank_point at [10].
+// Also accepts zero-filled 128B frames from tests (parsed_solo=false).
+inline std::optional<PlayResultRequest> decode_play_result(std::span<const byte> body) {
+    if (body.size() < 113 || body.size() > 128) return std::nullopt;
+    if (body[0] == 0 && body[3] == 1) {
+        const auto actor = detail::u16(body, 4);
+        if (actor == 0 || actor == 0xffffu) return std::nullopt;
+        return PlayResultRequest{actor, body[10], true};
+    }
+    if (body[0] == 0 && body[3] == 0) {
+        return PlayResultRequest{0, body[10], false};
+    }
+    return std::nullopt;
+}
+
+// NOTI 34 (PLAY_RESULT, 0x1453a2340): 31-byte solo layout
+inline Bytes encode_play_result_notice(std::uint16_t actor, byte grade, byte rank,
+                                       std::uint32_t elapsed_ms, std::uint32_t best_ms,
+                                       bool all_clear, bool improved) {
+    Bytes out;
+    out.reserve(31);
+    detail::put_u8(out, grade);
+    detail::put_u32(out, elapsed_ms);
+    detail::put_u8(out, 0);
+    detail::put_u8(out, rank);
+    detail::put_u8(out, all_clear ? byte{1} : byte{0});
+    detail::put_u8(out, 1); // participant count = 1
+    detail::put_u16(out, actor);
+    detail::put_u32(out, best_ms);
+    detail::put_u32(out, improved ? 0u : 0xffffffffu);
+    detail::put_u32(out, 0);
+    detail::put_u32(out, 0);
+    detail::put_u32(out, 0xffffffffu);
+    return out;
+}
+
+inline Bytes encode_play_result_notice(std::uint16_t actor, byte grade, byte rank,
+                                       std::uint32_t elapsed_ms, bool all_clear) {
+    return encode_play_result_notice(actor, grade, rank, elapsed_ms, elapsed_ms, all_clear, false);
+}
+
+struct CardReward {
+    std::uint32_t template_id{};
+    std::uint32_t amount{};
+    std::array<byte, 21> metadata{};
+};
+
+struct ClearRewardState {
+    std::uint32_t base_exp{};
+    std::uint32_t score_exp{};
+    std::uint32_t monster_exp{};
+    std::array<std::vector<CardReward>, 8> cards{};
+};
+
+// NOTI 35 (CLEAR_REWARD, 0x1453975f0): 281-byte 2.38 baseline + Group 0 card rows (29B each).
+// Preserves exact reader offsets: [167]=1 (result window), [169..172]=monster_exp, [265]=0xffffffff, [277]=0xffffffff.
+inline Bytes encode_clear_reward(const ClearRewardState& state) {
+    const auto base = state.base_exp == 0 ? 1u : state.base_exp;
+    Bytes out(131, 0);
+    auto put_at = [](Bytes& buf, std::size_t off, std::uint32_t v) {
+        for (unsigned i = 0; i < 4; ++i) buf[off + i] = static_cast<byte>(v >> (8u * i));
+    };
+    put_at(out, 0, base);
+    put_at(out, 4, state.score_exp);
+    // Card Group 0: 8 participant slots, each u8 count + count * (u32 template, u32 amount, 21B metadata)
+    for (std::size_t slot = 0; slot < 8; ++slot) {
+        const auto& rows = state.cards[slot];
+        const auto n = std::min<std::size_t>(rows.size(), 127u);
+        detail::put_u8(out, static_cast<byte>(n));
+        for (std::size_t i = 0; i < n; ++i) {
+            detail::put_u32(out, rows[i].template_id);
+            detail::put_u32(out, rows[i].amount);
+            out.insert(out.end(), rows[i].metadata.begin(), rows[i].metadata.end());
+        }
+    }
+    // Fixed 142-byte tail corresponding to baseline offsets 139..280.
+    const std::size_t tail_base = out.size();
+    out.resize(tail_base + 142, 0);
+    out[tail_base + (167 - 139)] = 1; // result-window flag
+    put_at(out, tail_base + (169 - 139), state.monster_exp);
+    put_at(out, tail_base + (265 - 139), 0xffffffffu);
+    put_at(out, tail_base + (277 - 139), 0xffffffffu);
+    return out;
+}
+
+inline Bytes encode_clear_reward_281(std::uint32_t base_exp, std::uint32_t score_exp,
+                                     std::uint32_t monster_exp) {
+    ClearRewardState st{};
+    st.base_exp = base_exp;
+    st.score_exp = score_exp;
+    st.monster_exp = monster_exp;
+    return encode_clear_reward(st);
+}
+
+// ACK 70 (CARD_LAYOUT, 0x145340390): {1} + 8 * u16 (1 for slot 0, 0xffff for 1..7)
+inline Bytes encode_card_layout_ack() {
+    Bytes out{1};
+    out.reserve(17);
+    for (int i = 0; i < 8; ++i) detail::put_u16(out, i == 0 ? std::uint16_t{1} : std::uint16_t{0xffffu});
+    return out;
+}
+
+struct CardSelection {
+    byte side{};
+    byte index{};
+};
+
+// CMD 71 (CARD_PICK): 2B plaintext (u8 side, u8 index) padded to 8B.
+inline std::optional<CardSelection> decode_card_selection(std::span<const byte> body) {
+    if (body.size() < 2 || body.size() > 16) return std::nullopt;
+    if (body[0] > 1 || body[1] > 3) return std::nullopt;
+    return CardSelection{body[0], body[1]};
+}
+
+// ACK 71 (CARD_PICK, 0x145337460): {1} + 8 * {freeOwner, paidOwner, paidCount(0), extra(0)}
+inline Bytes encode_card_selected(int free_idx, int paid_idx = -1) {
+    Bytes out{1};
+    out.reserve(33);
+    for (int i = 0; i < 8; ++i) {
+        detail::put_u8(out, i == free_idx ? byte{0} : byte{0xff});
+        detail::put_u8(out, i == paid_idx ? byte{0} : byte{0xff});
+        detail::put_u8(out, byte{0});
+        detail::put_u8(out, byte{0});
+    }
+    return out;
+}
+
+inline Bytes encode_card_pick_ack(int free_idx) {
+    return encode_card_selected(free_idx, -1);
+}
+
+// NOTI 14 (INVENTORY_UPDATE, 0x1453da1f0) gold-only row:
+// u8 space=0, u16 count=1, 181B record with slot=0, template=0, data=total_gold.
+inline Bytes encode_gold_inventory_update(std::uint32_t total_gold) {
+    Bytes out(3 + 181, 0);
+    out[0] = 0; // space 0
+    out[1] = 1; // count lo
+    out[2] = 0; // count hi
+    // slot=0 at [3..4], template=0 at [5..8], data=total_gold at [9..12]
+    for (unsigned i = 0; i < 4; ++i) out[9 + i] = static_cast<byte>(total_gold >> (8u * i));
+    return out;
+}
+
+struct SettlementExitRequest {
+    byte state{};
+    byte option{};
+};
+
+// CMD 72 (SETTLEMENT_EXIT): p[0]=state, p[1]=option, p[2]=1
+inline std::optional<SettlementExitRequest> decode_settlement_exit(std::span<const byte> body) {
+    if (body.size() < 3) return std::nullopt;
+    return SettlementExitRequest{body[0], body[1]};
+}
+
+// ACK 72 (0x145334f80): {1, state, option}
+inline Bytes encode_settlement_exit_ack(byte state, byte option) {
+    return {1, state, option};
+}
+
+inline Bytes encode_settlement_exit_refusal(std::uint16_t code, byte option) {
+    return {0, static_cast<byte>(code), static_cast<byte>(code >> 8u), option};
+}
+
 enum class RunPhase {
     Selecting,
     AwaitingLoad,
@@ -415,11 +607,21 @@ struct ActiveRun {
     byte cur_y{};
     std::uint32_t seed{};
     std::uint16_t next_entity_id{4096};
+    std::uint16_t boss_runtime_id{};
+    std::uint32_t monster_exp_total{};
+    std::uint64_t started_ms{};
     bool entered_state_sent{};
     bool clear_enabled{};
     bool cleared{};
+    bool result_sent{};
+    bool card_scrolled{};
+    bool card_layout_sent{};
+    bool card_picked{};
+    int card_free_index{-1};
+    std::uint32_t card_gold_reward{};
     RunPhase phase{RunPhase::Selecting};
     std::unordered_set<std::uint16_t> visited_rooms;
+    std::unordered_set<std::uint32_t> cleared_maps;
     std::vector<SpawnedMonster> room_spawns;
     std::unordered_set<std::uint16_t> dynamic_dead;
 

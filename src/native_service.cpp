@@ -240,6 +240,15 @@ int wmain(int argc,wchar_t** argv){
     scenario.dungeon_catalog=catalog;
     std::cout<<"[NATIVE] {\"event\":\"dungeon_catalog_fallback\",\"dungeons\":"<<catalog->dungeon_count()<<"}"<<std::endl;
    }
+   auto qcatalog=std::make_shared<dfo115::native_quest::Catalog>();
+   auto qst_path=db.parent_path()/L"quests_115us.tsv";
+   if(!std::filesystem::is_regular_file(qst_path))qst_path=std::filesystem::path(L"runtime/native/quests_115us.tsv");
+   if(qcatalog->load_from_file(qst_path)){
+    scenario.quest_catalog=qcatalog;
+    std::cout<<"[NATIVE] {\"event\":\"quest_catalog_loaded\",\"quests\":"<<qcatalog->size()<<"}"<<std::endl;
+   }else{
+    std::cout<<"[NATIVE] {\"event\":\"quest_catalog_missing\"}"<<std::endl;
+   }
   }
   const auto channels=parse_channels(script,game_port());
   const auto dir_bytes=directory(channels);

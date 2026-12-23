@@ -96,6 +96,7 @@ struct Scenario {
     bool full_systems_enabled=false; // Full town/Seria/quest/fame/buff/profession/guild/event systems
     bool emit_events_on_entry=false; // Opt-in NOTI108 on login (off until live-verified)
     std::shared_ptr<const native_dungeon::Catalog> dungeon_catalog{};
+    std::shared_ptr<const native_quest::Catalog> quest_catalog{};
     std::uint32_t channel_id=1;
     std::string channel_name="Local115 Lab";
     // Opt-in only for the isolated Lv2 two-berry desktop fixture.
@@ -698,16 +699,16 @@ private:
             (frame.id==28||frame.id==29||frame.id==331||frame.id==483||frame.id==2179);
         const bool full_command=scenario_.full_systems_enabled&&(
             frame.id==15||frame.id==16||frame.id==17||frame.id==18||frame.id==20||
-            frame.id==31||frame.id==32||frame.id==34||frame.id==36||frame.id==37||frame.id==39||
+            frame.id==31||frame.id==32||frame.id==33||frame.id==34||frame.id==36||frame.id==37||frame.id==39||
             frame.id==42||frame.id==43||frame.id==45||frame.id==46||frame.id==475||
-            frame.id==67||frame.id==68||frame.id==73||frame.id==74||frame.id==75||
-            frame.id==78||frame.id==79||frame.id==139||frame.id==140||frame.id==141||
+            frame.id==67||frame.id==68||frame.id==69||frame.id==70||frame.id==71||frame.id==72||frame.id==73||frame.id==74||frame.id==75||
+            frame.id==78||frame.id==79||frame.id==117||frame.id==132||frame.id==139||frame.id==140||frame.id==141||
             frame.id==153||frame.id==154||frame.id==156||frame.id==158||frame.id==179||
             frame.id==224||frame.id==236||frame.id==238||frame.id==239||frame.id==240||
             frame.id==247||frame.id==248||frame.id==249||frame.id==260||frame.id==261||
             frame.id==265||frame.id==303||frame.id==339||frame.id==340||frame.id==341||
             frame.id==342||frame.id==343||frame.id==346||frame.id==347||frame.id==348||
-            frame.id==355||frame.id==365||frame.id==408||frame.id==409||frame.id==462||
+            frame.id==355||frame.id==365||frame.id==408||frame.id==409||frame.id==462||frame.id==469||
             frame.id==507||frame.id==585||frame.id==603||frame.id==637||frame.id==643||
             frame.id==680||frame.id==681||frame.id==707||frame.id==731||frame.id==736||
             frame.id==737||frame.id==738||frame.id==740||frame.id==741||frame.id==753||
@@ -717,9 +718,9 @@ private:
             frame.id==120||frame.id==171||frame.id==217||frame.id==407||frame.id==433||frame.id==468||
             frame.id==495||frame.id==744||frame.id==1302||frame.id==1419||frame.id==1563||
             frame.id==1593||frame.id==2423);
-        if(scenario_.full_systems_enabled&&(frame.id==2127||frame.id==682)){
-            // High-frequency telemetry/heartbeat (2127) and one-way client notify (682,
-            // no ACK/NOTI handler registered in DFO 2.38.8.22); silently absorb.
+        if(scenario_.full_systems_enabled&&(frame.id==2127||frame.id==682||frame.id==283)){
+            // High-frequency telemetry/heartbeat (2127), one-way client notify (682),
+            // and per-kill counter report (283, no ACK handler in DFO 2.38.8.22); silently absorb.
             return true;
         }
         if(frame.id!=2&&frame.id!=3&&frame.id!=7&&frame.id!=8&&frame.id!=848&&frame.id!=684&&frame.id!=5&&frame.id!=4&&frame.id!=143&&frame.id!=35&&frame.id!=623&&frame.id!=2377&&frame.id!=19&&frame.id!=44&&frame.id!=15&&!(scenario_.observe_slayer_prologue&&frame.id==16)&&!replay_command&&!skill_command&&!full_command){
@@ -1596,18 +1597,38 @@ public:
         log_vitals("r41_recovery_settled",v);
         recovery_end_=0;
     }
+    const native_quest::Catalog& effective_quest_catalog() const {
+        if (scenario_.quest_catalog) return *scenario_.quest_catalog;
+        static const native_quest::Catalog empty;
+        return empty;
+    }
+    void send_quest_triggers_291(std::int64_t account, std::int64_t role_id) {
+        std::vector<std::pair<std::uint16_t, std::uint32_t>> active_pairs;
+        for (const auto& q : store_.load_quests(account, role_id)) {
+            if (q.status == "active") active_pairs.emplace_back(q.quest_id, q.progress);
+        }
+        send(291, native_quest::encode_quest_triggers_291(active_pairs), 0);
+    }
     void emit_entry_systems_sync(std::int64_t account, std::int64_t role_id) {
         if (!scenario_.full_systems_enabled) return;
         const auto prof = store_.load_character_profile(account, role_id);
         const auto quests = store_.load_quests(account, role_id);
         std::unordered_set<std::uint16_t> active_q, done_q;
         std::vector<std::uint32_t> done_ids;
+        std::vector<std::pair<std::uint16_t, std::uint32_t>> active_pairs;
         for (const auto& q : quests) {
-            if (q.status == "active") active_q.insert(q.quest_id);
-            else if (q.status == "completed") { done_q.insert(q.quest_id); done_ids.push_back(q.quest_id); }
+            if (q.status == "active") {
+                active_q.insert(q.quest_id);
+                active_pairs.emplace_back(q.quest_id, q.progress);
+            } else if (q.status == "completed") {
+                done_q.insert(q.quest_id);
+                done_ids.push_back(q.quest_id);
+            }
         }
+        const auto& qcat = effective_quest_catalog();
         send(342, native_quest::encode_completed_quests(done_ids), 0);
-        send(21, native_quest::encode_available_quests(prof.level, native_quest::acceptable_ids(prof.level, active_q, done_q)), 0);
+        send(21, native_quest::encode_available_quests(prof.level, qcat.acceptable_ids(prof.level, prof.job, active_q, done_q)), 0);
+        send(291, native_quest::encode_quest_triggers_291(active_pairs), 0);
         send(561, native_quest::encode_quest_triggers_empty(), 0);
         const auto ej = store_.load_expert_job(account, role_id);
         send(205, native_profession::encode_expert_job_info(ej.giveup_count, ej.job, ej.recipes, ej.rarities, ej.shop_level, ej.shop_endurance), 0);
@@ -1650,8 +1671,103 @@ public:
             if (q.status == "active") active_q.insert(q.quest_id);
             else if (q.status == "completed") { done_q.insert(q.quest_id); done_ids.push_back(q.quest_id); }
         }
+        const auto& qcat = effective_quest_catalog();
         send(342, native_quest::encode_completed_quests(done_ids), 0);
-        send(21, native_quest::encode_available_quests(prof.level, native_quest::acceptable_ids(prof.level, active_q, done_q)), 0);
+        send(21, native_quest::encode_available_quests(prof.level, qcat.acceptable_ids(prof.level, prof.job, active_q, done_q)), 0);
+    }
+    bool update_active_quests_for_kill(std::int64_t account, std::int64_t role_id,
+                                       std::uint32_t dungeon_id, std::uint32_t monster_tpl) {
+        const auto& qcat = effective_quest_catalog();
+        bool changed = false;
+        for (const auto& q : store_.load_quests(account, role_id)) {
+            if (q.status != "active" || q.progress == 0) continue;
+            const auto* def = qcat.find(q.quest_id);
+            if (!def) continue;
+            const auto next = native_quest::apply_monster_kill(*def, q.progress, dungeon_id, monster_tpl);
+            if (next != q.progress) {
+                store_.update_quest_progress(account, role_id, q.quest_id, next);
+                changed = true;
+            }
+        }
+        if (changed) send_quest_triggers_291(account, role_id);
+        return changed;
+    }
+    bool update_active_quests_for_clear(std::int64_t account, std::int64_t role_id,
+                                        std::uint32_t dungeon_id,
+                                        const std::unordered_set<std::uint32_t>& cleared_maps,
+                                        bool dungeon_cleared) {
+        const auto& qcat = effective_quest_catalog();
+        bool changed = false;
+        for (const auto& q : store_.load_quests(account, role_id)) {
+            if (q.status != "active" || q.progress == 0) continue;
+            const auto* def = qcat.find(q.quest_id);
+            if (!def) continue;
+            const auto next = native_quest::apply_room_or_dungeon_clear(*def, q.progress, dungeon_id, cleared_maps, dungeon_cleared);
+            if (next != q.progress) {
+                store_.update_quest_progress(account, role_id, q.quest_id, next);
+                changed = true;
+            }
+        }
+        if (changed) send_quest_triggers_291(account, role_id);
+        return changed;
+    }
+    bool update_active_quests_for_children(std::int64_t account, std::int64_t role_id) {
+        const auto& qcat = effective_quest_catalog();
+        const auto quests = store_.load_quests(account, role_id);
+        std::unordered_set<std::uint16_t> completed;
+        for (const auto& q : quests) {
+            if (q.status == "completed") completed.insert(q.quest_id);
+        }
+        bool changed = false;
+        for (const auto& q : quests) {
+            if (q.status != "active" || q.progress == 0) continue;
+            const auto* def = qcat.find(q.quest_id);
+            if (!def) continue;
+            const auto next = native_quest::apply_child_quests_completed(*def, q.progress, completed);
+            if (next != q.progress) {
+                store_.update_quest_progress(account, role_id, q.quest_id, next);
+                changed = true;
+            }
+        }
+        if (changed) send_quest_triggers_291(account, role_id);
+        return changed;
+    }
+    void return_to_town_from_dungeon(std::int64_t account, std::int64_t role_id, bool from_select, bool send_ack42) {
+        const auto role = store_.role(account, role_id);
+        if (!role || role->id <= 0 || role->id >= 65535) return;
+        std::uint32_t town = scenario_.town;
+        std::uint32_t area = scenario_.area;
+        std::uint16_t x = scenario_.spawn_x;
+        std::uint16_t y = scenario_.spawn_y;
+        if (position_) {
+            town = static_cast<std::uint32_t>(position_->town);
+            area = static_cast<std::uint32_t>(position_->area);
+            x = static_cast<std::uint16_t>(position_->x);
+            y = static_cast<std::uint16_t>(position_->y);
+        } else if (const auto saved = store_.native_position(account, role_id)) {
+            town = static_cast<std::uint32_t>(saved->town);
+            area = static_cast<std::uint32_t>(saved->area);
+            x = static_cast<std::uint16_t>(saved->x);
+            y = static_cast<std::uint16_t>(saved->y);
+            position_ = saved;
+        }
+        const auto prof = store_.load_character_profile(account, role_id);
+        native_entry::State state{role->name, static_cast<std::uint16_t>(role->id), 0, town, area, x, y, prof.level, static_cast<byte>(scenario_.channel_id)};
+        state.job = prof.job;
+        state.grow_type = prof.grow_type;
+        dungeon_run_.reset();
+        if (from_select) {
+            send(132, native_dungeon::encode_exit_select_return(), 0);
+        } else if (send_ack42) {
+            const std::array<byte, 1> ok{1};
+            send(42, ok, 1);
+        }
+        send(3, native_prologue::bootstrap::solo_town_state(role_id), 0);
+        send(23, native_entry::user_area(state), 0);
+        send(24, native_entry::town_entry(state), 0);
+        record("dungeon_return_to_town", std::string("\"from_select\":") + (from_select ? "true" : "false") +
+               ",\"town\":" + std::to_string(town) + ",\"area\":" + std::to_string(area) +
+               ",\"x\":" + std::to_string(x) + ",\"y\":" + std::to_string(y));
     }
     void refresh_fame(std::int64_t account, std::int64_t role_id) {
         const auto prof = store_.load_character_profile(account, role_id);
@@ -1711,13 +1827,6 @@ public:
         send(ack_id, ack_id == 462 ? native_world::encode_aura_teleport_success() : native_world::encode_area_change_success(), 1);
         send(23, native_entry::user_area(state), 0);
         send(24, native_entry::town_entry(state), 0);
-        // Auto-progress quests triggered by entering this town/area.
-        for (const auto& q : store_.load_quests(account, role_id)) {
-            if (q.status != "active") continue;
-            if (const auto* def = native_quest::find_def(q.quest_id); def && def->trigger_town == dest_town && def->trigger_area == dest_area) {
-                store_.update_quest_progress(account, role_id, q.quest_id, 1);
-            }
-        }
         record("town_area_changed", "\"ack\":" + std::to_string(ack_id) +
                ",\"notifications\":[23,24],\"town\":" + std::to_string(dest_town) +
                ",\"area\":" + std::to_string(dest_area) +
@@ -1763,6 +1872,59 @@ public:
         }
         return out;
     }
+    static std::uint64_t steady_now_ms() noexcept {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+    void grant_free_card_if_needed(std::int64_t account, std::int64_t role_id, int index) {
+        if (!dungeon_run_ || dungeon_run_->card_picked) return;
+        dungeon_run_->card_picked = true;
+        dungeon_run_->card_free_index = std::clamp(index, 0, 3);
+        auto prof = store_.load_character_profile(account, role_id);
+        const std::uint64_t next_gold = static_cast<std::uint64_t>(prof.gold) + dungeon_run_->card_gold_reward;
+        prof.gold = next_gold > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(next_gold);
+        store_.save_character_profile(account, role_id, prof);
+        send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+        record("dungeon_card_reward_granted", "\"index\":" + std::to_string(dungeon_run_->card_free_index) +
+               ",\"gold_delta\":" + std::to_string(dungeon_run_->card_gold_reward) +
+               ",\"gold_total\":" + std::to_string(prof.gold));
+    }
+    bool start_retry_run(bool send_ack43) {
+        if (!dungeon_run_) return false;
+        const auto& cat = effective_dungeon_catalog();
+        const auto* def = cat.find_dungeon(dungeon_run_->dungeon_id);
+        const auto* maze = def ? def->find_maze(dungeon_run_->maze_index) : nullptr;
+        const auto* start_room = maze ? maze->find_room(maze->start_x, maze->start_y) : nullptr;
+        if (!maze || !start_room) return false;
+        dungeon_run_->cur_x = start_room->x;
+        dungeon_run_->cur_y = start_room->y;
+        dungeon_run_->seed = dungeon_seed_counter_++;
+        dungeon_run_->next_entity_id = 4096;
+        dungeon_run_->boss_runtime_id = 0;
+        dungeon_run_->monster_exp_total = 0;
+        dungeon_run_->started_ms = steady_now_ms();
+        dungeon_run_->clear_enabled = false;
+        dungeon_run_->cleared = false;
+        dungeon_run_->result_sent = false;
+        dungeon_run_->card_scrolled = false;
+        dungeon_run_->card_layout_sent = false;
+        dungeon_run_->card_picked = false;
+        dungeon_run_->card_free_index = -1;
+        dungeon_run_->card_gold_reward = 0;
+        dungeon_run_->phase = native_dungeon::RunPhase::AwaitingLoad;
+        dungeon_run_->visited_rooms.clear();
+        dungeon_run_->cleared_maps.clear();
+        dungeon_run_->dynamic_dead.clear();
+        dungeon_run_->visited_rooms.insert(native_dungeon::ActiveRun::room_key(start_room->x, start_room->y));
+        dungeon_run_->room_spawns = build_room_spawns(cat, start_room->map_id, dungeon_run_->basis_level, dungeon_run_->next_entity_id);
+        if (send_ack43) {
+            const std::array<byte, 1> ok{1};
+            send(43, ok, 1);
+        }
+        send(28, native_dungeon::encode_dungeon_info(dungeon_run_->dungeon_id, dungeon_run_->difficulty, dungeon_run_->maze_index, maze->boss_x, maze->boss_y), 0);
+        send(29, native_dungeon::encode_start_map_fresh(start_room->x, start_room->y, dungeon_run_->seed, start_room->map_id, dungeon_run_->room_spawns), 0);
+        return true;
+    }
     void award_dungeon_xp_gold(std::int64_t account, std::int64_t role_id, std::uint64_t xp_delta, std::uint32_t gold_delta) {
         auto prof = store_.load_character_profile(account, role_id);
         const auto old_lv = prof.level;
@@ -1802,9 +1964,11 @@ public:
         case 17: {
             const std::array<byte, 1> ok{1};
             send(17, ok, 1);
-            send(132, native_dungeon::encode_exit_select_return(), 0);
-            dungeon_run_.reset();
-            record("dungeon_select_closed", R"("ack":17,"notification":132)");
+            return_to_town_from_dungeon(account, role_id, true, false);
+            return true;
+        }
+        case 132: {
+            return_to_town_from_dungeon(account, role_id, true, false);
             return true;
         }
         case 16: {
@@ -1848,6 +2012,7 @@ public:
             run.cur_y = start_room->y;
             run.seed = dungeon_seed_counter_++;
             run.next_entity_id = 4096;
+            run.started_ms = steady_now_ms();
             run.phase = native_dungeon::RunPhase::AwaitingLoad;
             run.room_spawns = build_room_spawns(cat, start_room->map_id, run.basis_level, run.next_entity_id);
             run.visited_rooms.insert(native_dungeon::ActiveRun::room_key(run.cur_x, run.cur_y));
@@ -1898,9 +2063,23 @@ public:
             });
             if (it != spawns.end() && !it->dead) {
                 it->dead = true;
+                if (it->rank == 3) dungeon_run_->boss_runtime_id = it->runtime_id;
                 send(38, native_prologue::no_drop_death(*uid), 0);
                 const std::uint64_t xp = (it->rank == 3) ? 100u : 30u;
+                dungeon_run_->monster_exp_total += static_cast<std::uint32_t>(xp);
                 award_dungeon_xp_gold(account, role_id, xp, 0);
+                update_active_quests_for_kill(account, role_id, dungeon_run_->dungeon_id, it->template_id);
+                const bool room_cleared = std::all_of(spawns.begin(), spawns.end(), [](const native_dungeon::SpawnedMonster& s) { return s.dead; });
+                if (room_cleared) {
+                    const auto& cat = effective_dungeon_catalog();
+                    const auto* def = cat.find_dungeon(dungeon_run_->dungeon_id);
+                    const auto* maze = def ? def->find_maze(dungeon_run_->maze_index) : nullptr;
+                    const auto* room = maze ? maze->find_room(dungeon_run_->cur_x, dungeon_run_->cur_y) : nullptr;
+                    if (room) {
+                        dungeon_run_->cleared_maps.insert(room->map_id);
+                        update_active_quests_for_clear(account, role_id, dungeon_run_->dungeon_id, dungeon_run_->cleared_maps, false);
+                    }
+                }
                 record("dungeon_monster_killed", "\"uid\":" + std::to_string(*uid) +
                        ",\"template\":" + std::to_string(it->template_id) +
                        ",\"rank\":" + std::to_string(it->rank) +
@@ -1948,9 +2127,43 @@ public:
             }
             return true;
         }
+        case 117: {
+            if (scenario_.replay_saved_slayer && bootstrap_) return false;
+            if (!dungeon_run_) return true;
+            const auto req = native_dungeon::decode_boss_check(payload);
+            if (!req) {
+                record("dungeon_boss_check_rejected", "\"bytes\":" + std::to_string(payload.size()));
+                return true;
+            }
+            if (!dungeon_run_->clear_enabled) {
+                const auto& cat = effective_dungeon_catalog();
+                const auto* def = cat.find_dungeon(dungeon_run_->dungeon_id);
+                const auto* maze = def ? def->find_maze(dungeon_run_->maze_index) : nullptr;
+                const auto* room = maze ? maze->find_room(dungeon_run_->cur_x, dungeon_run_->cur_y) : nullptr;
+                if (room) {
+                    dungeon_run_->cleared_maps.insert(room->map_id);
+                }
+                dungeon_run_->boss_runtime_id = req->target;
+                dungeon_run_->clear_enabled = true;
+                dungeon_run_->phase = native_dungeon::RunPhase::ClearEnabled;
+                update_active_quests_for_clear(account, role_id, dungeon_run_->dungeon_id, dungeon_run_->cleared_maps, true);
+                send(115, native_dungeon::encode_boss_check_confirmed(req->target), 0);
+                const std::array<byte, 4> no_update{};
+                send(31, no_update, 0);
+                record("dungeon_boss_check_confirmed", "\"dungeon_id\":" + std::to_string(dungeon_run_->dungeon_id) +
+                       ",\"target\":" + std::to_string(req->target));
+            }
+            return true;
+        }
         case 475: {
             if (scenario_.replay_saved_slayer && bootstrap_) return false;
             if (!dungeon_run_) return true;
+            const auto& cat = effective_dungeon_catalog();
+            const auto* def = cat.find_dungeon(dungeon_run_->dungeon_id);
+            const auto* maze = def ? def->find_maze(dungeon_run_->maze_index) : nullptr;
+            const auto* room = maze ? maze->find_room(dungeon_run_->cur_x, dungeon_run_->cur_y) : nullptr;
+            if (room) dungeon_run_->cleared_maps.insert(room->map_id);
+            update_active_quests_for_clear(account, role_id, dungeon_run_->dungeon_id, dungeon_run_->cleared_maps, true);
             const std::array<byte, 4> no_update{};
             send(31, no_update, 0);
             dungeon_run_->clear_enabled = true;
@@ -1961,50 +2174,112 @@ public:
         case 46: {
             if (scenario_.replay_saved_slayer && bootstrap_) return false;
             if (!dungeon_run_) return true;
-            if (!dungeon_run_->cleared) {
+            if (!dungeon_run_->result_sent) {
+                const auto req = native_dungeon::decode_play_result(payload);
+                const std::uint16_t actor = (req && req->parsed_solo) ? req->actor : static_cast<std::uint16_t>(role_id);
+                const byte rank_point = req ? req->rank_point : byte{0};
+                const auto now_ms = steady_now_ms();
+                const std::uint32_t elapsed_ms = (dungeon_run_->started_ms > 0 && now_ms > dungeon_run_->started_ms)
+                    ? static_cast<std::uint32_t>(std::max<std::uint64_t>(1000u, now_ms - dungeon_run_->started_ms))
+                    : 1000u;
+                const std::uint32_t blv = dungeon_run_->basis_level > 0 ? dungeon_run_->basis_level : 1u;
+                const std::uint32_t base_xp = 120u + blv * 30u;
+                const std::uint32_t score_xp = 40u + blv * 10u;
+                const std::uint32_t card_gold = 500u + blv * 100u;
                 dungeon_run_->cleared = true;
+                dungeon_run_->result_sent = true;
+                dungeon_run_->card_gold_reward = card_gold;
                 dungeon_run_->phase = native_dungeon::RunPhase::Cleared;
-                award_dungeon_xp_gold(account, role_id, 120u, 500u);
+                const auto& cat = effective_dungeon_catalog();
+                const auto* def = cat.find_dungeon(dungeon_run_->dungeon_id);
+                const auto* maze = def ? def->find_maze(dungeon_run_->maze_index) : nullptr;
+                const auto* room = maze ? maze->find_room(dungeon_run_->cur_x, dungeon_run_->cur_y) : nullptr;
+                if (room) dungeon_run_->cleared_maps.insert(room->map_id);
+                update_active_quests_for_clear(account, role_id, dungeon_run_->dungeon_id, dungeon_run_->cleared_maps, true);
+                send(34, native_dungeon::encode_play_result_notice(actor, 0, rank_point, elapsed_ms, elapsed_ms, true, false), 0);
+                award_dungeon_xp_gold(account, role_id, base_xp + score_xp, 0u);
+                native_dungeon::ClearRewardState cr{};
+                cr.base_exp = base_xp;
+                cr.score_exp = score_xp;
+                cr.monster_exp = dungeon_run_->monster_exp_total;
+                cr.cards[0].push_back({0u, card_gold, {}});
+                send(35, native_dungeon::encode_clear_reward(cr), 0);
                 const std::array<std::uint32_t, 1> one_id{dungeon_run_->dungeon_id};
                 send(5, native_dungeon::encode_dungeon_permissions(one_id, 4), 0);
+                send_quest_lists(account, role_id);
                 record("dungeon_cleared", "\"dungeon_id\":" + std::to_string(dungeon_run_->dungeon_id) +
-                       ",\"xp\":120,\"gold\":500");
+                       ",\"base_xp\":" + std::to_string(base_xp) +
+                       ",\"score_xp\":" + std::to_string(score_xp) +
+                       ",\"card_gold\":" + std::to_string(card_gold) +
+                       ",\"elapsed_ms\":" + std::to_string(elapsed_ms));
+            }
+            return true;
+        }
+        case 69: {
+            const std::array<byte, 1> ok{1};
+            send(69, ok, 1);
+            if (dungeon_run_) dungeon_run_->card_scrolled = true;
+            record("dungeon_card_scrolled", R"("ack":69)");
+            return true;
+        }
+        case 70: {
+            send(70, native_dungeon::encode_card_layout_ack(), 1);
+            if (dungeon_run_) dungeon_run_->card_layout_sent = true;
+            record("dungeon_card_layout_sent", R"("ack":70)");
+            return true;
+        }
+        case 71: {
+            const auto req = native_dungeon::decode_card_selection(payload);
+            if (req && req->side == 0) {
+                grant_free_card_if_needed(account, role_id, req->index);
+            }
+            const int free_idx = (dungeon_run_ && dungeon_run_->card_free_index >= 0) ? dungeon_run_->card_free_index : (req ? req->index : 0);
+            send(71, native_dungeon::encode_card_selected(free_idx, -1), 1);
+            record("dungeon_card_selected", "\"index\":" + std::to_string(free_idx));
+            return true;
+        }
+        case 72: {
+            const auto req = native_dungeon::decode_settlement_exit(payload);
+            if (!req) {
+                send(72, native_dungeon::encode_settlement_exit_refusal(4, 0), 1);
+                return true;
+            }
+            if (req->state == 2) {
+                send(72, native_dungeon::encode_settlement_exit_ack(req->state, req->option), 1);
+                return true;
+            }
+            if (dungeon_run_ && dungeon_run_->result_sent && !dungeon_run_->card_picked) {
+                grant_free_card_if_needed(account, role_id, 0);
+                send(71, native_dungeon::encode_card_selected(0, -1), 1);
+            }
+            send(72, native_dungeon::encode_settlement_exit_ack(req->state, req->option), 1);
+            if (req->option == 0 && dungeon_run_) {
+                if (start_retry_run(false)) {
+                    record("dungeon_settlement_retry", "\"dungeon_id\":" + std::to_string(dungeon_run_->dungeon_id));
+                }
+            } else if (req->option == 1) {
+                send_dungeon_permissions();
+                send(27, native_dungeon::encode_enter_select_dungeon(), 0);
+                native_dungeon::ActiveRun sel{};
+                sel.phase = native_dungeon::RunPhase::Selecting;
+                dungeon_run_ = std::move(sel);
+                record("dungeon_settlement_select", R"("notifications":[5,27])");
+            } else {
+                return_to_town_from_dungeon(account, role_id, false, false);
             }
             return true;
         }
         case 42: {
             if (scenario_.replay_saved_slayer && bootstrap_) return false;
-            const std::array<byte, 1> ok{1};
-            send(42, ok, 1);
-            send(3, native_prologue::bootstrap::solo_town_state(role_id), 0);
-            dungeon_run_.reset();
-            record("dungeon_return_to_town", R"("ack":42,"notification":3,"state":0)");
+            return_to_town_from_dungeon(account, role_id, false, true);
             return true;
         }
         case 43: {
             if (!dungeon_run_) return true;
-            const auto& cat = effective_dungeon_catalog();
-            const auto* def = cat.find_dungeon(dungeon_run_->dungeon_id);
-            const auto* maze = def ? def->find_maze(dungeon_run_->maze_index) : nullptr;
-            const auto* start_room = maze ? maze->find_room(maze->start_x, maze->start_y) : nullptr;
-            if (!maze || !start_room) return true;
-            dungeon_run_->cur_x = start_room->x;
-            dungeon_run_->cur_y = start_room->y;
-            dungeon_run_->seed = dungeon_seed_counter_++;
-            dungeon_run_->next_entity_id = 4096;
-            dungeon_run_->clear_enabled = false;
-            dungeon_run_->cleared = false;
-            dungeon_run_->phase = native_dungeon::RunPhase::AwaitingLoad;
-            dungeon_run_->visited_rooms.clear();
-            dungeon_run_->dynamic_dead.clear();
-            dungeon_run_->visited_rooms.insert(native_dungeon::ActiveRun::room_key(start_room->x, start_room->y));
-            dungeon_run_->room_spawns = build_room_spawns(cat, start_room->map_id, dungeon_run_->basis_level, dungeon_run_->next_entity_id);
-            const std::array<byte, 1> ok{1};
-            send(43, ok, 1);
-            send(28, native_dungeon::encode_dungeon_info(dungeon_run_->dungeon_id, dungeon_run_->difficulty, dungeon_run_->maze_index, maze->boss_x, maze->boss_y), 0);
-            send(29, native_dungeon::encode_start_map_fresh(start_room->x, start_room->y, dungeon_run_->seed, start_room->map_id, dungeon_run_->room_spawns), 0);
-            record("dungeon_retried", "\"dungeon_id\":" + std::to_string(dungeon_run_->dungeon_id) +
-                   ",\"map\":" + std::to_string(start_room->map_id));
+            const auto did = dungeon_run_->dungeon_id;
+            if (start_retry_run(true)) {
+                record("dungeon_retried", "\"dungeon_id\":" + std::to_string(did));
+            }
             return true;
         }
         case 36: {
@@ -2038,14 +2313,27 @@ public:
         case 31: {
             const auto qid = native_quest::decode_quest_request(31, payload);
             if (!qid) { send(31, native_quest::encode_quest_refusal(), 1); return true; }
-            std::uint32_t init_prog = 0;
-            if (const auto* def = native_quest::find_def(*qid); def && position_ &&
-                def->trigger_town == static_cast<std::uint32_t>(position_->town) &&
-                def->trigger_area == static_cast<std::uint32_t>(position_->area)) init_prog = 1;
-            store_.accept_quest(account, role_id, *qid, init_prog);
-            send(31, native_quest::encode_quest_accepted(*qid, init_prog), 1);
+            const auto& qcat = effective_quest_catalog();
+            const auto* def = qcat.find(*qid);
+            if (!def) {
+                send(31, native_quest::encode_quest_refusal(19), 1);
+                record("quest_accept_rejected", "\"quest_id\":" + std::to_string(*qid) + R"(,"reason":"missing_in_catalog")");
+                return true;
+            }
+            std::uint32_t init_rem = native_quest::initial_remaining(*def);
+            if (init_rem > 0) {
+                std::unordered_set<std::uint16_t> completed;
+                for (const auto& q : store_.load_quests(account, role_id)) {
+                    if (q.status == "completed") completed.insert(q.quest_id);
+                }
+                init_rem = native_quest::apply_child_quests_completed(*def, init_rem, completed);
+            }
+            store_.accept_quest(account, role_id, *qid, init_rem);
+            send(31, native_quest::encode_quest_accepted(*qid, init_rem), 1);
+            send_quest_triggers_291(account, role_id);
             send_quest_lists(account, role_id);
-            record("quest_accepted", "\"quest_id\":" + std::to_string(*qid) + ",\"progress\":" + std::to_string(init_prog));
+            record("quest_accepted", "\"quest_id\":" + std::to_string(*qid) + ",\"remaining\":" + std::to_string(init_rem) +
+                   ",\"type\":" + quoted(def->type));
             return true;
         }
         case 32: {
@@ -2053,43 +2341,87 @@ public:
             if (!qid) { send(32, native_quest::encode_quest_refusal(), 1); return true; }
             store_.abandon_quest(account, role_id, *qid);
             send(32, native_quest::encode_quest_abandoned(*qid), 1);
+            send_quest_triggers_291(account, role_id);
             send_quest_lists(account, role_id);
             record("quest_abandoned", "\"quest_id\":" + std::to_string(*qid));
+            return true;
+        }
+        case 33: {
+            const auto qid = native_quest::decode_quest_check(payload);
+            if (!qid) return true;
+            const auto& qcat = effective_quest_catalog();
+            const auto* def = qcat.find(*qid);
+            if (!def) return true;
+            const auto quests = store_.load_quests(account, role_id);
+            const auto it = std::find_if(quests.begin(), quests.end(), [&](const auto& q) {
+                return q.quest_id == *qid && q.status == "active";
+            });
+            if (it == quests.end()) return true;
+            if (it->progress > 0 && native_quest::is_check_settleable(*def)) {
+                store_.update_quest_progress(account, role_id, *qid, 0);
+                send_quest_triggers_291(account, role_id);
+                record("quest_check_settled", "\"quest_id\":" + std::to_string(*qid) + ",\"type\":" + quoted(def->type));
+            } else if (it->progress == 0) {
+                send_quest_triggers_291(account, role_id);
+            }
             return true;
         }
         case 34: {
             const auto req = native_quest::decode_quest_submit(payload);
             if (!req) { send(34, native_quest::encode_quest_refusal(), 1); return true; }
-            store_.complete_quest(account, role_id, req->id);
-            std::uint32_t exp_gain = 0;
-            bool items_changed = false;
-            if (const auto* def = native_quest::find_def(req->id)) {
-                exp_gain = def->exp_reward;
-                auto prof = store_.load_character_profile(account, role_id);
-                const auto old_lv = prof.level;
-                prof.exp += exp_gain;
-                prof.gold += def->gold_reward;
-                while (prof.level >= 1 && prof.level < 115 && (prof.level - 1u) < native_progression::thresholds.size() &&
-                       prof.exp >= static_cast<std::uint64_t>(native_progression::thresholds[prof.level - 1u])) {
-                    ++prof.level;
-                }
-                store_.save_character_profile(account, role_id, prof);
-                for (const auto& ri : def->items) {
-                    try { store_.add_inventory_item(account, role_id, ri.template_id, ri.count, ri.durability); items_changed = true; } catch (...) {}
-                }
-                if (prof.level > old_lv) {
-                    const auto trees = store_.grant_skill_level_sp(account, role_id, old_lv, prof.level);
-                    send(19, encode_skill_trees(prof.level, trees), 0);
-                    refresh_fame(account, role_id);
-                }
-                std::array<byte, 82> xp_body{};
-                xp_body[0] = prof.level;
-                for (unsigned i = 0; i < 8; ++i)
-                    xp_body[1 + i] = static_cast<byte>(prof.exp >> (8 * i));
-                send(37, xp_body, 0);
+            const auto& qcat = effective_quest_catalog();
+            const auto* def = qcat.find(req->id);
+            const auto quests = store_.load_quests(account, role_id);
+            std::unordered_set<std::uint16_t> completed;
+            const dfo::Store::QuestRecord* active_rec = nullptr;
+            for (const auto& q : quests) {
+                if (q.status == "completed") completed.insert(q.quest_id);
+                if (q.quest_id == req->id && q.status == "active") active_rec = &q;
             }
+            if (!active_rec || !def) {
+                send(34, native_quest::encode_quest_refusal(19), 1);
+                record("quest_submit_rejected", "\"quest_id\":" + std::to_string(req->id) + R"(,"reason":"not_active")");
+                return true;
+            }
+            std::uint32_t rem = native_quest::apply_child_quests_completed(*def, active_rec->progress, completed);
+            if (rem != active_rec->progress) {
+                store_.update_quest_progress(account, role_id, req->id, rem);
+            }
+            if (rem > 0) {
+                send(34, native_quest::encode_quest_refusal(19), 1);
+                record("quest_submit_rejected", "\"quest_id\":" + std::to_string(req->id) +
+                       ",\"remaining\":" + std::to_string(rem) + R"(,"reason":"incomplete")");
+                return true;
+            }
+            store_.complete_quest(account, role_id, req->id);
+            std::uint32_t exp_gain = def->exp_reward;
+            bool items_changed = false;
+            auto prof = store_.load_character_profile(account, role_id);
+            const auto old_lv = prof.level;
+            prof.exp += exp_gain;
+            prof.gold += def->gold_reward;
+            while (prof.level >= 1 && prof.level < 115 && (prof.level - 1u) < native_progression::thresholds.size() &&
+                   prof.exp >= static_cast<std::uint64_t>(native_progression::thresholds[prof.level - 1u])) {
+                ++prof.level;
+            }
+            store_.save_character_profile(account, role_id, prof);
+            for (const auto& ri : def->items) {
+                try { store_.add_inventory_item(account, role_id, ri.template_id, ri.count, ri.durability); items_changed = true; } catch (...) {}
+            }
+            if (prof.level > old_lv) {
+                const auto trees = store_.grant_skill_level_sp(account, role_id, old_lv, prof.level);
+                send(19, encode_skill_trees(prof.level, trees), 0);
+                refresh_fame(account, role_id);
+            }
+            std::array<byte, 82> xp_body{};
+            xp_body[0] = prof.level;
+            for (unsigned i = 0; i < 8; ++i)
+                xp_body[1 + i] = static_cast<byte>(prof.exp >> (8 * i));
+            send(37, xp_body, 0);
             send(34, native_quest::encode_quest_finished(req->id, exp_gain), 1);
-            if (items_changed) emit_inventory_refresh(account, role_id);
+            if (items_changed || def->gold_reward > 0) emit_inventory_refresh(account, role_id);
+            update_active_quests_for_children(account, role_id);
+            send_quest_triggers_291(account, role_id);
             send_quest_lists(account, role_id);
             record("quest_completed", "\"quest_id\":" + std::to_string(req->id) + ",\"exp_gain\":" + std::to_string(exp_gain));
             return true;
@@ -2419,7 +2751,6 @@ public:
                    ",\"plain_hex\":" + quoted(plain_hex));
             return true;
         }
-        case 2178: case 2256: case 2285: case 585: case 637: case 120:
         case 1417: {
             if (const auto cid = native_misc::decode_record_seen_cinematic(payload)) {
                 store_.record_seen_cinematic(account, *cid);
@@ -2434,6 +2765,8 @@ public:
             record("story_digest_updated", "\"level\":" + std::to_string(prof.level));
             return true;
         }
+        case 2178: case 2256: case 2285: case 585: case 637: case 120:
+        case 469:
         case 171: case 407: case 433: case 468: case 495: case 744:
         case 1302: case 1419: case 1563: case 1593: case 2423:
         case 73: case 158: case 247: case 248: case 249: case 265:
