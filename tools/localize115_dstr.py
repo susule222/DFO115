@@ -117,6 +117,11 @@ CURATED: Dict[str, str] = {
     "6555": "只能挑战 20 级及以上的角色。",
     "7544": "密保卡验证失败，请重试。",
     "7550": "密保卡验证出错，角色删除失败。",
+    "949": "%d 个 %s",
+    "42077": "背包内最多只能持有 %d 个 %s。",
+    "13216": "已连续 %d 天保持「安全」保护等级。",
+    "19290": "获得 %d 个决斗场印章。",
+    "60305": "绑定安全令牌(OTP)",
 }
 
 
@@ -241,7 +246,23 @@ def main() -> None:
             out_lines.append(raw_line)
             continue
 
-        # Only touch rows still identical to original English (or in CURATED explicitly if still EN)
+        # Check CURATED override first (even for short format strings like `%d %s(s)` that ALPHA_RE skips)
+        if ks in CURATED and val == orig_rows.get(ks, val):
+            cand = CURATED[ks]
+            if fmt_sig(cand) == fmt_sig(val):
+                if cand != val:
+                    changed_curated += 1
+                    if len(samples) < 30:
+                        samples.append({"key": ks, "src": "curated", "before": val[:100], "after": cand[:100]})
+                    out_lines.append(f"{key}>{cand}{eol}")
+                    continue
+                else:
+                    out_lines.append(raw_line)
+                    continue
+            else:
+                skipped_fmt += 1
+
+        # Only touch rows still identical to original English
         still_en = (
             val == orig_rows.get(ks, val)
             and not CJK_RE.search(val)
@@ -256,15 +277,6 @@ def main() -> None:
 
         new_val = None
         src_kind = None
-
-        # Priority 1: curated override
-        if ks in CURATED:
-            cand = CURATED[ks]
-            if fmt_sig(cand) == fmt_sig(val):
-                new_val = cand
-                src_kind = "curated"
-            else:
-                skipped_fmt += 1
 
         # Priority 2: exact-key 115CN official Chinese row
         if new_val is None and ks in cn_rows:

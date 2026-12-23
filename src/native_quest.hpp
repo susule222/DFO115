@@ -11,6 +11,7 @@
 // NOTE: In DFO wire protocol, the u32 quest trigger value is REMAINING countdown to 0.
 //       0 means READY TO SUBMIT. Non-zero means IN PROGRESS (client must NOT auto-submit).
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>

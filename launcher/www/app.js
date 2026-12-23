@@ -108,8 +108,12 @@
     } else if (name === "toast" && data?.message) {
       toast(data.message, data.type || "info");
     } else if (name === "gameExited") {
-      toast("游戏客户端进程已退出", "info");
+      toast(data?.stoppedServer ? "游戏客户端已退出，已自动停止本地服务端" : "游戏客户端进程已退出", "info");
       refreshStatus();
+    } else if (name === "dbSynced" && data?.dbPath) {
+      state.activeDbPath = data.dbPath;
+      toast("已自动同步至原生服务端当前数据库", "ok");
+      loadConfig().then(() => refreshGm());
     } else if (name === "catalogProgress" && data) {
       const wrap = document.getElementById("catProgressWrap");
       const bar = document.getElementById("catProgressBar");
@@ -280,6 +284,7 @@
     document.getElementById("cfgHttpPort").value = c.httpPort || 11580;
     document.getElementById("cfgCloseAction").value = c.closeAction || "minimize";
     document.getElementById("cfgShowOnExit").checked = !!c.showMainWindowOnGameExit;
+    document.getElementById("cfgAutoStopServer").checked = c.autoStopServerOnGameExit !== false;
     document.getElementById("cfgAutoBackup").checked = !!c.autoBackupBeforeGmWrite;
 
     const a = c.launchArgs || {};
@@ -301,13 +306,60 @@
       opt.textContent = d.label;
       sel.appendChild(opt);
     });
-    if (state.activeDbPath && !state.databases.some((d) => d.path === state.activeDbPath)) {
+    const matchedDb = state.databases.find((d) => normPath(d.path) === normPath(state.activeDbPath));
+    if (matchedDb) {
+      state.activeDbPath = matchedDb.path;
+      sel.value = matchedDb.path;
+    } else if (state.activeDbPath) {
       const opt = document.createElement("option");
       opt.value = state.activeDbPath;
       opt.textContent = `自定义 (${state.activeDbPath.split(/[\\/]/).pop()})`;
       sel.appendChild(opt);
+      sel.value = state.activeDbPath;
     }
-    sel.value = state.activeDbPath;
+  }
+
+  function normPath(p) {
+    return String(p || "").replace(/\//g, "\\").toLowerCase();
+  }
+
+  function getPreferredLiveDb() {
+    if (state.status?.liveNativeDbPath) return state.status.liveNativeDbPath;
+    const hostEntry = state.databases.find((d) => d.category === "native" && !d.isProtectedSnapshot);
+    return hostEntry?.path || "";
+  }
+
+  function updateGmDbSyncBanner() {
+    const banner = document.getElementById("gmDbMismatchBanner");
+    const text = document.getElementById("gmDbMismatchText");
+    if (!banner || !text) return;
+
+    const curNorm = normPath(state.activeDbPath);
+    const curEntry = state.databases.find((d) => normPath(d.path) === curNorm);
+    const liveDb = state.status?.liveNativeDbPath || "";
+    const liveNorm = normPath(liveDb);
+    const nativeOnline = Boolean(state.status?.nativeServiceRunning);
+
+    let mismatchMsg = "";
+    if (curEntry?.isProtectedSnapshot) {
+      mismatchMsg = "当前选中的是只读稳定快照 (native-lab.sqlite)，与原生服务端实际运行的 local-host.sqlite 不一致，在此处查看/修改不会同步到游戏内！";
+    } else if (nativeOnline && liveNorm && curNorm && liveNorm !== curNorm) {
+      mismatchMsg = `当前 GM 库与在线原生服务端运行库不一致！服务端当前使用：${liveDb.split(/[\\/]/).pop()}`;
+    }
+
+    if (mismatchMsg && getPreferredLiveDb()) {
+      text.textContent = mismatchMsg;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+
+    const badge = document.getElementById("gmDbBadge");
+    if (badge && state.gm?.exists) {
+      const synced = nativeOnline && liveNorm && curNorm === liveNorm;
+      badge.className = `badge ${mismatchMsg ? "warn" : (state.gm.isSupported115Us ? "ok" : "warn")}`;
+      badge.textContent = `${state.gm.isSupported115Us ? "DF15" : "自定义"} · v${state.gm.schemaVersion} · ${state.gm.integrityCheck}${synced ? " · 已同步在线服" : ""}`;
+    }
   }
 
   async function saveConfigPartial(mutator) {
@@ -399,6 +451,7 @@
             <div><div class="pf-title">${esc(sb.id)}</div><div class="pf-detail">${esc(sb.status)} ${esc(sb.created)}</div></div>
           </div>
         `).join("");
+      updateGmDbSyncBanner();
     } catch (err) { toast("刷新状态失败: " + err.message, "error"); }
   }
 
@@ -480,6 +533,7 @@
     }
     badge.className = `badge ${snap.isSupported115Us ? "ok" : "warn"}`;
     badge.textContent = `${snap.isSupported115Us ? "DF15" : "自定义"} · v${snap.schemaVersion} · ${snap.integrityCheck}`;
+    updateGmDbSyncBanner();
 
     // Maintain active role
     if (!snap.characters.some((c) => c.id === state.activeRoleId)) {
@@ -819,6 +873,14 @@
     state.activeDbPath = e.target.value;
     await saveConfigPartial((c) => { c.activeDbPath = state.activeDbPath; });
     refreshGm();
+  });
+  document.getElementById("btnGmSwitchLiveDb")?.addEventListener("click", async () => {
+    const target = getPreferredLiveDb();
+    if (!target) { toast("未找到可用的宿主机工作库", "error"); return; }
+    state.activeDbPath = target;
+    await saveConfigPartial((c) => { c.activeDbPath = target; });
+    await refreshGm();
+    toast(`已切换至 ${target.split(/[\\/]/).pop()}`, "ok");
   });
   document.getElementById("gmActiveRole").addEventListener("change", (e) => {
     state.activeRoleId = Number(e.target.value) || 0;
@@ -2190,6 +2252,7 @@
         c.httpPort = Number(document.getElementById("cfgHttpPort").value) || 11580;
         c.closeAction = document.getElementById("cfgCloseAction").value;
         c.showMainWindowOnGameExit = document.getElementById("cfgShowOnExit").checked;
+        c.autoStopServerOnGameExit = document.getElementById("cfgAutoStopServer").checked;
         c.autoBackupBeforeGmWrite = document.getElementById("cfgAutoBackup").checked;
         c.launchArgs.appUniqueId = document.getElementById("argAppId").value.trim() || "9";
         c.launchArgs.channelServerIp = document.getElementById("argIp").value.trim() || "127.0.0.1";

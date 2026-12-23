@@ -28,7 +28,7 @@ Bytes precheck(std::string_view n) { Bytes p; name(p, n); p.push_back(0); return
 Bytes login(std::string_view n, std::string_view pw) { Bytes p; name(p, n); name(p, pw); p.resize(p.size() + 28); return p; }
 Bytes select_slot(unsigned slot) { Bytes p; u32(p, slot); return p; }
 gr::Frame make_req(std::span<const byte> seed, std::uint16_t id, std::uint16_t seq, std::span<const byte> plain) {
-    if (plain.empty() && (id == 475 || id == 132 || id == 42 || id == 69 || id == 70)) {
+    if (plain.empty() && (id == 475 || id == 132 || id == 42 || id == 69 || id == 70 || id == 2285 || id == 1301)) {
         Bytes raw(13, 0);
         raw[0] = 1;
         raw[1] = static_cast<byte>(id);
@@ -262,6 +262,7 @@ int main() {
         ns::Scenario sc{38, 0, 561, 234, {{10, 196, 2670, 142}}};
         sc.skill_tree_enabled = true;
         sc.full_systems_enabled = true;
+        sc.dungeon_return_debounce_ms = 0;
         sc.dungeon_catalog = cat;
         if (have_qtsv) sc.quest_catalog = qcat;
 
@@ -280,6 +281,7 @@ int main() {
         require(has_pkt(sent, mark_entry, 0, 5), "NOTI 5 emitted on entry");
         require(has_pkt(sent, mark_entry, 0, 36), "NOTI 36 fatigue emitted on entry");
         require(has_pkt(sent, mark_entry, 0, 291), "NOTI 291 emitted on entry");
+        require(!has_pkt(sent, mark_entry, 0, 561), "NOTI 561 must NOT wipe active quests on entry");
         {
             const auto n36e = find_pkt_plain(seed, sent, mark_entry, 0, 36);
             require(n36e.size() >= 10 && gr::detail::u16le(std::span<const byte>(n36e).subspan(0, 2)) == 0u &&
@@ -557,6 +559,282 @@ int main() {
                     gr::detail::u16le(std::span<const byte>(n37_keep).subspan(13, 2)) == sp0_up &&
                     gr::detail::u16le(std::span<const byte>(n37_keep).subspan(15, 2)) == sp1_up,
                     "subsequent NOTI 37 preserves SP");
+        }
+
+        // Unit-check exact unpadded encoder sizes against DFO.exe 2.38.8.22
+        {
+            require(dfo115::native_misc::encode_exit_dialog_ack().size() == 129, "enc ACK 2285 == 129B");
+            require(dfo115::native_misc::encode_village_return_ack(1, 0).size() == 9, "enc ACK 1301 == 9B");
+            require(dfo115::native_misc::encode_adventure_overview_mode2_ack(1, 1, 1).size() == 16, "enc ACK 1395 mode 2 == 16B");
+            require(dfo115::native_misc::encode_adventure_overview_ack(1, 1, 1, 1, "DFO115", 0).size() == 63, "enc ACK 1395 mode 0 == 63B");
+            require(dfo115::native_misc::encode_cmd1565_ack({}).size() == 89, "enc ACK 1565 == 89B");
+            require(dfo115::native_misc::encode_adventure_collection_empty_ack().size() == 2, "enc ACK 1468 == 2B");
+            require(dfo115::native_misc::encode_explorer_club_info_ack(1, 1).size() == 71, "enc ACK 375 == 71B");
+            require(dfo115::native_misc::encode_mailbox_open_ack(0).size() == 4, "enc ACK 96 == 4B");
+            require(dfo115::native_misc::encode_mailbox_list_empty_noti97().size() == 6, "enc NOTI 97 == 6B");
+            require(dfo115::native_misc::encode_new_mail_noti99(0).size() == 2, "enc NOTI 99 == 2B");
+            require(dfo115::native_misc::encode_mailbox_receive_empty_ack(0).size() == 6, "enc ACK 95 == 6B");
+            require(dfo115::native_misc::encode_mailbox_attachments_empty_ack().size() == 5, "enc ACK 134 == 5B");
+            require(dfo115::native_misc::encode_auction_hall_state_noti183(2).size() == 1, "enc NOTI 183 == 1B");
+            require(dfo115::native_misc::encode_auction_price_info_ack(0).size() == 65, "enc ACK 182 == 65B");
+            require(dfo115::native_misc::encode_auction_search_empty_ack().size() == 7, "enc ACK 186 == 7B");
+            require(dfo115::native_misc::encode_auction_seller_empty_ack().size() == 3, "enc ACK 188 == 3B");
+            require(dfo115::native_misc::encode_auction_bid_empty_ack().size() == 3, "enc ACK 189 == 3B");
+            require(dfo115::native_misc::encode_auction_history_empty_ack().size() == 1, "enc ACK 1839 == 1B");
+            require(dfo115::native_misc::encode_titlebook_progress_ack(1).size() == 11, "enc ACK 409 == 11B");
+            require(dfo115::native_misc::encode_titlebook_move_refusal(1, 0, 0).size() == 11, "enc ACK 404/405 ref == 11B");
+            require(dfo115::native_misc::encode_titlebook_skin_ack(1).size() == 5, "enc ACK 560 == 5B");
+            require(dfo115::native_misc::encode_ranking_1498_empty_ack().size() == 137, "enc ACK 1498 == 137B");
+            require(dfo115::native_misc::encode_ranking_1499_empty_ack().size() == 6, "enc ACK 1499 == 6B");
+            require(dfo115::native_misc::encode_ranking_1500_empty_ack().size() == 161, "enc ACK 1500 == 161B");
+            require(dfo115::native_misc::encode_pvp_channel_info_empty_ack().size() == 6, "enc ACK 195 == 6B");
+            require(dfo115::native_misc::encode_social_op_ack(3).size() == 2, "enc ACK 62 == 2B");
+        }
+
+        // Verify entry sync emitted NOTI 183, NOTI 99, NOTI 1363 (decrypted payloads are block-padded)
+        require(has_pkt(sent, 0, 0, 183), "entry sync emits NOTI 183 (auction open)");
+        require(has_pkt(sent, 0, 0, 99), "entry sync emits NOTI 99 (new mail count)");
+        require(has_pkt(sent, 0, 0, 1363), "entry sync emits NOTI 1363 (club name)");
+        {
+            const auto n183 = find_pkt_plain(seed, sent, 0, 0, 183);
+            require(n183.size() >= 1 && n183[0] == 2, "NOTI 183 silent open = {2}");
+            const auto n99 = find_pkt_plain(seed, sent, 0, 0, 99);
+            require(n99.size() >= 2 && n99[0] == 0 && n99[1] == 0, "NOTI 99 zero unread");
+            const auto n1363 = find_pkt_plain(seed, sent, 0, 0, 1363);
+            require(n1363.size() >= 13 && gr::detail::u32le(std::span<const byte>(n1363).subspan(0, 4)) == 6u &&
+                    std::string(reinterpret_cast<const char*>(n1363.data() + 4), 6) == "DFO115", "NOTI 1363 club name");
+        }
+
+        // Verify Exit dialog (CMD 2285 in-world)
+        mark = sent.size();
+        require(session.receive(make_req(seed, 2285, seq++, {})), "CMD 2285 in-world");
+        {
+            const auto a2285 = find_pkt_plain(seed, sent, mark, 1, 2285);
+            require(a2285.size() >= 129 && a2285[0] == 1, "ACK 2285 >= 129B with ok=1");
+            for (std::size_t i = 1; i < a2285.size(); ++i) require(a2285[i] == 0, "ACK 2285 zero payload");
+        }
+
+        // Verify Village Return (CMD 1301)
+        mark = sent.size();
+        require(session.receive(make_req(seed, 1301, seq++, {})), "CMD 1301 return to village");
+        {
+            const auto a1301 = find_pkt_plain(seed, sent, mark, 1, 1301);
+            require(a1301.size() >= 9 && a1301[0] == 1, "ACK 1301 >= 9B");
+            require(gr::detail::u32le(std::span<const byte>(a1301).subspan(1, 4)) >= 1u, "ACK 1301 town >= 1");
+        }
+
+        // Verify Adventure Overview (CMD 1395 mode 2 & mode 0)
+        {
+            Bytes req2;
+            u16(req2, static_cast<std::uint16_t>(role_id));
+            u32(req2, 2u);
+            req2.resize(16, 0);
+            mark = sent.size();
+            require(session.receive(make_req(seed, 1395, seq++, req2)), "CMD 1395 mode 2");
+            const auto a1395_2 = find_pkt_plain(seed, sent, mark, 1, 1395);
+            require(a1395_2.size() >= 16 && a1395_2[0] == 1, "ACK 1395 mode 2 size");
+            require(gr::detail::u32le(std::span<const byte>(a1395_2).subspan(1, 4)) == 2u, "ACK 1395 mode 2 tag");
+            require(a1395_2[5] == 1, "ACK 1395 mode 2 server_id=1");
+            require(gr::detail::u32le(std::span<const byte>(a1395_2).subspan(6, 4)) == static_cast<std::uint32_t>(acc), "ACK 1395 mode 2 account");
+            require(gr::detail::u16le(std::span<const byte>(a1395_2).subspan(10, 2)) == static_cast<std::uint16_t>(role_id), "ACK 1395 mode 2 actor");
+
+            Bytes req0;
+            u16(req0, static_cast<std::uint16_t>(role_id));
+            u32(req0, 0u);
+            req0.resize(16, 0);
+            mark = sent.size();
+            require(session.receive(make_req(seed, 1395, seq++, req0)), "CMD 1395 mode 0");
+            const auto a1395_0 = find_pkt_plain(seed, sent, mark, 1, 1395);
+            require(a1395_0.size() >= 63, "ACK 1395 mode 0 size");
+            require(a1395_0[0] == 1 && a1395_0[5] == 1, "ACK 1395 mode 0 ok/server");
+            require(gr::detail::u32le(std::span<const byte>(a1395_0).subspan(6, 4)) == static_cast<std::uint32_t>(acc), "ACK 1395 mode 0 account");
+            require(gr::detail::u16le(std::span<const byte>(a1395_0).subspan(10, 2)) == static_cast<std::uint16_t>(role_id), "ACK 1395 mode 0 actor");
+            require(gr::detail::u32le(std::span<const byte>(a1395_0).subspan(20, 4)) == 16u, "ACK 1395 mode 0 blob len");
+            require(gr::detail::u32le(std::span<const byte>(a1395_0).subspan(40, 4)) == 6u, "ACK 1395 mode 0 name len");
+            require(std::string(reinterpret_cast<const char*>(a1395_0.data() + 44), 6) == "DFO115", "ACK 1395 mode 0 club name");
+        }
+
+        // Verify CMD 1565 sub-query
+        {
+            Bytes r1565(88, 0);
+            r1565[0] = 5;
+            mark = sent.size();
+            require(session.receive(make_req(seed, 1565, seq++, r1565)), "CMD 1565");
+            const auto a1565 = find_pkt_plain(seed, sent, mark, 1, 1565);
+            require(a1565.size() >= 89 && a1565[0] == 1 && a1565[1] == 5, "ACK 1565 size & echo");
+            require(gr::detail::u32le(std::span<const byte>(a1565).subspan(5, 4)) == 0u, "ACK 1565 result=0");
+        }
+
+        // Verify Mailbox (96/97, 95, 134, 135)
+        {
+            Bytes r96(8, 0); r96[0] = 0;
+            mark = sent.size();
+            require(session.receive(make_req(seed, 96, seq++, r96)), "CMD 96");
+            const auto a96 = find_pkt_plain(seed, sent, mark, 1, 96);
+            const auto n97 = find_pkt_plain(seed, sent, mark, 0, 97);
+            require(a96.size() >= 4 && a96[0] == 1 && a96[1] == 0, "ACK 96 >= 4B");
+            require(n97.size() >= 6 && n97[0] == 0 && n97[1] == 0, "NOTI 97 >= 6B empty");
+
+            mark = sent.size();
+            require(session.receive(make_req(seed, 95, seq++, Bytes(8, 0))), "CMD 95");
+            const auto a95 = find_pkt_plain(seed, sent, mark, 1, 95);
+            require(a95.size() >= 6 && a95[0] == 1, "ACK 95 >= 6B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 134, seq++, Bytes(8, 0))), "CMD 134");
+            const auto a134 = find_pkt_plain(seed, sent, mark, 1, 134);
+            require(a134.size() >= 5 && a134[0] == 1, "ACK 134 >= 5B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 135, seq++, Bytes(8, 0))), "CMD 135");
+            const auto a135 = find_pkt_plain(seed, sent, mark, 1, 135);
+            require(a135.size() >= 3 && a135[0] == 0, "ACK 135 >= 3B refusal");
+        }
+
+        // Verify Auction (182, 186, 188, 189, 1839)
+        {
+            Bytes r182(16, 0);
+            r182[0] = 0x34; r182[1] = 0x12;
+            mark = sent.size();
+            require(session.receive(make_req(seed, 182, seq++, r182)), "CMD 182");
+            const auto a182 = find_pkt_plain(seed, sent, mark, 1, 182);
+            require(a182.size() >= 65 && a182[0] == 1 &&
+                    gr::detail::u32le(std::span<const byte>(a182).subspan(1, 4)) == 0x1234u, "ACK 182 >= 65B with item echo");
+
+            mark = sent.size();
+            require(session.receive(make_req(seed, 186, seq++, Bytes(16, 0))), "CMD 186");
+            require(find_pkt_plain(seed, sent, mark, 1, 186).size() >= 7, "ACK 186 >= 7B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 188, seq++, Bytes(8, 0))), "CMD 188");
+            require(find_pkt_plain(seed, sent, mark, 1, 188).size() >= 3, "ACK 188 >= 3B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 189, seq++, Bytes(8, 0))), "CMD 189");
+            require(find_pkt_plain(seed, sent, mark, 1, 189).size() >= 3, "ACK 189 >= 3B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 1839, seq++, Bytes(8, 0))), "CMD 1839");
+            const auto a1839 = find_pkt_plain(seed, sent, mark, 1, 1839);
+            require(a1839.size() >= 1 && a1839[0] == 1, "ACK 1839 >= 1B");
+        }
+
+        // Verify Titlebook (409, 560), Ranking (1498, 1499, 1500), PvP/Collection/Explorer/Social (195, 1468, 375, 62)
+        {
+            Bytes r409(16, 0);
+            r409[0] = 0x7b;
+            mark = sent.size();
+            require(session.receive(make_req(seed, 409, seq++, r409)), "CMD 409");
+            const auto a409 = find_pkt_plain(seed, sent, mark, 1, 409);
+            require(a409.size() >= 11 && a409[0] == 1 &&
+                    gr::detail::u32le(std::span<const byte>(a409).subspan(1, 4)) == 0x7bu, "ACK 409 >= 11B with quest echo");
+
+            Bytes r560(8, 0);
+            r560[0] = 0x55;
+            mark = sent.size();
+            require(session.receive(make_req(seed, 560, seq++, r560)), "CMD 560");
+            const auto a560 = find_pkt_plain(seed, sent, mark, 1, 560);
+            require(a560.size() >= 5 && a560[0] == 1 && a560[1] == 0x55, "ACK 560 >= 5B");
+
+            mark = sent.size();
+            require(session.receive(make_req(seed, 1498, seq++, Bytes(8, 0))), "CMD 1498");
+            require(find_pkt_plain(seed, sent, mark, 1, 1498).size() >= 137, "ACK 1498 >= 137B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 1499, seq++, Bytes(8, 0))), "CMD 1499");
+            require(find_pkt_plain(seed, sent, mark, 1, 1499).size() >= 6, "ACK 1499 >= 6B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 1500, seq++, Bytes(8, 0))), "CMD 1500");
+            require(find_pkt_plain(seed, sent, mark, 1, 1500).size() >= 161, "ACK 1500 >= 161B");
+
+            mark = sent.size();
+            require(session.receive(make_req(seed, 195, seq++, Bytes(8, 0))), "CMD 195");
+            require(find_pkt_plain(seed, sent, mark, 1, 195).size() >= 6, "ACK 195 >= 6B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 1468, seq++, Bytes(8, 0))), "CMD 1468");
+            require(find_pkt_plain(seed, sent, mark, 1, 1468).size() >= 2, "ACK 1468 >= 2B");
+            mark = sent.size();
+            require(session.receive(make_req(seed, 375, seq++, Bytes(8, 0))), "CMD 375");
+            require(find_pkt_plain(seed, sent, mark, 1, 375).size() >= 71, "ACK 375 >= 71B");
+            Bytes r62(8, 0); r62[0] = 3;
+            mark = sent.size();
+            require(session.receive(make_req(seed, 62, seq++, r62)), "CMD 62");
+            const auto a62 = find_pkt_plain(seed, sent, mark, 1, 62);
+            require(a62.size() >= 2 && a62[0] == 1 && a62[1] == 3, "ACK 62 >= 2B with op echo");
+        }
+
+        // Verify Character Select (CMD 7) -> pre-entry Exit dialog (CMD 2285)
+        {
+            mark = sent.size();
+            require(session.receive(make_req(seed, 7, seq++, Bytes(8, 0))), "CMD 7 char select");
+            const auto a7 = find_pkt_plain(seed, sent, mark, 1, 7);
+            require(a7.size() >= 5 && a7[0] == 1, "ACK 7 >= 5B");
+
+            mark = sent.size();
+            require(session.receive(make_req(seed, 2285, seq++, {})), "CMD 2285 pre-entry");
+            const auto a2285_pre = find_pkt_plain(seed, sent, mark, 1, 2285);
+            require(a2285_pre.size() >= 129 && a2285_pre[0] == 1, "ACK 2285 pre-entry >= 129B");
+        }
+
+            // Verify gate-edge return nudge & CMD 15 debounce in an isolated session
+        {
+            store.save_native_position(acc, role_id, 38, 2, 115, 274);
+            std::vector<Bytes> sent2;
+            std::vector<std::string> ev2;
+            ns::Scenario sc2{38, 2, 115, 274, {{32, 197, 1080, 150}}};
+            sc2.skill_tree_enabled = true;
+            sc2.full_systems_enabled = true;
+            sc2.dungeon_return_debounce_ms = 800;
+            sc2.dungeon_catalog = cat;
+            if (have_qtsv) sc2.quest_catalog = qcat;
+
+            ns::NativeSession s2(store, seed,
+                [&](std::span<const byte> f) { sent2.emplace_back(f.begin(), f.end()); },
+                [&](std::string_view ev) { ev2.emplace_back(ev); },
+                sc2);
+            std::uint16_t seq2 = 0;
+            s2.start();
+            require(s2.receive(make_req(seed, 1554, seq2++, precheck("dgn_tester"))), "s2 precheck");
+            require(s2.receive(make_req(seed, 1, seq2++, login("dgn_tester", "local-Test-password9"))), "s2 login");
+            require(s2.receive(make_req(seed, 4, seq2++, select_slot(0))), "s2 select");
+            require(s2.complete_entry(), "s2 complete_entry");
+
+            auto m2 = sent2.size();
+            require(s2.receive(make_req(seed, 15, seq2++, Bytes(4, 0))), "s2 CMD 15 open");
+            require(has_pkt(sent2, m2, 0, 27), "s2 NOTI 27 emitted on initial CMD 15");
+
+            m2 = sent2.size();
+            require(s2.receive(make_req(seed, 132, seq2++, Bytes{})), "s2 CMD 132 exit select");
+            require(has_pkt(sent2, m2, 0, 132) && has_pkt(sent2, m2, 0, 24), "s2 NOTI 132 + NOTI 24");
+            const auto pos_after = store.native_position(acc, role_id);
+            require(pos_after && pos_after->town == 38 && pos_after->area == 2 && pos_after->x == 280,
+                    "s2 CMD 132 nudged x from 115 to 280");
+
+            // Immediate residual CMD 15 must be debounced (ACK 15 = {1}, NO NOTI 27)
+            m2 = sent2.size();
+            require(s2.receive(make_req(seed, 15, seq2++, Bytes(4, 0))), "s2 bounced CMD 15");
+            const auto a15_deb = find_pkt_plain(seed, sent2, m2, 1, 15);
+            require(a15_deb.size() >= 1 && a15_deb[0] == 1, "s2 debounced ACK 15 == {1}");
+            require(!has_pkt(sent2, m2, 0, 27), "s2 debounced CMD 15 must NOT emit NOTI 27");
+        }
+
+        // Verify NOTI 29 team / can_pass / spo_flag / spo_index wire encoding & Thunderland map 76131
+        {
+            const std::array<nd::SpawnedMonster, 1> sm{{
+                {4096u, 0u, 109015589u, 5u, 0u, 0u, 1u, 1u, 3u, false}
+            }};
+            const auto n29 = nd::encode_start_map_fresh(0, 0, 1u, 76131u, sm);
+            // prefix(31) + mode(1) + map_id(4) + count(1) = 37; row size = 22
+            require(n29.size() == 37 + 22 + 4, "NOTI 29 exact size with 1 monster");
+            const std::size_t row = 37;
+            require(n29[row + 15] == 1u, "NOTI 29 spo_flag offset +15");
+            require(n29[row + 16] == 3u, "NOTI 29 spo_index offset +16");
+            require(gr::detail::u32le(std::span<const byte>(n29).subspan(row + 17, 4)) == 0u, "NOTI 29 team offset +17");
+            require(n29[row + 21] == 1u, "NOTI 29 can_pass offset +21");
+
+            const auto m76131 = cat->monsters_for_map(76131u);
+            if (!m76131.empty()) {
+                for (const auto& mon : m76131) {
+                    if (mon.template_id == 109015589u) {
+                        require(mon.team == 0u && mon.can_pass == 1u, "map 76131 Seria (109015589) must be team=0 can_pass=1");
+                    }
+                    require(!(mon.team != 0u && mon.can_pass == 0u), "map 76131 must have no blocking hostile enemy");
+                }
+            }
         }
 
         std::cout << "native_dungeon_selftest OK (dungeons=" << cat->dungeon_count()

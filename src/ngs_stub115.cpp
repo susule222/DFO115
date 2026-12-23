@@ -24,6 +24,7 @@ std::uint64_t g_ret[7]{0, 0, 0, 0, 0, 0, 0};
 bool g_plugins_enabled = false;
 bool g_fast_channel_select = true;
 bool g_high_dpi = true;
+bool g_intro_skip_fix = true;
 std::wstring g_plugins_dir = L"plugins";
 std::filesystem::path g_base_dir;
 std::vector<HMODULE> g_loaded_plugins;
@@ -156,6 +157,8 @@ void init_from_module(HMODULE self) {
             g_fast_channel_select = (val != "0");
         } else if (key == "high_dpi") {
             g_high_dpi = (val != "0");
+        } else if (key == "intro_skip_fix") {
+            g_intro_skip_fix = (val != "0");
         } else if (key == "plugins_dir" && !val.empty()) {
             const int wlen = MultiByteToWideChar(CP_UTF8, 0, val.c_str(), -1, nullptr, 0);
             if (wlen > 1) {
@@ -248,6 +251,9 @@ std::uintptr_t g_exe_base = 0;
 
 using FnOnResize = void(__fastcall*)(void*);
 using FnInitControl = bool(__fastcall*)(void*, void*, void*);
+using FnScene5Update = void(__fastcall*)(void*);
+using FnGetVoidPtr = void*(__fastcall*)();
+using FnGetBoolFromPtr = bool(__fastcall*)(void*);
 using FnGetVec2 = float*(__fastcall*)(float*);
 using FnSetLocalPos = void(__fastcall*)(void*, const float*);
 using FnSetPos = void(__fastcall*)(void*, float, float);
@@ -270,6 +276,7 @@ struct DfoSsoWString {
 
 FnInitControl g_orig_channel_init_control = nullptr;
 FnOnResize g_orig_channel_on_resize = nullptr;
+FnScene5Update g_orig_scene5_update = nullptr;
 
 bool is_readable(const void* p, std::size_t len) {
     const auto addr = reinterpret_cast<std::uintptr_t>(p);
@@ -592,6 +599,32 @@ bool __fastcall hook_channel_init_control(void* self, void* a2, void* a3) {
     return ok;
 }
 
+void __fastcall hook_scene5_update(void* self) {
+    if (g_exe_base && is_readable(self, 0x94)) {
+        auto get_net = reinterpret_cast<FnGetVoidPtr>(g_exe_base + 0x6E6FC00);
+        auto is_connected_fn = reinterpret_cast<FnGetBoolFromPtr>(g_exe_base + 0x46A7B30);
+        auto is_logging_out_fn = reinterpret_cast<FnGetBoolFromPtr>(g_exe_base + 0x6E72220);
+        auto is_moving_fn = reinterpret_cast<FnGetBoolFromPtr>(g_exe_base + 0x52EB500);
+
+        void* net = get_net();
+        const bool connected = net ? is_connected_fn(net) : false;
+        const bool logging_out = net ? is_logging_out_fn(net) : false;
+        const bool is_moving = is_moving_fn(nullptr);
+
+        const auto* auto_state_ptr = reinterpret_cast<const std::int32_t*>(g_exe_base + 0xE8E75F0);
+        const auto* saved_slot_ptr = reinterpret_cast<const std::int32_t*>(g_exe_base + 0xDE9674C);
+        const std::int32_t auto_state = is_readable(auto_state_ptr, sizeof(std::int32_t)) ? *auto_state_ptr : 0;
+        const std::int32_t saved_slot = is_readable(saved_slot_ptr, sizeof(std::int32_t)) ? *saved_slot_ptr : -1;
+
+        if (!connected && !logging_out && !is_moving && (auto_state == 0 || saved_slot < 0)) {
+            *reinterpret_cast<std::int32_t*>(static_cast<unsigned char*>(self) + 0x90) = 6;
+        }
+    }
+    if (g_orig_scene5_update) {
+        g_orig_scene5_update(self);
+    }
+}
+
 bool patch_vtable_slot(std::uintptr_t exe, std::uintptr_t slot_rva, std::uintptr_t expected_rva,
                        void* replacement, void** out_orig, const char* label) {
     auto** slot = reinterpret_cast<void**>(exe + slot_rva);
@@ -619,6 +652,55 @@ bool patch_vtable_slot(std::uintptr_t exe, std::uintptr_t slot_rva, std::uintptr
                   label, static_cast<unsigned long long>(slot_rva));
     log_line(msg);
     return true;
+}
+
+std::uint32_t __fastcall poll_intro_skip_keys() {
+    static std::atomic_bool logged_iat{false};
+    if (!logged_iat.exchange(true) && g_exe_base) {
+        const auto iat_slot = g_exe_base + 0x92D2D70;
+        std::uintptr_t iat_target = 0;
+        if (is_readable(reinterpret_cast<const void*>(iat_slot), sizeof(iat_target))) {
+            iat_target = *reinterpret_cast<const std::uintptr_t*>(iat_slot);
+        }
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        const auto p_async = user32 ? reinterpret_cast<std::uintptr_t>(GetProcAddress(user32, "GetAsyncKeyState")) : 0;
+        const auto p_key = user32 ? reinterpret_cast<std::uintptr_t>(GetProcAddress(user32, "GetKeyState")) : 0;
+        const char* match = (iat_target && iat_target == p_async) ? "GetAsyncKeyState"
+                          : (iat_target && iat_target == p_key) ? "GetKeyState"
+                          : "other";
+        char msg[224]{};
+        std::snprintf(msg, sizeof(msg),
+                      "intro_skip: IAT[0x92D2D70]=0x%llX (%s) async=0x%llX key=0x%llX",
+                      static_cast<unsigned long long>(iat_target), match,
+                      static_cast<unsigned long long>(p_async),
+                      static_cast<unsigned long long>(p_key));
+        log_line(msg);
+    }
+
+    static std::atomic_uint64_t last_peek_ms{0};
+    const std::uint64_t now = GetTickCount64();
+    const std::uint64_t prev = last_peek_ms.load(std::memory_order_relaxed);
+    if (now - prev >= 16) {
+        last_peek_ms.store(now, std::memory_order_relaxed);
+        MSG msg{};
+        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+    }
+
+    const bool esc_down = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+    const bool shift_down = ((GetAsyncKeyState(VK_SHIFT) |
+                              GetAsyncKeyState(VK_LSHIFT) |
+                              GetAsyncKeyState(VK_RSHIFT)) & 0x8000) != 0;
+
+    static std::atomic_uint32_t prev_mask{0xFFFFFFFFu};
+    const std::uint32_t mask = (esc_down ? 1u : 0u) | (shift_down ? 2u : 0u);
+    if (prev_mask.exchange(mask, std::memory_order_relaxed) != mask) {
+        char msg[96]{};
+        std::snprintf(msg, sizeof(msg), "intro_skip: esc=%u shift=%u",
+                      esc_down ? 1u : 0u, shift_down ? 1u : 0u);
+        log_line(msg);
+    }
+
+    return (esc_down ? 1u : 0u) | (shift_down ? 0x100u : 0u);
 }
 
 void apply_115us_ngs_start_patch() {
@@ -687,12 +769,41 @@ void apply_115us_ngs_start_patch() {
     patch_verified(0x6F8ACE2, kMbtwcExp4, sizeof(kMbtwcExp4), 0, kMbtwcUtf8, sizeof(kMbtwcUtf8), "mbtwc_utf8_4");
     patch_verified(0x6F8ADD8, kMbtwcExp5, sizeof(kMbtwcExp5), 0, kMbtwcUtf8, sizeof(kMbtwcUtf8), "mbtwc_utf8_5");
 
+    // Fix Season 11 opening intro hotkey polling (RVA 0x5A80897..0x5A80912, 124 bytes):
+    //   Original code checks only VK_LSHIFT (0xA0), compares ax with exact 0x8000/0x8001,
+    //   and spins 20s with no PeekMessage. Redirect to poll_intro_skip_keys() returning
+    //   sil = esc ? 1 : 0 and bl = (LSHIFT|RSHIFT|SHIFT) ? 1 : 0.
+    if (g_intro_skip_fix) {
+        static constexpr unsigned char kIntroKeyExp[124] = {
+            0x32, 0xDB, 0xB9, 0x1B, 0x00, 0x00, 0x00, 0xFF, 0x15, 0xCC, 0x24, 0x85, 0x03, 0x66, 0x85, 0xC0,
+            0x75, 0x05, 0x40, 0x32, 0xF6, 0xEB, 0x28, 0x66, 0x3B, 0xC6, 0x75, 0x05, 0x40, 0xB6, 0x01, 0xEB,
+            0x1E, 0xB9, 0x01, 0x80, 0xFF, 0xFF, 0x66, 0x3B, 0xC1, 0x75, 0x05, 0x40, 0xB6, 0x02, 0xEB, 0x0F,
+            0x0F, 0xB6, 0xF3, 0x66, 0x83, 0xF8, 0x01, 0xB8, 0x03, 0x00, 0x00, 0x00, 0x0F, 0x44, 0xF0, 0xB9,
+            0xA0, 0x00, 0x00, 0x00, 0xFF, 0x15, 0x8F, 0x24, 0x85, 0x03, 0x66, 0x85, 0xC0, 0x74, 0x2D, 0xB9,
+            0x00, 0x80, 0xFF, 0xFF, 0x66, 0x3B, 0xC1, 0x75, 0x04, 0xB3, 0x01, 0xEB, 0x1F, 0xB9, 0x01, 0x80,
+            0xFF, 0xFF, 0x66, 0x3B, 0xC1, 0x75, 0x04, 0xB3, 0x02, 0xEB, 0x11, 0x32, 0xC9, 0x0F, 0xB6, 0xD9,
+            0x66, 0x83, 0xF8, 0x01, 0xB8, 0x03, 0x00, 0x00, 0x00, 0x0F, 0x44, 0xD8
+        };
+        unsigned char intro_rep[sizeof(kIntroKeyExp)];
+        std::memset(intro_rep, 0x90, sizeof(intro_rep));
+        intro_rep[0] = 0x48; intro_rep[1] = 0xB8; // mov rax, imm64
+        const std::uintptr_t fn_addr = reinterpret_cast<std::uintptr_t>(&poll_intro_skip_keys);
+        std::memcpy(intro_rep + 2, &fn_addr, sizeof(fn_addr));
+        intro_rep[10] = 0xFF; intro_rep[11] = 0xD0; // call rax
+        intro_rep[12] = 0x0F; intro_rep[13] = 0xB6; intro_rep[14] = 0xF0; // movzx esi, al
+        intro_rep[15] = 0xC1; intro_rep[16] = 0xE8; intro_rep[17] = 0x08; // shr eax, 8
+        intro_rep[18] = 0x0F; intro_rep[19] = 0xB6; intro_rep[20] = 0xD8; // movzx ebx, al
+        patch_verified(0x5A80897, kIntroKeyExp, sizeof(kIntroKeyExp), 0, intro_rep, sizeof(intro_rep), "intro_skip_keys");
+    }
+
     if (!g_fast_channel_select) return;
-    // 1) CNSelectChannelModule::AutoSelectChannel (RVA 0x55F4FB3): cmp [rcx+0x90], 6 -> 0
-    //    Skips auto-entering channel 1 on frame 0 so the player chooses a channel before Character Select.
-    static constexpr unsigned char kRetryExp[7] = { 0x83, 0xB9, 0x90, 0x00, 0x00, 0x00, 0x06 };
-    static constexpr unsigned char kRetryRep[1] = { 0x00 };
-    patch_verified(0x55F4FB3, kRetryExp, sizeof(kRetryExp), 6, kRetryRep, sizeof(kRetryRep), "auto_retry_0");
+    // 1) CNSelectChannelModule::Update (vtable RVA 0xAA19090 -> 0x55F5AE0):
+    //    Keep DFO.exe's native retry threshold (6) intact so channel-move reconnects
+    //    never spuriously fire CMD 3 + Disconnect on the newly opened channel socket.
+    //    Only fast-forward [self+0x90] = 6 when disconnected and no auto-login move is active.
+    patch_vtable_slot(g_exe_base, 0xAA19090, 0x55F5AE0,
+                      reinterpret_cast<void*>(&hook_scene5_update),
+                      reinterpret_cast<void**>(&g_orig_scene5_update), "scene5_Update");
 
     // 2) CNSelectChannelModule::AutoSelectChannel (RVA 0x55F5190): call MinimumUserSelectChannel -> xor eax, eax; nop*3
     //    Prevents AutoSelectChannel from auto-connecting to a random 127.0.0.2 channel before opening 0x145.

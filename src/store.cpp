@@ -14,6 +14,7 @@
 #include <sstream>
 #include <iomanip>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace dfo {
 namespace {
@@ -2951,58 +2952,311 @@ void Store::complete_quest(std::int64_t account, std::int64_t role, std::uint16_
     tx.commit();
 }
 
-NativeInventoryItem Store::add_inventory_item(std::int64_t account, std::int64_t role,
-    std::uint32_t template_id, std::uint32_t amount, std::uint16_t durability, std::uint16_t preferred_slot) {
-    if (template_id == 0 || amount == 0) throw std::runtime_error("invalid add_inventory_item args");
+std::vector<NativeInventoryItem> Store::grant_inventory_item(std::int64_t account, std::int64_t role,
+    std::uint32_t template_id, std::uint32_t amount, const InventoryGrantPolicy& policy,
+    std::uint16_t preferred_slot) {
+    if (template_id == 0 || amount == 0)
+        throw std::runtime_error("invalid grant_inventory_item args");
+    if (policy.slot_min < 1 || policy.slot_max < policy.slot_min || policy.slot_max > 32767)
+        throw std::runtime_error("invalid inventory grant slot range");
+    const int search_max = static_cast<int>(std::min<std::uint16_t>(32767u, std::max(policy.slot_max, policy.stack_slot_max)));
+    const int slot_min = static_cast<int>(policy.slot_min);
+    const int slot_max = static_cast<int>(policy.slot_max);
     const std::scoped_lock lock(mu_);
     Transaction tx(db_);
     if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
-    if (durability == 0) {
-        Statement find_stack(db_, "SELECT slot,data,revision FROM native_inventory WHERE role=? AND template_id=? AND durability=0 ORDER BY slot LIMIT 1");
-        find_stack.number(1, role); find_stack.number(2, template_id);
-        if (find_stack.next()) {
-            const auto slot = static_cast<int>(find_stack.number(0));
-            const auto cur = static_cast<std::uint64_t>(find_stack.number(1));
-            const auto rev = find_stack.number(2);
-            const auto next_qty = static_cast<std::uint32_t>(std::min<std::uint64_t>(cur + amount, 1000000ULL));
-            const auto next_rev = next_revision(rev);
-            Statement upd(db_, "UPDATE native_inventory SET data=?,revision=? WHERE role=? AND slot=?");
-            upd.number(1, next_qty); upd.number(2, next_rev); upd.number(3, role); upd.number(4, slot); upd.write();
-            tx.commit();
-            return {slot, template_id, next_qty, 0, next_rev};
-        }
+
+    std::unordered_set<int> used;
+    Statement occ(db_, "SELECT slot FROM native_inventory WHERE role=?");
+    occ.number(1, role);
+    while (occ.next()) {
+        used.insert(static_cast<int>(occ.number(0)));
     }
-    int slot = preferred_slot >= 1 && preferred_slot <= 255 ? static_cast<int>(preferred_slot) : 0;
-    if (slot) {
-        Statement chk(db_, "SELECT count(*) FROM native_inventory WHERE role=? AND slot=?");
-        chk.number(1, role); chk.number(2, slot);
-        if (chk.next() && chk.number(0) > 0) slot = 0;
-    }
-    if (!slot) {
-        const int base = durability > 0 ? 9 : 65;
-        const int limit = durability > 0 ? 64 : 160;
-        std::array<bool, 256> used{};
-        Statement occ(db_, "SELECT slot FROM native_inventory WHERE role=?");
-        occ.number(1, role);
-        while (occ.next()) {
-            const auto s = occ.number(0);
-            if (s >= 0 && s < 256) used[static_cast<std::size_t>(s)] = true;
-        }
-        for (int s = base; s <= limit; ++s) {
-            if (!used[static_cast<std::size_t>(s)]) { slot = s; break; }
-        }
-        if (!slot) {
-            for (int s = 9; s < 255; ++s) {
-                if (!used[static_cast<std::size_t>(s)]) { slot = s; break; }
+
+    auto alloc_slot = [&](bool allow_preferred) -> int {
+        if (allow_preferred && preferred_slot >= policy.slot_min && preferred_slot <= policy.slot_max) {
+            const int pref = static_cast<int>(preferred_slot);
+            if (!used.contains(pref)) {
+                used.insert(pref);
+                return pref;
             }
         }
+        for (int s = slot_min; s <= slot_max; ++s) {
+            if (!used.contains(s)) {
+                used.insert(s);
+                return s;
+            }
+        }
+        return 0;
+    };
+
+    std::vector<NativeInventoryItem> out;
+    if (!policy.stackable) {
+        if (amount > 64u)
+            throw NativeInventoryMoveRejected("equipment grant amount exceeds tab capacity");
+        out.reserve(amount);
+        for (std::uint32_t i = 0; i < amount; ++i) {
+            const int slot = alloc_slot(i == 0u);
+            if (slot == 0)
+                throw NativeInventoryMoveRejected("inventory tab full");
+            Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,0,?,1)");
+            ins.number(1, role);
+            ins.number(2, slot);
+            ins.number(3, template_id);
+            ins.number(4, policy.durability);
+            ins.write();
+            out.push_back({slot, template_id, 0u, policy.durability, 1});
+        }
+        tx.commit();
+        return out;
     }
-    if (!slot) throw NativeInventoryMoveRejected("inventory full");
-    Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,1)");
-    ins.number(1, role); ins.number(2, slot); ins.number(3, template_id);
-    ins.number(4, amount); ins.number(5, durability); ins.write();
+
+    const std::uint32_t cap = std::max<std::uint32_t>(1u, policy.stack_limit);
+    std::uint32_t remaining = amount;
+    struct ExistingStack { int slot; std::uint32_t qty; std::int64_t rev; };
+    std::vector<ExistingStack> stacks;
+    {
+        Statement find_stack(db_, "SELECT slot,data,revision FROM native_inventory "
+                                  "WHERE role=? AND template_id=? AND durability=0 AND slot>=? AND slot<=? "
+                                  "ORDER BY slot");
+        find_stack.number(1, role);
+        find_stack.number(2, template_id);
+        find_stack.number(3, slot_min);
+        find_stack.number(4, search_max);
+        while (find_stack.next()) {
+            const int s = static_cast<int>(find_stack.number(0));
+            const auto d = static_cast<std::uint32_t>(find_stack.number(1));
+            const auto r = find_stack.number(2);
+            if (d < cap) stacks.push_back({s, d, r});
+        }
+    }
+    for (const auto& st : stacks) {
+        if (remaining == 0) break;
+        const std::uint32_t room = cap - st.qty;
+        const std::uint32_t take = std::min(remaining, room);
+        const std::uint32_t next_qty = st.qty + take;
+        const std::int64_t next_rev = next_revision(st.rev);
+        Statement upd(db_, "UPDATE native_inventory SET data=?,revision=? WHERE role=? AND slot=?");
+        upd.number(1, next_qty);
+        upd.number(2, next_rev);
+        upd.number(3, role);
+        upd.number(4, st.slot);
+        upd.write();
+        out.push_back({st.slot, template_id, next_qty, 0u, next_rev});
+        remaining -= take;
+    }
+
+    bool first_new = true;
+    while (remaining > 0) {
+        const int slot = alloc_slot(first_new);
+        first_new = false;
+        if (slot == 0)
+            throw NativeInventoryMoveRejected("inventory tab full");
+        const std::uint32_t take = std::min(remaining, cap);
+        Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,0,1)");
+        ins.number(1, role);
+        ins.number(2, slot);
+        ins.number(3, template_id);
+        ins.number(4, take);
+        ins.write();
+        out.push_back({slot, template_id, take, 0u, 1});
+        remaining -= take;
+    }
     tx.commit();
-    return {slot, template_id, amount, durability, 1};
+    return out;
+}
+
+std::size_t Store::repair_inventory_classification(std::int64_t account, std::int64_t role,
+    const std::function<std::optional<InventoryGrantPolicy>(std::uint32_t)>& classify) {
+    if (!classify) return 0;
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+
+    std::vector<NativeInventoryItem> rows;
+    std::unordered_set<int> used;
+    {
+        Statement q(db_, "SELECT slot,template_id,data,durability,revision FROM native_inventory WHERE role=? ORDER BY slot");
+        q.number(1, role);
+        while (q.next()) {
+            const auto item = read_inventory_item(q);
+            rows.push_back(item);
+            used.insert(item.slot);
+        }
+    }
+    if (rows.empty()) return 0;
+
+    std::size_t repaired = 0;
+    for (const auto& item : rows) {
+        const auto maybe_pol = classify(item.template_id);
+        if (!maybe_pol) continue;
+        const auto& pol = *maybe_pol;
+        if (pol.slot_min < 1 || pol.slot_max < pol.slot_min || pol.slot_max > 32767) continue;
+        const int search_max = static_cast<int>(std::min<std::uint16_t>(32767u, std::max(pol.slot_max, pol.stack_slot_max)));
+        const int slot_min = static_cast<int>(pol.slot_min);
+        const int slot_max = static_cast<int>(pol.slot_max);
+        const bool in_quick = pol.allow_quickslots && item.slot >= 1 && item.slot <= 8;
+        const bool in_tab = (item.slot >= slot_min && item.slot <= search_max) || in_quick;
+
+        if (!pol.stackable) {
+            const bool bad_data = (item.data != 0u);
+            const bool bad_dur = (item.durability == 0u && pol.durability > 0u);
+            if (in_tab && !bad_data && !bad_dur) continue;
+
+            const std::uint16_t target_dur = item.durability > 0u ? item.durability : pol.durability;
+            const std::int64_t next_rev = next_revision(item.revision);
+            if (in_tab && item.data <= 1u) {
+                Statement upd(db_, "UPDATE native_inventory SET data=0,durability=?,revision=? WHERE role=? AND slot=?");
+                upd.number(1, target_dur);
+                upd.number(2, next_rev);
+                upd.number(3, role);
+                upd.number(4, item.slot);
+                upd.write();
+                ++repaired;
+                continue;
+            }
+
+            const std::uint32_t count = (item.data >= 1u && item.data <= 16u) ? item.data : 1u;
+            std::vector<int> targets;
+            targets.reserve(count);
+            auto is_taken = [&](int s) {
+                if (s == item.slot) return false; // Will be vacated by this repair.
+                if (used.contains(s)) return true;
+                return std::find(targets.begin(), targets.end(), s) != targets.end();
+            };
+            for (std::uint32_t i = 0; i < count; ++i) {
+                int picked = 0;
+                for (int s = slot_min; s <= slot_max; ++s) {
+                    if (!is_taken(s)) { picked = s; break; }
+                }
+                if (!picked) {
+                    for (int s = slot_max + 1; s <= search_max; ++s) {
+                        if (!is_taken(s)) { picked = s; break; }
+                    }
+                }
+                if (!picked) break;
+                targets.push_back(picked);
+            }
+            if (targets.size() != count) continue; // Keep original row intact if target tab is completely full.
+
+            Statement del(db_, "DELETE FROM native_inventory WHERE role=? AND slot=?");
+            del.number(1, role);
+            del.number(2, item.slot);
+            del.write();
+            used.erase(item.slot);
+            for (const int dst : targets) {
+                Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,0,?,?)");
+                ins.number(1, role);
+                ins.number(2, dst);
+                ins.number(3, item.template_id);
+                ins.number(4, target_dur);
+                ins.number(5, next_rev);
+                ins.write();
+                used.insert(dst);
+            }
+            ++repaired;
+            continue;
+        }
+
+        if (in_tab) continue;
+
+        const std::uint32_t cap = std::max<std::uint32_t>(1u, pol.stack_limit);
+        std::uint32_t remaining = item.data == 0u ? 1u : item.data;
+        const std::int64_t next_rev = next_revision(item.revision);
+
+        struct DestStack { int slot; std::uint32_t qty; std::int64_t rev; };
+        std::vector<DestStack> dst_stacks;
+        std::uint64_t available = 0;
+        {
+            Statement qd(db_, "SELECT slot,data,revision FROM native_inventory "
+                              "WHERE role=? AND template_id=? AND durability=0 AND slot>=? AND slot<=? ORDER BY slot");
+            qd.number(1, role);
+            qd.number(2, item.template_id);
+            qd.number(3, slot_min);
+            qd.number(4, search_max);
+            while (qd.next()) {
+                const int s = static_cast<int>(qd.number(0));
+                const auto d = static_cast<std::uint32_t>(qd.number(1));
+                const auto r = qd.number(2);
+                if (d < cap) {
+                    dst_stacks.push_back({s, d, r});
+                    available += static_cast<std::uint64_t>(cap - d);
+                }
+            }
+        }
+        std::vector<int> new_slots;
+        std::uint64_t needed_after_merge = remaining > available ? (remaining - available) : 0;
+        if (needed_after_merge > 0) {
+            const std::uint64_t slots_needed = (needed_after_merge + cap - 1u) / cap;
+            for (int s = slot_min; s <= slot_max && new_slots.size() < slots_needed; ++s) {
+                if (!used.contains(s)) new_slots.push_back(s);
+            }
+            for (int s = slot_max + 1; s <= search_max && new_slots.size() < slots_needed; ++s) {
+                if (!used.contains(s)) new_slots.push_back(s);
+            }
+            if (new_slots.size() < slots_needed) continue; // Keep original row intact if target tab is full.
+        }
+
+        Statement del(db_, "DELETE FROM native_inventory WHERE role=? AND slot=?");
+        del.number(1, role);
+        del.number(2, item.slot);
+        del.write();
+        used.erase(item.slot);
+
+        for (const auto& st : dst_stacks) {
+            if (remaining == 0) break;
+            const std::uint32_t take = std::min(remaining, cap - st.qty);
+            Statement upd(db_, "UPDATE native_inventory SET data=?,revision=? WHERE role=? AND slot=?");
+            upd.number(1, st.qty + take);
+            upd.number(2, next_revision(st.rev));
+            upd.number(3, role);
+            upd.number(4, st.slot);
+            upd.write();
+            remaining -= take;
+        }
+        for (const int dst : new_slots) {
+            if (remaining == 0) break;
+            const std::uint32_t take = std::min(remaining, cap);
+            Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,0,?)");
+            ins.number(1, role);
+            ins.number(2, dst);
+            ins.number(3, item.template_id);
+            ins.number(4, take);
+            ins.number(5, next_rev);
+            ins.write();
+            used.insert(dst);
+            remaining -= take;
+        }
+        ++repaired;
+    }
+
+    if (repaired > 0) tx.commit();
+    return repaired;
+}
+
+NativeInventoryItem Store::add_inventory_item(std::int64_t account, std::int64_t role,
+    std::uint32_t template_id, std::uint32_t amount, std::uint16_t durability, std::uint16_t preferred_slot) {
+    InventoryGrantPolicy policy{};
+    if (durability > 0u) {
+        policy.slot_min = 9u;
+        policy.slot_max = 48u;
+        policy.stack_slot_max = 64u;
+        policy.stack_limit = 1u;
+        policy.durability = durability;
+        policy.stackable = false;
+        policy.allow_quickslots = false;
+    } else {
+        policy.slot_min = 65u;
+        policy.slot_max = 104u;
+        policy.stack_slot_max = 120u;
+        policy.stack_limit = 1000000u;
+        policy.durability = 0u;
+        policy.stackable = true;
+        policy.allow_quickslots = true;
+    }
+    const auto added = grant_inventory_item(account, role, template_id, amount, policy, preferred_slot);
+    if (added.empty()) throw std::runtime_error("grant_inventory_item returned empty");
+    return added.front();
 }
 
 std::optional<NativeInventoryItem> Store::consume_inventory_item(std::int64_t account, std::int64_t role,

@@ -105,10 +105,20 @@ public sealed class GmDatabaseService
         };
     }
 
+    private void EnsureWritableDb(string dbPath)
+    {
+        if (_config.IsProtectedSeedSnapshot(dbPath))
+        {
+            throw new InvalidOperationException("runtime/native/native-lab.sqlite 为只读稳定快照，原生服务端实际运行在 local-host.sqlite，请先切换到宿主机直连工作库后再执行 GM 修改。");
+        }
+    }
+
     public void RestoreBackup(string backupPath, string targetDbPath)
     {
         if (!File.Exists(backupPath))
             throw new FileNotFoundException("备份文件不存在", backupPath);
+
+        EnsureWritableDb(targetDbPath);
 
         if (File.Exists(targetDbPath))
         {
@@ -130,6 +140,7 @@ public sealed class GmDatabaseService
 
     private void AutoBackupIfEnabled(string dbPath, string reason)
     {
+        EnsureWritableDb(dbPath);
         if (_config.Current.AutoBackupBeforeGmWrite && File.Exists(dbPath))
         {
             BackupDatabase(dbPath, reason);
@@ -570,6 +581,29 @@ public sealed class GmDatabaseService
                 {
                     RoleId = r.GetInt64(0),
                     Slot = r.GetInt32(1),
+                    TemplateId = r.GetInt64(2),
+                    Data = r.GetInt64(3),
+                    Durability = r.GetInt32(4),
+                    Revision = r.GetInt64(5),
+                    Space = "equip"
+                });
+            }
+        }
+
+        if (tables.Contains("native_equipment_any"))
+        {
+            var seenEquip = snap.Equipment.Select(e => (e.RoleId, e.Slot)).ToHashSet();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT role, slot, template_id, data, durability, revision FROM native_equipment_any ORDER BY role, slot";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var key = (r.GetInt64(0), r.GetInt32(1));
+                if (!seenEquip.Add(key)) continue;
+                snap.Equipment.Add(new GmInventoryItem
+                {
+                    RoleId = key.Item1,
+                    Slot = key.Item2,
                     TemplateId = r.GetInt64(2),
                     Data = r.GetInt64(3),
                     Durability = r.GetInt32(4),

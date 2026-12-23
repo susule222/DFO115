@@ -188,6 +188,46 @@ public static class SelfTestRunner
             Assert(savedNgs.Exists && savedNgs.Flag5 == "0" && savedNgs.NetIsolate && savedNgs.ImeFix,
                 "ngs_stub.ini saved with 5=0 and verified");
 
+            // 4b. Auto-stop local server when game client exits
+            var rtCfg = new ConfigService(Path.Combine(tempRoot, "rt_cfg"));
+            rtCfg.Current.ServerRootDir = Path.Combine(tempRoot, "no_real_server");
+            Assert(rtCfg.Current.AutoStopServerOnGameExit, "AutoStopServerOnGameExit defaults to true");
+            var rtSvc = new RuntimeService(rtCfg, mods);
+            bool? lastStopped = null;
+            rtSvc.GameExited += stopped => lastStopped = stopped;
+            Assert(rtSvc.HandleClientExited(12345, 0) && lastStopped == true,
+                "HandleClientExited triggers server auto-stop when enabled");
+            rtCfg.Current.AutoStopServerOnGameExit = false;
+            lastStopped = null;
+            Assert(!rtSvc.HandleClientExited(12345, 0) && lastStopped == false,
+                "HandleClientExited skips server auto-stop when disabled");
+
+            // 4c. Default DB points to local-host.sqlite (never frozen native-lab.sqlite snapshot) & write guard works
+            var realDbCfg = new ConfigService(Path.Combine(tempRoot, "real_db_cfg"));
+            realDbCfg.Current.ServerRootDir = serverRoot;
+            realDbCfg.Current.ActiveDbPath = realDb; // simulate legacy config stuck on native-lab.sqlite
+            realDbCfg.Save(realDbCfg.Current);
+            var reloadedCfg = new ConfigService(Path.Combine(tempRoot, "real_db_cfg"));
+            var hostDbPath = reloadedCfg.GetHostWorkingDbPath();
+            Assert(string.Equals(reloadedCfg.Current.ActiveDbPath, hostDbPath, StringComparison.OrdinalIgnoreCase),
+                "ConfigService auto-migrates ActiveDbPath from native-lab.sqlite to local-host.sqlite");
+            Assert(reloadedCfg.IsProtectedSeedSnapshot(realDb) && !reloadedCfg.IsProtectedSeedSnapshot(hostDbPath),
+                "IsProtectedSeedSnapshot distinguishes native-lab.sqlite from local-host.sqlite");
+            var realGm = new GmDatabaseService(reloadedCfg);
+            bool seedWriteBlocked = false;
+            try
+            {
+                realGm.UpsertInventoryItem(realDb, 1, 65, 1000, 1, 0);
+            }
+            catch (InvalidOperationException) { seedWriteBlocked = true; }
+            Assert(seedWriteBlocked, "GmDatabaseService blocks accidental writes to frozen native-lab.sqlite snapshot");
+            if (File.Exists(hostDbPath))
+            {
+                var hostSnap = realGm.InspectDatabase(hostDbPath);
+                Assert(hostSnap.SchemaVersion == 9 && hostSnap.Characters.Any(c => c.Profile != null && c.Profile.Level >= 1),
+                    "InspectDatabase reads live local-host.sqlite Schema v9 profile cleanly");
+            }
+
             // 5. NpkIndex.etc cipher roundtrip check
             var sampleZlib = new byte[] { 0x78, 0x9C, 0xB4, 0x9D, 0x07, 0x7C, 0x54, 0x55 };
             var enc = ModManagerService.EncryptNpkIndexBytes(sampleZlib);

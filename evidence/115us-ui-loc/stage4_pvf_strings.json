@@ -82,11 +82,11 @@
       "l1": 0,
       "l2": 0,
       "l2_5": 0,
-      "l3": 0,
+      "l3": 5,
       "l4": 1511,
       "rx": 0,
-      "changed": 1511,
-      "rem_en": 3179
+      "changed": 1516,
+      "rem_en": 3175
     },
     {
       "table": "string/dungeon.uv.str",
@@ -126,11 +126,11 @@
       "l1": 116,
       "l2": 23,
       "l2_5": 0,
-      "l3": 1,
+      "l3": 2,
       "l4": 0,
       "rx": 15,
-      "changed": 155,
-      "rem_en": 4824
+      "changed": 156,
+      "rem_en": 4823
     },
     {
       "table": "string/event.uv.str",
@@ -267,24 +267,24 @@
     {
       "table": "string/stackable.uv.str",
       "l1": 1213,
-      "l2": 19231,
-      "l2_5": 1034,
-      "l3": 1211,
+      "l2": 19115,
+      "l2_5": 1028,
+      "l3": 2272,
       "l4": 0,
-      "rx": 609,
-      "changed": 23298,
-      "rem_en": 113444
+      "rx": 709,
+      "changed": 24337,
+      "rem_en": 112405
     },
     {
       "table": "string/ui.uv.str",
       "l1": 256,
       "l2": 209,
       "l2_5": 0,
-      "l3": 2,
+      "l3": 12,
       "l4": 0,
       "rx": 0,
-      "changed": 467,
-      "rem_en": 5204
+      "changed": 477,
+      "rem_en": 5194
     },
     {
       "table": "string/worldmap.uv.str",
@@ -299,12 +299,12 @@
     }
   ],
   "total_l1": 3423,
-  "total_l2": 39754,
-  "total_l2_5": 1039,
-  "total_l3": 1248,
+  "total_l2": 39638,
+  "total_l2_5": 1033,
+  "total_l3": 2325,
   "total_l4_dstr": 1511,
-  "total_regex": 672,
-  "total_changed": 47647,
+  "total_regex": 772,
+  "total_changed": 48702,
   "xui_files_changed": 0,
   "xui_attrs_changed": 0,
   "screenshot_samples": [
@@ -477,6 +477,41 @@
       "after": "命运织造女神 [Lv. 100]"
     },
     {
+      "table": "string/dnf.uv.str",
+      "key": "949",
+      "src": "l3",
+      "before": "%d %s(s)",
+      "after": "%d 个 %s"
+    },
+    {
+      "table": "string/dnf.uv.str",
+      "key": "13216",
+      "src": "l3",
+      "before": "%d day(s) of maintaining 'Secure' security level.",
+      "after": "已连续 %d 天保持「安全」保护等级。"
+    },
+    {
+      "table": "string/dnf.uv.str",
+      "key": "19290",
+      "src": "l3",
+      "before": "Obtained %d Arena Seal(s).",
+      "after": "获得 %d 个决斗场印章。"
+    },
+    {
+      "table": "string/dnf.uv.str",
+      "key": "42077",
+      "src": "l3",
+      "before": "You cannot carry more than %d %s(s) in your inventory.",
+      "after": "背包内最多只能持有 %d 个 %s。"
+    },
+    {
+      "table": "string/dnf.uv.str",
+      "key": "60305",
+      "src": "l3",
+      "before": "Register OTP",
+      "after": "绑定安全令牌(OTP)"
+    },
+    {
       "table": "string/equipment.uv.str",
       "key": "name_500991394",
       "src": "rx",
@@ -643,6 +678,13 @@
       "src": "rx",
       "before": "Fateweaving Goddess [Lv. 100]",
       "after": "命运织造女神 [Lv. 100]"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "gldf_hc_2026MileageShopS3_2",
+      "src": "l3",
+      "before": "Super Megaphone (Account-Bound)",
+      "after": "超级服务器喇叭（账号绑定）"
     },
     {
       "table": "string/etc.uv.str",
@@ -825,48 +867,6 @@
       "src": "l3",
       "before": "Contents Exchange",
       "after": "内容兑换"
-    },
-    {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_25Oriental_02",
-      "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
-    },
-    {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_25Oriental_03",
-      "src": "l3",
-      "before": "Sunkeeper Lass\\nShop",
-      "after": "守日少女拉斯\\n商店"
-    },
-    {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_26Arcana_02",
-      "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
-    },
-    {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_26GalacticVoyager_02",
-      "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
-    },
-    {
-      "table": "string/itemshop.uv.str",
-      "key": "univ_event_20200707_Snorkeling2",
-      "src": "l3",
-      "before": "Exchange",
-      "after": "兑换"
-    },
-    {
-      "table": "string/itemshop.uv.str",
-      "key": "gldf_20230530_monster_1",
-      "src": "l3",
-      "before": "Exchange",
-      "after": "兑换"
     }
   ]
 }

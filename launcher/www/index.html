@@ -196,6 +196,11 @@
               </div>
             </div>
 
+            <div class="alert-banner warn gm-db-banner hidden" id="gmDbMismatchBanner">
+              <span id="gmDbMismatchText"></span>
+              <button class="btn-gold btn-sm-h" id="btnGmSwitchLiveDb">切换到服务端工作库</button>
+            </div>
+
             <!-- Segmented Tabs -->
             <div class="sub-tabs" id="gmSubTabs">
               <button class="sub-tab active" data-sub="gm-items">物品发放与筛选</button>
@@ -976,6 +981,10 @@
                   <div class="switch-row">
                     <div><strong>游戏退出后恢复窗口</strong></div>
                     <label class="switch"><input type="checkbox" id="cfgShowOnExit" checked /><i></i></label>
+                  </div>
+                  <div class="switch-row">
+                    <div><strong>游戏退出后自动停止服务端</strong><span>退出 DFO.exe 时自动关闭原生服务与 HTTP 核心</span></div>
+                    <label class="switch"><input type="checkbox" id="cfgAutoStopServer" checked /><i></i></label>
                   </div>
                   <div class="switch-row">
                     <div><strong>GM 写入前自动备份 SQLite</strong></div>

@@ -33,6 +33,9 @@ struct MapMonsterDef {
     std::uint32_t template_id{};
     byte rank{};
     std::uint32_t team{100};
+    byte can_pass{0};
+    byte spo_flag{0};
+    byte spo_index{0xff};
 };
 
 struct RoomDef {
@@ -181,8 +184,11 @@ public:
                     MapMonsterDef mon{};
                     mon.source_index = parse_u32(cols[2]);
                     mon.template_id = parse_u32(cols[3]);
-                    mon.rank = static_cast<byte>(std::min<std::uint32_t>(parse_u32(cols[4]), 3u));
+                    mon.rank = static_cast<byte>(std::min<std::uint32_t>(parse_u32(cols[4]), 8u));
                     mon.team = parse_u32(cols[5]);
+                    if (cols.size() >= 7) mon.can_pass = static_cast<byte>(parse_u32(cols[6]) != 0 ? 1u : 0u);
+                    if (cols.size() >= 8) mon.spo_flag = static_cast<byte>(parse_u32(cols[7]) != 0 ? 1u : 0u);
+                    if (cols.size() >= 9) mon.spo_index = static_cast<byte>(std::min<std::uint32_t>(parse_u32(cols[8]), 0xffu));
                     if (mon.template_id > 0) mmap[map_id].push_back(mon);
                 }
             } catch (...) {
@@ -327,6 +333,9 @@ struct SpawnedMonster {
     byte level{1};
     byte rank{};
     std::uint32_t team{100};
+    byte can_pass{0};
+    byte spo_flag{0};
+    byte spo_index{0xff};
     bool dead{};
 };
 
@@ -361,10 +370,10 @@ inline Bytes encode_start_map_fresh(byte x, byte y, std::uint32_t seed, std::uin
         detail::put_u8(out, m.level);
         detail::put_u8(out, m.rank);
         detail::put_u8(out, 0);
-        detail::put_u8(out, 0);
-        detail::put_u8(out, 0xff); // -1
+        detail::put_u8(out, m.spo_flag);
+        detail::put_u8(out, m.spo_index);
         detail::put_u32(out, m.team);
-        detail::put_u8(out, 0); // can_pass
+        detail::put_u8(out, m.can_pass);
     }
     detail::put_u8(out, 0); // extra APC count
     detail::put_u8(out, 0); // ancillary flag

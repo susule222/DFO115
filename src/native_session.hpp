@@ -22,6 +22,7 @@
 #include "native_prologue_bootstrap.hpp"
 #include "native_replay_monsters.hpp"
 #include "native_item_effects.hpp"
+#include "native_item_catalog.hpp"
 #include "native_world.hpp"
 #include "native_quest.hpp"
 #include "native_fame.hpp"
@@ -95,8 +96,10 @@ struct Scenario {
     bool skill_tree_enabled=false; // R57: all-classes 115US PVF skill tree (SP, CMD29/28/331/483)
     bool full_systems_enabled=false; // Full town/Seria/quest/fame/buff/profession/guild/event systems
     bool emit_events_on_entry=false; // Opt-in NOTI108 on login (off until live-verified)
+    std::uint64_t dungeon_return_debounce_ms=800; // Suppress spurious CMD 15 bounces right after CMD 132/42/17 return
     std::shared_ptr<const native_dungeon::Catalog> dungeon_catalog{};
     std::shared_ptr<const native_quest::Catalog> quest_catalog{};
+    std::shared_ptr<const native_item::Catalog> item_catalog{};
     std::uint32_t channel_id=1;
     std::string channel_name="Local115 Lab";
     // Opt-in only for the isolated Lv2 two-berry desktop fixture.
@@ -210,6 +213,7 @@ private:
     std::optional<dfo::NativeBirth> town_selection_;
     std::optional<native_dungeon::ActiveRun> dungeon_run_;
     std::uint32_t dungeon_seed_counter_{1};
+    std::uint64_t last_dungeon_return_ms_{0};
     bool started_{},closed_{},login_ack_sent_{},entry_sent_{},entry_complete_sent_{},staging_prologue_{},prologue_gate_matched_{};
 
     static std::string quoted(std::string_view value){
@@ -538,6 +542,14 @@ private:
             const auto char_option_blob=native_options::character_options(char_values,/*default_buff_icons_visible=*/true);
             char_options_2827=native_login::response(seed_,native_options::character_notification,char_option_blob,0);
         }
+        if(scenario_.full_systems_enabled&&scenario_.item_catalog){
+            const auto repaired=store_.repair_inventory_classification(account,role.id,
+                [&](std::uint32_t tpl){return make_item_grant_policy(tpl,0);});
+            if(repaired>0){
+                record("inventory_classification_repaired","\"character_id\":"+std::to_string(role.id)+
+                    ",\"count\":"+std::to_string(repaired));
+            }
+        }
         const auto owned_inventory=store_.native_inventory(account,role.id);
         std::vector<native_inventory::OrdinaryItem> inventory_rows;
         for(const auto& item:owned_inventory)inventory_rows.push_back({static_cast<std::uint16_t>(item.slot),item.template_id,item.data,item.durability});
@@ -736,29 +748,32 @@ private:
             frame.id==15||frame.id==16||frame.id==17||frame.id==18||frame.id==20||
             frame.id==31||frame.id==32||frame.id==33||frame.id==34||frame.id==36||frame.id==37||frame.id==39||
             frame.id==42||frame.id==43||frame.id==45||frame.id==46||frame.id==475||
-            frame.id==67||frame.id==68||frame.id==69||frame.id==70||frame.id==71||frame.id==72||frame.id==73||frame.id==74||frame.id==75||
-            frame.id==78||frame.id==79||frame.id==117||frame.id==132||frame.id==139||frame.id==140||frame.id==141||
+            frame.id==62||frame.id==67||frame.id==68||frame.id==69||frame.id==70||frame.id==71||frame.id==72||frame.id==73||frame.id==74||frame.id==75||
+            frame.id==78||frame.id==79||frame.id==95||frame.id==96||frame.id==117||frame.id==118||frame.id==132||frame.id==134||frame.id==135||frame.id==139||frame.id==140||frame.id==141||
             frame.id==153||frame.id==154||frame.id==156||frame.id==158||frame.id==179||
+            frame.id==182||frame.id==183||frame.id==184||frame.id==185||frame.id==186||frame.id==187||frame.id==188||frame.id==189||frame.id==195||
             frame.id==224||frame.id==236||frame.id==238||frame.id==239||frame.id==240||
             frame.id==247||frame.id==248||frame.id==249||frame.id==260||frame.id==261||
-            frame.id==265||frame.id==303||frame.id==339||frame.id==340||frame.id==341||
+            frame.id==265||frame.id==290||frame.id==303||frame.id==334||frame.id==339||frame.id==340||frame.id==341||
             frame.id==342||frame.id==343||frame.id==346||frame.id==347||frame.id==348||
-            frame.id==355||frame.id==365||frame.id==408||frame.id==409||frame.id==462||frame.id==469||
-            frame.id==507||frame.id==585||frame.id==603||frame.id==637||frame.id==643||
+            frame.id==355||frame.id==365||frame.id==375||frame.id==404||frame.id==405||frame.id==408||frame.id==409||frame.id==462||frame.id==469||
+            frame.id==507||frame.id==560||frame.id==585||frame.id==603||frame.id==637||frame.id==643||
             frame.id==680||frame.id==681||frame.id==707||frame.id==731||frame.id==736||
             frame.id==737||frame.id==738||frame.id==740||frame.id==741||frame.id==753||
-            frame.id==754||frame.id==1395||frame.id==1417||frame.id==1418||frame.id==1438||frame.id==1445||frame.id==1446||
-            frame.id==1498||frame.id==1499||frame.id==1500||frame.id==1929||frame.id==2178||
+            frame.id==754||frame.id==1301||frame.id==1395||frame.id==1406||frame.id==1417||frame.id==1418||frame.id==1438||frame.id==1445||frame.id==1446||
+            frame.id==1468||frame.id==1498||frame.id==1499||frame.id==1500||frame.id==1565||
+            frame.id==1837||frame.id==1838||frame.id==1839||frame.id==1840||frame.id==1841||frame.id==1842||frame.id==1843||frame.id==1876||
+            frame.id==1929||frame.id==2178||
             frame.id==2256||frame.id==2285||
             frame.id==120||frame.id==171||frame.id==217||frame.id==407||frame.id==433||frame.id==468||
             frame.id==495||frame.id==744||frame.id==1302||frame.id==1419||frame.id==1563||
             frame.id==1593||frame.id==2423);
-        if(scenario_.full_systems_enabled&&(frame.id==2127||frame.id==682||frame.id==283)){
+        if(scenario_.full_systems_enabled&&(frame.id==2127||frame.id==682||frame.id==283||frame.id==38)){
             // High-frequency telemetry/heartbeat (2127), one-way client notify (682),
-            // and per-kill counter report (283, no ACK handler in DFO 2.38.8.22); silently absorb.
+            // per-kill counter report (283), and in-dungeon skill cast report (38); silently absorb.
             return true;
         }
-        if(frame.id!=2&&frame.id!=3&&frame.id!=7&&frame.id!=8&&frame.id!=848&&frame.id!=684&&frame.id!=5&&frame.id!=4&&frame.id!=143&&frame.id!=35&&frame.id!=623&&frame.id!=2377&&frame.id!=19&&frame.id!=44&&frame.id!=15&&!(scenario_.observe_slayer_prologue&&frame.id==16)&&!replay_command&&!skill_command&&!full_command){
+        if(frame.id!=2&&frame.id!=3&&frame.id!=7&&frame.id!=8&&frame.id!=848&&frame.id!=684&&frame.id!=5&&frame.id!=4&&frame.id!=143&&frame.id!=35&&frame.id!=623&&frame.id!=2377&&frame.id!=19&&frame.id!=44&&frame.id!=15&&frame.id!=2285&&!(scenario_.observe_slayer_prologue&&frame.id==16)&&!replay_command&&!skill_command&&!full_command){
             record("post_login_unhandled","\"id\":"+std::to_string(frame.id)+R"(,"checksum_verified":false,"business_response_sent":false)");return true;
         }
         auto payload=native_login::request(seed_,frame);const native_login::WipePlain wipe{payload};
@@ -786,8 +801,14 @@ private:
             staging_prologue_=false;prologue_gate_matched_=false;
             bootstrap_.reset();room_phase_=RoomPhase::Idle;
             dungeon_run_.reset();
+            last_dungeon_return_ms_=0;
             record(frame.id==3?"menu_channel_select_acked":"menu_character_select_acked",
                    "\"ack\":"+std::to_string(frame.id));
+            break;
+        }
+        case 2285:{
+            send(2285,native_misc::encode_exit_dialog_ack(),1);
+            record("menu_exit_dialog_acked",R"("stage":"pre_entry","bytes":129)");
             break;
         }
         case 29:{
@@ -1685,7 +1706,6 @@ public:
         send(342, native_quest::encode_completed_quests(done_ids), 0);
         send(21, native_quest::encode_available_quests(prof.level, qcat.acceptable_ids(prof.level, prof.job, active_q, done_q)), 0);
         send(291, native_quest::encode_quest_triggers_291(active_pairs), 0);
-        send(561, native_quest::encode_quest_triggers_empty(), 0);
         const auto ej = store_.load_expert_job(account, role_id);
         send(205, native_profession::encode_expert_job_info(ej.giveup_count, ej.job, ej.recipes, ej.rarities, ej.shop_level, ej.shop_endurance), 0);
         if (const auto g = store_.load_character_guild(account, role_id)) {
@@ -1714,6 +1734,9 @@ public:
             send(108, native_events::encode_active_events(native_events::default_active_events()), 0);
         }
         send(36, native_dungeon::encode_fatigue_noti36(prof.fatigue_used, prof.fatigue_max, prof.fatigue_used), 0);
+        send(183, native_misc::encode_auction_hall_state_noti183(2), 0);
+        send(99, native_misc::encode_new_mail_noti99(0), 0);
+        send(1363, native_misc::encode_adventure_club_name_noti1363("DFO115"), 0);
         send_dungeon_permissions();
         record("full_systems_entry_sync_sent", "\"character_id\":" + std::to_string(role_id) +
                ",\"completed_quests\":" + std::to_string(done_ids.size()) +
@@ -1808,11 +1831,20 @@ public:
             y = static_cast<std::uint16_t>(saved->y);
             position_ = saved;
         }
+        // Nudge away from left dungeon-gate trigger zones so returning to town
+        // doesn't immediately re-enter the gate on residual movement.
+        bool nudged = false;
+        if (town == 38u && area == 2u && x < 280u) { x = 280u; nudged = true; }
+        else if (town == 38u && area == 6u && x < 220u) { x = 220u; nudged = true; }
+        if (nudged) {
+            position_ = store_.save_native_position(account, role_id, static_cast<int>(town), static_cast<int>(area), x, y);
+        }
         const auto prof = store_.load_character_profile(account, role_id);
         native_entry::State state{role->name, static_cast<std::uint16_t>(role->id), 0, town, area, x, y, prof.level, static_cast<byte>(scenario_.channel_id)};
         state.job = prof.job;
         state.grow_type = prof.grow_type;
         dungeon_run_.reset();
+        last_dungeon_return_ms_ = steady_now_ms();
         if (from_select) {
             send(132, native_dungeon::encode_exit_select_return(), 0);
         } else if (send_ack42) {
@@ -1842,6 +1874,55 @@ public:
             send(2257, native_fame::encode_fame_update(static_cast<std::uint16_t>(role_id), fb.total(), fb.total()), 0);
         }
         record("fame_updated", "\"character_id\":" + std::to_string(role_id) + ",\"fame\":" + std::to_string(fb.total()));
+    }
+    std::optional<dfo::Store::InventoryGrantPolicy> make_item_grant_policy(
+        std::uint32_t template_id, std::uint16_t fallback_durability = 0) const {
+        if (!scenario_.item_catalog) return std::nullopt;
+        const auto* def = scenario_.item_catalog->find(template_id);
+        if (!def || !native_item::is_space0_category(def->category)) return std::nullopt;
+        const auto range = native_item::slot_range_for(def->category, 0);
+        if (range.min_slot == 0) return std::nullopt;
+        dfo::Store::InventoryGrantPolicy policy{};
+        policy.slot_min = range.min_slot;
+        policy.slot_max = range.unlocked_max;
+        policy.stack_slot_max = range.hard_max;
+        policy.stackable = native_item::is_stackable_category(def->category);
+        if (policy.stackable) {
+            policy.stack_limit = def->stack_limit > 0 ? def->stack_limit : 1000u;
+            policy.durability = 0u;
+            policy.allow_quickslots = (def->category == native_item::Category::Consumable);
+        } else {
+            policy.stack_limit = 1u;
+            policy.durability = fallback_durability > 0u ? fallback_durability : def->durability;
+            policy.allow_quickslots = false;
+        }
+        return policy;
+    }
+    bool grant_catalog_item(std::int64_t account, std::int64_t role_id,
+                            std::uint32_t template_id, std::uint32_t amount,
+                            std::uint16_t fallback_durability = 0) {
+        if (template_id == 0 || amount == 0) return false;
+        if (scenario_.item_catalog) {
+            const auto* def = scenario_.item_catalog->find(template_id);
+            if (def && def->category == native_item::Category::NonSpace0) {
+                record("item_grant_non_space0_skipped",
+                       "\"template_id\":" + std::to_string(template_id) +
+                       ",\"amount\":" + std::to_string(amount));
+                return false;
+            }
+            if (const auto policy = make_item_grant_policy(template_id, fallback_durability)) {
+                const auto added = store_.grant_inventory_item(account, role_id, template_id, amount, *policy);
+                record("item_granted",
+                       "\"template_id\":" + std::to_string(template_id) +
+                       ",\"amount\":" + std::to_string(amount) +
+                       ",\"category\":" + quoted(native_item::category_name(def->category)) +
+                       ",\"first_slot\":" + std::to_string(added.empty() ? 0 : added.front().slot) +
+                       ",\"rows\":" + std::to_string(added.size()));
+                return !added.empty();
+            }
+        }
+        store_.add_inventory_item(account, role_id, template_id, amount, fallback_durability);
+        return true;
     }
     void emit_inventory_refresh(std::int64_t account, std::int64_t role_id) {
         const auto inv = store_.native_inventory(account, role_id);
@@ -1924,6 +2005,9 @@ public:
             sp.level = basis_level > 0 ? basis_level : byte{1};
             sp.rank = m.rank;
             sp.team = m.team;
+            sp.can_pass = m.can_pass;
+            sp.spo_flag = m.spo_flag;
+            sp.spo_index = m.spo_index;
             sp.dead = false;
             out.push_back(sp);
         }
@@ -2026,6 +2110,16 @@ public:
         switch (id) {
         case 15: {
             if (scenario_.replay_saved_slayer && staging_prologue_) return false;
+            if (scenario_.dungeon_return_debounce_ms > 0 && last_dungeon_return_ms_ > 0) {
+                const auto now_ms = steady_now_ms();
+                if (now_ms >= last_dungeon_return_ms_ &&
+                    (now_ms - last_dungeon_return_ms_) < scenario_.dungeon_return_debounce_ms) {
+                    const std::array<byte, 1> ok{1};
+                    send(15, ok, 1);
+                    record("dungeon_select_debounced", "\"elapsed_ms\":" + std::to_string(now_ms - last_dungeon_return_ms_));
+                    return true;
+                }
+            }
             send_dungeon_permissions();
             const std::array<byte, 1> ok{1};
             send(15, ok, 1);
@@ -2158,13 +2252,15 @@ public:
             });
             if (it != spawns.end() && !it->dead) {
                 it->dead = true;
-                if (it->rank == 3) dungeon_run_->boss_runtime_id = it->runtime_id;
+                if (it->rank == 3 || it->rank == 8) dungeon_run_->boss_runtime_id = it->runtime_id;
                 send(38, native_prologue::no_drop_death(*uid), 0);
-                const std::uint64_t xp = (it->rank == 3) ? 100u : 30u;
+                const std::uint64_t xp = (it->rank == 3 || it->rank == 8) ? 100u : 30u;
                 dungeon_run_->monster_exp_total += static_cast<std::uint32_t>(xp);
                 award_dungeon_xp_gold(account, role_id, xp, 0);
                 update_active_quests_for_kill(account, role_id, dungeon_run_->dungeon_id, it->template_id);
-                const bool room_cleared = std::all_of(spawns.begin(), spawns.end(), [](const native_dungeon::SpawnedMonster& s) { return s.dead; });
+                const bool room_cleared = std::all_of(spawns.begin(), spawns.end(), [](const native_dungeon::SpawnedMonster& s) {
+                    return s.dead || s.team == 0 || s.can_pass != 0 || s.spo_flag != 0;
+                });
                 if (room_cleared) {
                     const auto& cat = effective_dungeon_catalog();
                     const auto* def = cat.find_dungeon(dungeon_run_->dungeon_id);
@@ -2415,12 +2511,24 @@ public:
                 record("quest_accept_rejected", "\"quest_id\":" + std::to_string(*qid) + R"(,"reason":"missing_in_catalog")");
                 return true;
             }
+            const auto quests = store_.load_quests(account, role_id);
+            std::unordered_set<std::uint16_t> active, completed;
+            for (const auto& q : quests) {
+                if (q.status == "active") active.insert(q.quest_id);
+                else if (q.status == "completed") completed.insert(q.quest_id);
+            }
+            if (active.contains(*qid)) {
+                send(31, native_quest::encode_quest_refusal(18), 1);
+                record("quest_accept_rejected", "\"quest_id\":" + std::to_string(*qid) + R"(,"reason":"already_active")");
+                return true;
+            }
+            if (completed.contains(*qid) && def->repeatable != 1) {
+                send(31, native_quest::encode_quest_refusal(18), 1);
+                record("quest_accept_rejected", "\"quest_id\":" + std::to_string(*qid) + R"(,"reason":"already_completed")");
+                return true;
+            }
             std::uint32_t init_rem = native_quest::initial_remaining(*def);
             if (init_rem > 0) {
-                std::unordered_set<std::uint16_t> completed;
-                for (const auto& q : store_.load_quests(account, role_id)) {
-                    if (q.status == "completed") completed.insert(q.quest_id);
-                }
                 init_rem = native_quest::apply_child_quests_completed(*def, init_rem, completed);
             }
             store_.accept_quest(account, role_id, *qid, init_rem);
@@ -2492,7 +2600,10 @@ public:
             const std::uint32_t exp_gain = def->exp_reward;
             bool items_changed = false;
             for (const auto& ri : def->items) {
-                try { store_.add_inventory_item(account, role_id, ri.template_id, ri.count, ri.durability); items_changed = true; } catch (...) {}
+                try {
+                    if (grant_catalog_item(account, role_id, ri.template_id, ri.count, ri.durability))
+                        items_changed = true;
+                } catch (...) {}
             }
             apply_xp_gold_and_levelup(account, role_id, exp_gain, def->gold_reward);
             send(34, native_quest::encode_quest_finished(req->id, exp_gain), 1);
@@ -2534,7 +2645,12 @@ public:
             if (prof.gold < total_cost) { send(238, native_profession::encode_refusal(2), 1); return true; }
             prof.gold -= total_cost;
             store_.save_character_profile(account, role_id, prof);
-            store_.add_inventory_item(account, role_id, rec->output_template, rec->output_amount * req->count, 0);
+            try {
+                grant_catalog_item(account, role_id, rec->output_template, rec->output_amount * req->count, 0);
+            } catch (...) {
+                send(238, native_profession::encode_refusal(3), 1);
+                return true;
+            }
             ej.exp += rec->exp_gain * req->count;
             if (ej.exp >= 100u * ej.level && ej.level < 11) { ej.exp -= 100u * ej.level; ++ej.level; }
             store_.save_expert_job(account, role_id, ej);
@@ -2737,8 +2853,16 @@ public:
             send(id, native_guild::encode_guild_search_ack(store_.search_guilds("")), 1);
             return true;
         }
-        case 1498: case 1499: case 1500: {
-            send(id, native_guild::encode_guild_ranking_empty_ack(), 1);
+        case 1498: {
+            send(1498, native_misc::encode_ranking_1498_empty_ack(), 1);
+            return true;
+        }
+        case 1499: {
+            send(1499, native_misc::encode_ranking_1499_empty_ack(), 1);
+            return true;
+        }
+        case 1500: {
+            send(1500, native_misc::encode_ranking_1500_empty_ack(), 1);
             return true;
         }
         case 680: {
@@ -2760,7 +2884,7 @@ public:
                 const auto eid = static_cast<std::uint16_t>(native_world::detail::u32(payload, 0));
                 if (!store_.has_event_claim(account, role_id, eid, 0)) {
                     store_.record_event_claim(account, role_id, eid, 0);
-                    store_.add_inventory_item(account, role_id, 1000, 5, 0);
+                    try { grant_catalog_item(account, role_id, 1000, 5, 0); } catch (...) {}
                     emit_inventory_refresh(account, role_id);
                 }
             }
@@ -2809,14 +2933,128 @@ public:
             send(707, native_misc::encode_npc_shop_limits_empty_ack(), 1);
             return true;
         }
+        case 2285: {
+            send(2285, native_misc::encode_exit_dialog_ack(), 1);
+            record("menu_exit_dialog_acked", R"("stage":"in_world","bytes":129)");
+            return true;
+        }
+        case 1301: {
+            const std::uint32_t town = (position_ && position_->town != 0) ? position_->town : 1u;
+            const std::uint32_t area = (position_ && position_->town != 0) ? position_->area : 0u;
+            send(1301, native_misc::encode_village_return_ack(town, area), 1);
+            record("menu_village_return_acked", "\"town\":" + std::to_string(town) + ",\"area\":" + std::to_string(area));
+            return true;
+        }
         case 1395: {
+            const auto req = native_misc::decode_adventure_overview_req(payload);
+            const auto actor = (req && req->actor_id != 0) ? req->actor_id : static_cast<std::uint16_t>(role_id);
+            const auto mode = req ? req->mode : 0u;
+            if (mode == 2u) {
+                send(1395, native_misc::encode_adventure_overview_mode2_ack(1, static_cast<std::uint32_t>(account), actor), 1);
+            } else {
+                const auto prof = store_.load_character_profile(account, role_id);
+                send(1395, native_misc::encode_adventure_overview_ack(
+                    prof.level, 1, static_cast<std::uint32_t>(account), actor, "DFO115", mode), 1);
+            }
+            return true;
+        }
+        case 1565: {
+            send(1565, native_misc::encode_cmd1565_ack(payload), 1);
+            return true;
+        }
+        case 1468: {
+            send(1468, native_misc::encode_adventure_collection_empty_ack(), 1);
+            return true;
+        }
+        case 375: {
+            const auto actor = payload.size() >= 2
+                ? static_cast<std::uint16_t>(static_cast<unsigned>(payload[0]) | (static_cast<unsigned>(payload[1]) << 8))
+                : static_cast<std::uint16_t>(role_id);
             const auto prof = store_.load_character_profile(account, role_id);
-            send(1395, native_misc::encode_adventure_overview_ack(prof.level), 1);
+            send(375, native_misc::encode_explorer_club_info_ack(actor, prof.level), 1);
+            return true;
+        }
+        case 1406: case 1876: {
+            send(id, native_guild::ack_ok(), 1);
+            return true;
+        }
+        case 96: {
+            const byte tab = payload.empty() ? byte{0} : payload[0];
+            send(96, native_misc::encode_mailbox_open_ack(tab), 1);
+            send(97, native_misc::encode_mailbox_list_empty_noti97(), 0);
+            return true;
+        }
+        case 95: {
+            const byte tab = payload.empty() ? byte{0} : payload[0];
+            send(95, native_misc::encode_mailbox_receive_empty_ack(tab), 1);
+            return true;
+        }
+        case 134: {
+            send(134, native_misc::encode_mailbox_attachments_empty_ack(), 1);
+            return true;
+        }
+        case 135: {
+            send(135, native_misc::encode_refusal_u16(1u), 1);
+            return true;
+        }
+        case 182: {
+            const auto item_id = payload.size() >= 4 ? native_world::detail::u32(payload, 0) : 0u;
+            send(182, native_misc::encode_auction_price_info_ack(item_id), 1);
+            return true;
+        }
+        case 186: case 187: {
+            send(186, native_misc::encode_auction_search_empty_ack(), 1);
+            return true;
+        }
+        case 188: {
+            send(188, native_misc::encode_auction_seller_empty_ack(), 1);
+            return true;
+        }
+        case 189: {
+            send(189, native_misc::encode_auction_bid_empty_ack(), 1);
+            return true;
+        }
+        case 1839: {
+            send(1839, native_misc::encode_auction_history_empty_ack(), 1);
+            return true;
+        }
+        case 183: case 184: case 185: case 334:
+        case 1837: case 1838: case 1840: case 1841: case 1842: case 1843: {
+            send(id, native_misc::encode_refusal_u16(0x8cu), 1);
             return true;
         }
         case 409: {
-            send(409, native_guild::ack_ok(), 1);
+            const auto qid = payload.size() >= 4 ? native_world::detail::u32(payload, 0) : 0u;
+            send(409, native_misc::encode_titlebook_progress_ack(qid), 1);
             send(345, native_misc::encode_titlebook_quests(store_.load_titlebook(account, role_id)), 0);
+            return true;
+        }
+        case 404: case 405: {
+            const auto inv_space = payload.size() >= 4 ? native_world::detail::u32(payload, 0) : 0u;
+            const auto tab_idx = payload.size() >= 16 ? native_world::detail::u32(payload, 12) : 0u;
+            send(id, native_misc::encode_titlebook_move_refusal(1u, inv_space, tab_idx), 1);
+            return true;
+        }
+        case 560: {
+            const auto tid = payload.size() >= 4 ? native_world::detail::u32(payload, 0) : 0u;
+            send(560, native_misc::encode_titlebook_skin_ack(tid), 1);
+            return true;
+        }
+        case 195: {
+            send(195, native_misc::encode_pvp_channel_info_empty_ack(), 1);
+            return true;
+        }
+        case 62: {
+            const byte op = payload.empty() ? byte{0} : payload[0];
+            send(62, native_misc::encode_social_op_ack(op), 1);
+            return true;
+        }
+        case 290: {
+            send(290, native_guild::ack_ok(), 1);
+            return true;
+        }
+        case 118: {
+            send(118, native_misc::encode_refusal_u16(1u), 1);
             return true;
         }
         case 217: {
@@ -2842,7 +3080,7 @@ public:
             record("story_digest_updated", "\"level\":" + std::to_string(prof.level));
             return true;
         }
-        case 2178: case 2256: case 2285: case 585: case 637: case 120:
+        case 2178: case 2256: case 585: case 637: case 120:
         case 469:
         case 171: case 407: case 433: case 468: case 495: case 744:
         case 1302: case 1419: case 1563: case 1593: case 2423:

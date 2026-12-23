@@ -199,14 +199,259 @@ inline Bytes encode_npc_shop_limits_empty_ack() {
     return p;
 }
 
-// Safe Adventure Overview ACK (CMD 1395)
-inline Bytes encode_adventure_overview_ack(std::uint8_t char_level) {
+// Safe Adventure Overview ACK (CMD 1395, verified at 0x143d51a60):
+// mode 0/1: u8(1) + u32 mode + u8 server_id + u32 account_id + u16 actor_id
+//         + u32 created_date + 4*u8 flags
+//         + READ_BLOB(16 bytes: u32 club_level + u32 0 + u64 club_exp)
+//         + READ_STR(club_name, <=16 bytes)
+//         + u16 detail_count(0) + u32 honor_rank_id(0) + u16 emblem_frame(0)
+//         + u8 emblem_type(0) + u32 extra_u32(0)
+// mode 2:   u8(1) + u32(2) + u8 server_id + u32 account_id + u16 actor_id + u32(0)
+struct AdventureOverviewReq {
+    std::uint16_t actor_id{};
+    std::uint32_t mode{};
+};
+
+inline std::optional<AdventureOverviewReq> decode_adventure_overview_req(std::span<const byte> p) {
+    if (p.size() < 6) return std::nullopt;
+    AdventureOverviewReq r{};
+    r.actor_id = static_cast<std::uint16_t>(static_cast<unsigned>(p[0]) |
+                                            (static_cast<unsigned>(p[1]) << 8));
+    r.mode = static_cast<std::uint32_t>(p[2]) |
+             (static_cast<std::uint32_t>(p[3]) << 8) |
+             (static_cast<std::uint32_t>(p[4]) << 16) |
+             (static_cast<std::uint32_t>(p[5]) << 24);
+    return r;
+}
+
+inline Bytes encode_adventure_overview_mode2_ack(byte server_id,
+                                                 std::uint32_t account_id,
+                                                 std::uint16_t actor_id) {
     Bytes p{1};
-    detail::put32(p, std::max<std::uint32_t>(1u, char_level)); // club level
-    p.push_back(0);
-    detail::put32(p, 0);
-    detail::put16(p, 0);
+    detail::put32(p, 2u);
+    p.push_back(server_id);
+    detail::put32(p, account_id);
+    detail::put16(p, actor_id);
+    detail::put32(p, 0u); // READ_BLOB len = 0
     return p;
+}
+
+inline Bytes encode_adventure_overview_ack(std::uint8_t char_level,
+                                           byte server_id = 1,
+                                           std::uint32_t account_id = 1,
+                                           std::uint16_t actor_id = 1,
+                                           std::string_view club_name = "DFO115",
+                                           std::uint32_t mode = 0) {
+    Bytes p{1};
+    detail::put32(p, mode);
+    p.push_back(server_id);
+    detail::put32(p, account_id);
+    detail::put16(p, actor_id);
+    detail::put32(p, 20260101u); // created_date
+    p.push_back(0); p.push_back(0); p.push_back(0); p.push_back(0); // flags[4]
+    detail::put32(p, 16u); // blob len
+    detail::put32(p, std::max<std::uint32_t>(1u, char_level)); // club_level
+    detail::put32(p, 0u);
+    detail::put32(p, 0u); // club_exp lo
+    detail::put32(p, 0u); // club_exp hi
+    const auto clamped_len = std::min<std::size_t>(club_name.size(), 16u);
+    detail::put32(p, static_cast<std::uint32_t>(clamped_len));
+    p.insert(p.end(), club_name.data(), club_name.data() + clamped_len);
+    detail::put16(p, 0u); // detail_count
+    detail::put32(p, 0u); // honor_rank_id
+    detail::put16(p, 0u); // emblem_frame
+    p.push_back(0);       // emblem_type
+    detail::put32(p, 0u); // extra_u32
+    return p;
+}
+
+// NOTI 1363 (Explorer Club Name, verified at 0x1453d01c0):
+// READ_STR(club_name, <=16 bytes) + 3 * u8(0).
+inline Bytes encode_adventure_club_name_noti1363(std::string_view club_name) {
+    Bytes p;
+    const auto clamped_len = std::min<std::size_t>(club_name.size(), 16u);
+    detail::put32(p, static_cast<std::uint32_t>(clamped_len));
+    p.insert(p.end(), club_name.data(), club_name.data() + clamped_len);
+    p.push_back(0);
+    p.push_back(0);
+    p.push_back(0);
+    return p;
+}
+
+// ACK 2285 (Exit Confirmation Dialog UI 0x24a, verified at 0x145341630):
+// u8(1) + 0x80 zero bytes (129 bytes total). Fewer than 128 payload bytes crashes 0x146f9af50.
+inline Bytes encode_exit_dialog_ack() {
+    Bytes p(129, 0);
+    p[0] = 1;
+    return p;
+}
+
+// ACK 1301 (Return to Village, verified at 0x145376c60):
+// u8(1) + u32 town + u32 area (9 bytes total).
+inline Bytes encode_village_return_ack(std::uint32_t town, std::uint32_t area) {
+    Bytes p{1};
+    detail::put32(p, town);
+    detail::put32(p, area);
+    return p;
+}
+
+// ACK 1565 (Menu / Adventure sub-query, verified at 0x1445d56f0 -> 0x1445db210):
+// u8(1) + 0x58 bytes (u32 category, u32 result=0, 20*u32 ids) = 89 bytes total.
+inline Bytes encode_cmd1565_ack(std::span<const byte> req) {
+    Bytes p(89, 0);
+    p[0] = 1;
+    if (req.size() >= 4) {
+        p[1] = req[0];
+        p[2] = req[1];
+        p[3] = req[2];
+        p[4] = req[3];
+    }
+    return p;
+}
+
+// ACK 1468 (Adventure Collection empty, verified at 0x143d51730): u8(1) + u8(0).
+inline Bytes encode_adventure_collection_empty_ack() {
+    return {1, 0};
+}
+
+// ACK 375 (Explorer Club Info, verified at 0x146e54e20): 71 bytes with count=0.
+inline Bytes encode_explorer_club_info_ack(std::uint16_t target_actor, byte club_level) {
+    Bytes p{1};
+    detail::put16(p, target_actor);
+    p.push_back(3);
+    p.push_back(1);
+    p.push_back(std::max<byte>(1, club_level));
+    p.push_back(0);
+    detail::put32(p, 0u);
+    detail::put32(p, 0u);
+    p.push_back(0); p.push_back(0); p.push_back(0);
+    for (int i = 0; i < 4; ++i) detail::put32(p, 0u);
+    for (int i = 0; i < 7; ++i) detail::put32(p, 0u);
+    p.push_back(0); // count = 0
+    detail::put32(p, 0u);
+    detail::put32(p, 0u);
+    return p;
+}
+
+// Generic u16 refusal: u8(0) + u16le(code).
+inline Bytes encode_refusal_u16(std::uint16_t code) {
+    Bytes p{0};
+    detail::put16(p, code);
+    return p;
+}
+
+// Mailbox (115US verified at 0x145373c00, 0x1453faed0, 0x1453fad30, 0x145373a50, 0x14535dea0).
+inline Bytes encode_mailbox_open_ack(byte tab) {
+    return {1, tab, 0, 0};
+}
+
+inline Bytes encode_mailbox_list_empty_noti97() {
+    return {0, 0, 0, 0, 0, 0};
+}
+
+inline Bytes encode_new_mail_noti99(std::uint16_t count) {
+    Bytes p;
+    detail::put16(p, count);
+    return p;
+}
+
+inline Bytes encode_mailbox_receive_empty_ack(byte tab) {
+    Bytes p{1, tab};
+    detail::put32(p, 0u);
+    return p;
+}
+
+inline Bytes encode_mailbox_attachments_empty_ack() {
+    Bytes p{1};
+    detail::put32(p, 0u);
+    return p;
+}
+
+// Auction Hall (115US verified at 0x1453ee700, 0x145356520, 0x1453575f0, 0x1453572c0, 0x145357140, 0x1453628a0).
+inline Bytes encode_auction_hall_state_noti183(byte state) {
+    return {state};
+}
+
+inline Bytes encode_auction_price_info_ack(std::uint32_t item_id) {
+    Bytes p(65, 0);
+    p[0] = 1;
+    p[1] = static_cast<byte>(item_id);
+    p[2] = static_cast<byte>(item_id >> 8u);
+    p[3] = static_cast<byte>(item_id >> 16u);
+    p[4] = static_cast<byte>(item_id >> 24u);
+    return p;
+}
+
+inline Bytes encode_auction_search_empty_ack() {
+    return {1, 0, 0, 0, 0, 0, 0};
+}
+
+inline Bytes encode_auction_seller_empty_ack() {
+    return {1, 0, 0};
+}
+
+inline Bytes encode_auction_bid_empty_ack() {
+    return {1, 0, 0};
+}
+
+inline Bytes encode_auction_history_empty_ack() {
+    return {1};
+}
+
+// Titlebook (115US verified at 0x145355050, 0x14432e9c0).
+inline Bytes encode_titlebook_progress_ack(std::uint32_t quest_id,
+                                           std::uint16_t r0 = 0,
+                                           std::uint16_t r1 = 0,
+                                           std::uint16_t r2 = 0) {
+    Bytes p{1};
+    detail::put32(p, quest_id);
+    detail::put16(p, r0);
+    detail::put16(p, r1);
+    detail::put16(p, r2);
+    return p;
+}
+
+inline Bytes encode_titlebook_move_refusal(std::uint16_t code,
+                                           std::uint32_t inv_space,
+                                           std::uint32_t tab_idx) {
+    Bytes p{0};
+    detail::put16(p, code);
+    detail::put32(p, inv_space);
+    detail::put32(p, tab_idx);
+    return p;
+}
+
+inline Bytes encode_titlebook_skin_ack(std::uint32_t title_item_id) {
+    Bytes p{1};
+    detail::put32(p, title_item_id);
+    return p;
+}
+
+// Ranking (115US verified at 0x14536e460, 0x145349390, 0x143055f70).
+inline Bytes encode_ranking_1498_empty_ack() {
+    Bytes p(137, 0);
+    p[0] = 1;
+    return p;
+}
+
+inline Bytes encode_ranking_1499_empty_ack() {
+    return {1, 0, 0, 0, 0, 0};
+}
+
+inline Bytes encode_ranking_1500_empty_ack() {
+    Bytes p(161, 0);
+    p[0] = 1;
+    return p;
+}
+
+// PvP Channel Info (115US verified at 0x1453787a0): u8(1) + u32(0) + u8(0).
+inline Bytes encode_pvp_channel_info_empty_ack() {
+    return {1, 0, 0, 0, 0, 0};
+}
+
+// Social Op (115US verified at 0x145336b40): u8(1) + u8(op).
+inline Bytes encode_social_op_ack(byte op) {
+    return {1, op};
 }
 
 // Seen Cinematics (NOTI 1352 @ 0x143d4a0e0 / CMD 1417 @ 0x143d4c290)

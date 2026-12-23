@@ -12,6 +12,7 @@ public sealed class LauncherConfig
     public string GraphicsApi { get; set; } = "dx11"; // dx11 | dx9
     public string CloseAction { get; set; } = "minimize"; // minimize | exit
     public bool ShowMainWindowOnGameExit { get; set; } = true;
+    public bool AutoStopServerOnGameExit { get; set; } = true;
     public bool AutoBackupBeforeGmWrite { get; set; } = true;
     public int HttpPort { get; set; } = 11580;
     public LaunchArgsConfig LaunchArgs { get; set; } = new();
@@ -318,6 +319,7 @@ public sealed class ServiceStatusSnapshot
     public List<SandboxInstanceInfo> Sandboxes { get; set; } = new();
     public List<PreflightItem> Preflight { get; set; } = new();
     public string LaunchCommandPreview { get; set; } = "";
+    public string LiveNativeDbPath { get; set; } = "";
 }
 
 public sealed class SandboxInstanceInfo

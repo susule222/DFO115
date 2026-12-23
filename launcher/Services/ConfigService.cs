@@ -55,6 +55,28 @@ public sealed class ConfigService
         return cfg;
     }
 
+    public string GetHostWorkingDbPath()
+        => string.IsNullOrWhiteSpace(Current.ServerRootDir)
+            ? ""
+            : Path.GetFullPath(Path.Combine(Current.ServerRootDir, "runtime", "native", "local-host.sqlite"));
+
+    public string GetProtectedSeedDbPath()
+        => string.IsNullOrWhiteSpace(Current.ServerRootDir)
+            ? ""
+            : Path.GetFullPath(Path.Combine(Current.ServerRootDir, "runtime", "native", "native-lab.sqlite"));
+
+    public bool IsProtectedSeedSnapshot(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var seed = GetProtectedSeedDbPath();
+        if (string.IsNullOrWhiteSpace(seed)) return false;
+        try
+        {
+            return string.Equals(Path.GetFullPath(path), seed, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
     private void AutoResolvePaths(LauncherConfig cfg)
     {
         if (string.IsNullOrWhiteSpace(cfg.ServerRootDir) || !Directory.Exists(cfg.ServerRootDir))
@@ -90,12 +112,47 @@ public sealed class ConfigService
             }
         }
 
-        if (string.IsNullOrWhiteSpace(cfg.ActiveDbPath) || !File.Exists(cfg.ActiveDbPath))
+        if (!string.IsNullOrWhiteSpace(cfg.ServerRootDir) && Directory.Exists(cfg.ServerRootDir))
         {
-            var nativeDb = Path.Combine(cfg.ServerRootDir, "runtime", "native", "native-lab.sqlite");
+            var nativeDir = Path.Combine(cfg.ServerRootDir, "runtime", "native");
+            var hostDb = Path.Combine(nativeDir, "local-host.sqlite");
+            var seedDb = Path.Combine(nativeDir, "native-lab.sqlite");
             var httpDb = Path.Combine(cfg.ServerRootDir, "runtime", "dfo115us.sqlite");
-            if (File.Exists(nativeDb)) cfg.ActiveDbPath = nativeDb;
-            else if (File.Exists(httpDb)) cfg.ActiveDbPath = httpDb;
+
+            if (!File.Exists(hostDb) && File.Exists(seedDb))
+            {
+                try
+                {
+                    Directory.CreateDirectory(nativeDir);
+                    File.Copy(seedDb, hostDb, overwrite: false);
+                }
+                catch { }
+            }
+
+            bool pointsToSeed = false;
+            if (!string.IsNullOrWhiteSpace(cfg.ActiveDbPath) && File.Exists(seedDb))
+            {
+                try
+                {
+                    pointsToSeed = string.Equals(
+                        Path.GetFullPath(cfg.ActiveDbPath),
+                        Path.GetFullPath(seedDb),
+                        StringComparison.OrdinalIgnoreCase);
+                }
+                catch { }
+            }
+
+            if (string.IsNullOrWhiteSpace(cfg.ActiveDbPath) || !File.Exists(cfg.ActiveDbPath) || pointsToSeed)
+            {
+                if (File.Exists(hostDb)) cfg.ActiveDbPath = hostDb;
+                else if (File.Exists(httpDb)) cfg.ActiveDbPath = httpDb;
+                else if (File.Exists(seedDb)) cfg.ActiveDbPath = seedDb;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(cfg.ActiveDbPath))
+        {
+            try { cfg.ActiveDbPath = Path.GetFullPath(cfg.ActiveDbPath); } catch { }
         }
 
         cfg.LaunchArgs ??= new LaunchArgsConfig();
@@ -108,6 +165,10 @@ public sealed class ConfigService
     public LauncherConfig Save(LauncherConfig config)
     {
         config.LaunchArgs ??= new LaunchArgsConfig();
+        if (!string.IsNullOrWhiteSpace(config.ActiveDbPath))
+        {
+            try { config.ActiveDbPath = Path.GetFullPath(config.ActiveDbPath); } catch { }
+        }
         Current = config;
         var json = JsonSerializer.Serialize(config, JsonDefaults.Options);
         File.WriteAllText(ConfigPath, json);

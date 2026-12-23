@@ -139,7 +139,7 @@ try
         Console.WriteLine(string.Join("\n", dgnLstText.Split('\n').Take(20)));
         Console.WriteLine("=== map.lst head ===");
         Console.WriteLine(string.Join("\n", mapLstText.Split('\n').Take(20)));
-        foreach (var did in new[] { 1u, 2u, 3u, 7115u })
+        foreach (var did in new[] { 1u, 2u, 3u, 5u, 7115u })
         {
             if (dgnPaths.TryGetValue(did, out var dp))
             {
@@ -149,15 +149,37 @@ try
             }
             else Console.WriteLine($"=== DGN {did} NOT IN dungeon.lst ===");
         }
-        foreach (var mid in new[] { 53127u, 53128u })
+        foreach (var mid in new[] { 53127u, 53128u, 76131u, 76132u, 76135u, 76136u })
         {
             if (mapPaths.TryGetValue(mid, out var mp))
             {
                 var txt = ReadScript(mp) ?? "(null)";
                 Console.WriteLine($"=== MAP {mid} ({mp}) len={txt.Length} ===");
-                Console.WriteLine(txt.Length > 2500 ? txt[..2500] : txt);
+                foreach (var sec in new[] { "[monster]", "[monster team]", "[ai character]", "[special passive object]", "[npc]", "[passive object]" })
+                {
+                    var toks = GetClosedSectionTokens(Tokenize(txt), sec);
+                    if (toks.Count > 0)
+                        Console.WriteLine($"  {sec} ({toks.Count}): " + string.Join(" ", toks.Take(160)));
+                }
             }
             else Console.WriteLine($"=== MAP {mid} NOT IN map.lst ===");
+        }
+        var mobLstPath = byPath.Keys.FirstOrDefault(k => k.Equals("monster/monster.lst", StringComparison.OrdinalIgnoreCase))
+                      ?? byPath.Keys.FirstOrDefault(k => k.EndsWith("monster.lst", StringComparison.OrdinalIgnoreCase));
+        if (mobLstPath != null)
+        {
+            var mobPaths = ParseLst(ReadScript(mobLstPath) ?? "", "monster");
+            foreach (var tid in new[] { 109015589u, 109014850u, 75099u })
+            {
+                if (mobPaths.TryGetValue(tid, out var mobp))
+                {
+                    var fixedP = mobp.StartsWith("monster/monster/", StringComparison.OrdinalIgnoreCase) ? mobp[8..] : mobp;
+                    var mtxt = ReadScript(mobp) ?? ReadScript(fixedP) ?? "(null)";
+                    Console.WriteLine($"=== MOB {tid} ({mobp}) len={mtxt.Length} ===");
+                    Console.WriteLine(mtxt.Length > 2000 ? mtxt[..2000] : mtxt);
+                }
+                else Console.WriteLine($"=== MOB {tid} NOT IN {mobLstPath} (count={mobPaths.Count}) ===");
+            }
         }
         return 0;
     }
@@ -200,7 +222,7 @@ try
         for (int i = 0; i < mons.Count; i++)
         {
             var mm = mons[i];
-            monsterLines.Add($"M\t{mid}\t{i}\t{mm.TemplateId}\t{mm.Rank}\t{mm.Team}");
+            monsterLines.Add($"M\t{mid}\t{mm.SourceIndex}\t{mm.TemplateId}\t{mm.Rank}\t{mm.Team}\t{mm.CanPass}\t{mm.SpoFlag}\t{mm.SpoIndex}");
         }
     }
 
@@ -239,10 +261,11 @@ static void AssertMapTemplates(Dictionary<uint, List<MapMonster>> mapMonsters, u
 {
     if (!mapMonsters.TryGetValue(mapId, out var actual))
         throw new InvalidDataException($"Ground-truth map {mapId} missing from exported maps!");
-    var got = actual.Select(m => m.TemplateId).ToArray();
+    var got = actual.Where(m => m.Rank <= 3 && m.SpoFlag == 0).Select(m => m.TemplateId).ToArray();
     if (!got.SequenceEqual(expected))
         throw new InvalidDataException($"Ground-truth mismatch for map {mapId}: got [{string.Join(",", got)}], expected [{string.Join(",", expected)}]");
-    Console.WriteLine($"[GROUND-TRUTH OK] map {mapId} templates=[{string.Join(",", got)}]");
+    var extra = actual.Count - got.Length;
+    Console.WriteLine($"[GROUND-TRUTH OK] map {mapId} templates=[{string.Join(",", got)}] (ai/spo extra={extra})");
 }
 
 static Dictionary<uint, string> ParseLst(string text, string defaultPrefix)
@@ -488,8 +511,12 @@ static List<MapMonster> ParseMapMonsters(string text)
 {
     var list = new List<MapMonster>();
     var tokens = Tokenize(text);
+
+    // 1. Parse [monster] rows preserving 0-based sourceIndex
     var monTok = GetClosedSectionTokens(tokens, "[monster]");
+    var monList = new List<(uint SourceIndex, uint TemplateId, int Rank, bool IsDummy)>();
     int i = 0;
+    uint srcIdx = 0;
     while (i + 8 <= monTok.Count)
     {
         if (!TryParseUInt(monTok[i], out var tpl) || tpl == 0)
@@ -513,8 +540,8 @@ static List<MapMonster> ParseMapMonsters(string text)
         }
         i += 8;
         int rank = 0;
-        uint team = 100;
         bool rankSeen = false;
+        bool isDummy = false;
         while (i < monTok.Count && monTok[i].StartsWith('['))
         {
             var tag = monTok[i];
@@ -522,18 +549,111 @@ static List<MapMonster> ParseMapMonsters(string text)
             else if (tag.Equals("[champion]", StringComparison.OrdinalIgnoreCase)) { rank = 1; rankSeen = true; }
             else if (tag.Equals("[superchampion]", StringComparison.OrdinalIgnoreCase) || tag.Equals("[named]", StringComparison.OrdinalIgnoreCase)) { rank = 2; rankSeen = true; }
             else if (tag.Equals("[boss]", StringComparison.OrdinalIgnoreCase)) { rank = 3; rankSeen = true; }
+            else if (tag.Equals("[dummy]", StringComparison.OrdinalIgnoreCase) || tag.Equals("[displayhuntdummy]", StringComparison.OrdinalIgnoreCase)) { isDummy = true; }
             else if (tag.Equals("[NPC]", StringComparison.OrdinalIgnoreCase) && i + 1 < monTok.Count && TryParseInt(monTok[i + 1], out _)) { i++; }
             i++;
         }
         if (rank == 1 && i < monTok.Count && monTok[i] == "0")
             i++;
-        if (rankSeen && tpl > 0 && list.Count < 255)
-            list.Add(new MapMonster(tpl, rank, team));
+        if (rankSeen && tpl > 0 && monList.Count < 255)
+        {
+            monList.Add((srcIdx++, tpl, rank, isDummy));
+        }
     }
+
+    // 2. Parse parallel [monster team] section (0 = friendly/NonCombat story entity, >=100 = enemy)
+    var teamTok = GetClosedSectionTokens(tokens, "[monster team]");
+    if (teamTok.Count == 0) teamTok = GetSectionTokens(tokens, "[monster team]");
+    var teams = new List<uint>();
+    foreach (var t in teamTok)
+    {
+        if (TryParseUInt(t, out var tv))
+            teams.Add(tv);
+    }
+
+    for (int idx = 0; idx < monList.Count && list.Count < 255; idx++)
+    {
+        var (si, tpl, rank, isDummy) = monList[idx];
+        uint team = 100;
+        if (teams.Count == monList.Count)
+            team = teams[idx];
+        else if (idx < teams.Count)
+            team = teams[idx];
+        int canPass = (team == 0 || isDummy) ? 1 : 0;
+        list.Add(new MapMonster(si, tpl, rank, team, canPass, 0, 255));
+    }
+
+    // 3. Parse [ai character] entries (online client spawns APCs strictly from NOTI 29 with ranks 5..8)
+    var aiTok = GetClosedSectionTokens(tokens, "[ai character]");
+    for (int rowIdx = 0, j = 0; j + 7 < aiTok.Count && rowIdx < 64 && list.Count < 255; rowIdx++, j += 8)
+    {
+        if (!TryParseUInt(aiTok[j], out var aiId) || aiId == 0) continue;
+        var teamTag = aiTok[j + 4];
+        var rankTag = aiTok[j + 5];
+        uint team;
+        int canPass;
+        if (teamTag.Equals("[character]", StringComparison.OrdinalIgnoreCase)) { team = 0; canPass = 1; }
+        else if (teamTag.Equals("[monster]", StringComparison.OrdinalIgnoreCase)) { team = 100; canPass = 0; }
+        else continue;
+        int rank = rankTag.ToLowerInvariant() switch
+        {
+            "[normal]" => 5,
+            "[champion]" => 6,
+            "[named]" or "[super]" => 7,
+            "[boss]" => 8,
+            _ => 5
+        };
+        list.Add(new MapMonster((uint)rowIdx, aiId, rank, team, canPass, 0, 255));
+    }
+
+    // 4. Parse [special passive object] [monster] children (spo_flag=1, spo_index=0..127)
+    var spoTok = GetClosedSectionTokens(tokens, "[special passive object]");
+    int spoIdx = 0;
+    for (int j = 0; j + 5 <= spoTok.Count; )
+    {
+        bool okHdr = true;
+        int childCount = 0;
+        for (int k = 0; k < 5; k++)
+        {
+            if (!TryParseInt(spoTok[j + k], out var hv)) { okHdr = false; break; }
+            if (k == 4) childCount = hv;
+        }
+        if (!okHdr || childCount < 0) break;
+        j += 5;
+        bool malformed = false;
+        for (int c = 0; c < childCount && j < spoTok.Count; c++)
+        {
+            var tag = spoTok[j++];
+            if (!tag.StartsWith('[')) { malformed = true; break; }
+            if (tag.Equals("[hellparty]", StringComparison.OrdinalIgnoreCase))
+            {
+                while (j < spoTok.Count && !spoTok[j++].Equals("[/hellparty]", StringComparison.OrdinalIgnoreCase)) { }
+                continue;
+            }
+            if (j + 5 > spoTok.Count) { malformed = true; break; }
+            uint tpl = 0;
+            int probNum = 0;
+            for (int k = 0; k < 5; k++)
+            {
+                if (!TryParseInt(spoTok[j + k], out var v)) { malformed = true; break; }
+                if (k == 0 && v > 0) tpl = (uint)v;
+                if (k == 2) probNum = v;
+            }
+            if (malformed) break;
+            j += 5;
+            if (tag.Equals("[monster]", StringComparison.OrdinalIgnoreCase) && tpl > 0 && probNum > 0 && spoIdx < 128 && list.Count < 255)
+            {
+                list.Add(new MapMonster(0, tpl, 0, 100, 0, 1, spoIdx));
+            }
+        }
+        if (malformed) break;
+        spoIdx++;
+    }
+
     return list;
 }
 
-sealed record MapMonster(uint TemplateId, int Rank, uint Team);
+sealed record MapMonster(uint SourceIndex, uint TemplateId, int Rank, uint Team, int CanPass, int SpoFlag, int SpoIndex);
 sealed record ParsedRoom(int X, int Y, uint MapId, bool IsBoss);
 sealed record ParsedMaze(int Index, uint QuestId, int W, int H, int StartX, int StartY, int BossX, int BossY, List<ParsedRoom> Rooms);
 sealed record ParsedDungeon(uint Id, int MinLevel, int BasisLevel, List<ParsedMaze> Mazes);

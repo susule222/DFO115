@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <unordered_set>
@@ -10,6 +12,7 @@
 #include "native_events.hpp"
 #include "native_misc_systems.hpp"
 #include "native_stats_layout.hpp"
+#include "native_item_catalog.hpp"
 #include "store.hpp"
 
 static void require(bool ok, const char* msg) {
@@ -35,9 +38,22 @@ int main() {
         require(store.load_character_profile(acc, rid).level == 10, "profile level");
 
         // 2. Quests: accept -> progress -> complete -> verify available list & wire codecs
+        dfo115::native_quest::Catalog qcat;
+        if (!qcat.load_from_file("runtime/native/quests_115us.tsv")) {
+            const auto tsv = std::filesystem::temp_directory_path() / "dfo115_systems_selftest_quests.tsv";
+            {
+                std::ofstream out(tsv);
+                out << "Q\t3145\t[epic]\t[clear map]\t-1\t1\t10000\t0\t0\t0\t[all]\t\t76126\t\n"
+                    << "Q\t4873\t[epic]\t[meet npc]\t-1\t5\t10000\t0\t0\t0\t[all]\t3145\t1\t\n";
+            }
+            require(qcat.load_from_file(tsv), "load fallback quest catalog");
+            std::filesystem::remove(tsv, ec);
+        }
         std::unordered_set<std::uint16_t> act, done;
-        const auto avail0 = dfo115::native_quest::acceptable_ids(10, act, done);
-        require(!avail0.empty(), "avail quests");
+        const auto avail0 = qcat.acceptable_ids(10, 0, act, done);
+        require(!avail0.empty() && std::find(avail0.begin(), avail0.end(), 3145u) != avail0.end(), "avail quests has 3145");
+        const auto avail_done = qcat.acceptable_ids(10, 0, act, {3145});
+        require(std::find(avail_done.begin(), avail_done.end(), 3145u) == avail_done.end(), "completed 3145 excluded");
         store.accept_quest(acc, rid, 3145, 0);
         store.update_quest_progress(acc, rid, 3145, 1);
         auto qs = store.load_quests(acc, rid);
@@ -167,9 +183,114 @@ int main() {
         store.save_story_digest_level(acc, rid, 10);
         store.save_story_digest_level(acc, rid, 5); // monotonic MAX
         require(store.load_story_digest_level(acc, rid) == 10, "digest monotonic max");
-        const auto n1370 = dfo115::native_misc::encode_story_digest_level(10);
-        require(n1370 == dfo115::native_misc::Bytes({10, 0, 0, 0}), "noti 1370");
+        require(dfo115::native_misc::encode_story_digest_level(10) == dfo115::native_misc::Bytes({10, 0, 0, 0}), "noti 1370");
         require(dfo115::native_misc::encode_story_digest_ack() == dfo115::native_misc::Bytes({1}), "ack 1438");
+
+        // 12. Item catalog classification, tab-strict grants, >255 slots, and misclassified repair
+        dfo115::native_item::Catalog icat;
+        bool loaded_real_items = icat.load_from_file("runtime/native/items_115us.tsv");
+        if (!loaded_real_items) {
+            icat.add_entry({1000u, 1000u, 0u, dfo115::native_item::Category::Consumable});
+            icat.add_entry({10400u, 1u, 60u, dfo115::native_item::Category::Equipment});
+            icat.add_entry({20002u, 1u, 0u, dfo115::native_item::Category::Equipment});
+            icat.add_entry({22002u, 1u, 0u, dfo115::native_item::Category::Equipment});
+            icat.add_entry({24002u, 1u, 0u, dfo115::native_item::Category::Equipment});
+            icat.add_entry({990001u, 999999u, 0u, dfo115::native_item::Category::Material});
+            icat.add_entry({990002u, 1000u, 0u, dfo115::native_item::Category::Quest});
+            icat.add_entry({990003u, 999999u, 0u, dfo115::native_item::Category::Profession});
+            icat.add_entry({990004u, 1000u, 0u, dfo115::native_item::Category::Emblem});
+            icat.finalize();
+        }
+        auto make_policy = [&](std::uint32_t tpl) -> std::optional<dfo::Store::InventoryGrantPolicy> {
+            const auto* def = icat.find(tpl);
+            if (!def || !dfo115::native_item::is_space0_category(def->category)) return std::nullopt;
+            const auto r = dfo115::native_item::slot_range_for(def->category, 0);
+            dfo::Store::InventoryGrantPolicy p{};
+            p.slot_min = r.min_slot;
+            p.slot_max = r.unlocked_max;
+            p.stack_slot_max = r.hard_max;
+            p.stackable = dfo115::native_item::is_stackable_category(def->category);
+            p.stack_limit = p.stackable ? def->stack_limit : 1u;
+            p.durability = p.stackable ? 0u : def->durability;
+            p.allow_quickslots = (def->category == dfo115::native_item::Category::Consumable);
+            return p;
+        };
+        const auto* d1000 = icat.find(1000u);
+        const auto* d10400 = icat.find(10400u);
+        const auto* d20002 = icat.find(20002u);
+        const auto* d22002 = icat.find(22002u);
+        const auto* d24002 = icat.find(24002u);
+        require(d1000 && d1000->category == dfo115::native_item::Category::Consumable, "1000 is consumable");
+        require(d10400 && d10400->category == dfo115::native_item::Category::Equipment && d10400->durability == 60u, "10400 is eq dur 60");
+        require(d20002 && d20002->category == dfo115::native_item::Category::Equipment, "20002 is equipment");
+        require(d22002 && d22002->category == dfo115::native_item::Category::Equipment, "22002 is equipment");
+        require(d24002 && d24002->category == dfo115::native_item::Category::Equipment, "24002 is equipment");
+
+        const auto rid2 = store.create_role(acc, "CatSlayer");
+        // Put misclassified accessories in consumable slots 66..68, consumable in 65 and quickslot 1.
+        store.put_native_inventory(acc, rid2, 1, 1000, 5, 0);
+        store.put_native_inventory(acc, rid2, 65, 1000, 41, 0);
+        store.put_native_inventory(acc, rid2, 66, 20002, 1, 0);
+        store.put_native_inventory(acc, rid2, 67, 24002, 1, 0);
+        store.put_native_inventory(acc, rid2, 68, 22002, 1, 0);
+        const auto rep_count = store.repair_inventory_classification(acc, rid2, make_policy);
+        require(rep_count == 3, "repaired 3 misclassified accessories");
+        require(store.repair_inventory_classification(acc, rid2, make_policy) == 0, "repair is idempotent");
+        auto inv2 = store.native_inventory(acc, rid2);
+        auto find_slot = [&](int s) -> const dfo::NativeInventoryItem* {
+            for (const auto& it : inv2) if (it.slot == s) return &it;
+            return nullptr;
+        };
+        require(find_slot(1) && find_slot(1)->template_id == 1000 && find_slot(1)->data == 5, "quickslot 1 preserved");
+        require(find_slot(65) && find_slot(65)->template_id == 1000 && find_slot(65)->data == 41, "consumable 65 preserved");
+        require(find_slot(9) && find_slot(9)->template_id == 20002 && find_slot(9)->data == 0, "20002 moved to eq slot 9");
+        require(find_slot(10) && find_slot(10)->template_id == 24002 && find_slot(10)->data == 0, "24002 moved to eq slot 10");
+        require(find_slot(11) && find_slot(11)->template_id == 22002 && find_slot(11)->data == 0, "22002 moved to eq slot 11");
+        require(!find_slot(66) && !find_slot(67) && !find_slot(68), "old consumable slots vacated");
+
+        // Equipment never stacks (2x 10400 occupies 2 distinct slots with data=0, dur=60)
+        const auto eq_two = store.grant_inventory_item(acc, rid2, 10400u, 2u, *make_policy(10400u));
+        require(eq_two.size() == 2 && eq_two[0].slot == 12 && eq_two[1].slot == 13 &&
+                eq_two[0].data == 0 && eq_two[0].durability == 60 &&
+                eq_two[1].data == 0 && eq_two[1].durability == 60, "equipment non-stackable");
+
+        // Verify Material (121..160), Quest (177..216), Profession (233..272), Emblem (289..360) ranges
+        dfo::Store::InventoryGrantPolicy mat_p{121, 160, 176, 999999, 0, true, false};
+        dfo::Store::InventoryGrantPolicy qst_p{177, 216, 232, 1000, 0, true, false};
+        dfo::Store::InventoryGrantPolicy pro_p{233, 272, 288, 999999, 0, true, false};
+        dfo::Store::InventoryGrantPolicy emb_p{289, 360, 360, 1000, 0, true, false};
+        require(store.grant_inventory_item(acc, rid2, 990001u, 3u, mat_p)[0].slot == 121, "material slot 121");
+        require(store.grant_inventory_item(acc, rid2, 990002u, 2u, qst_p)[0].slot == 177, "quest slot 177");
+        require(store.grant_inventory_item(acc, rid2, 990003u, 4u, pro_p)[0].slot == 233, "profession slot 233");
+        const auto emb_row = store.grant_inventory_item(acc, rid2, 990004u, 5u, emb_p);
+        require(emb_row[0].slot == 289, "emblem slot 289 (>255)");
+        // Verify NOTI 13 serializes >255 slots cleanly
+        const auto inv2_after = store.native_inventory(acc, rid2);
+        std::vector<dfo115::native_inventory::OrdinaryItem> wire_rows;
+        for (const auto& it : inv2_after)
+            wire_rows.push_back({static_cast<std::uint16_t>(it.slot), it.template_id, it.data, it.durability});
+        require(dfo115::native_inventory::normal_bag(wire_rows).size() == 5 + wire_rows.size() * 181, "noti 13 >255");
+
+        // Tab-full must throw and never spill into another tab
+        const auto rid3 = store.create_role(acc, "FullTabSlayer");
+        for (int i = 0; i < 40; ++i) {
+            (void)store.grant_inventory_item(acc, rid3, 20002u, 1u, *make_policy(20002u));
+        }
+        bool eq_full_rejected = false;
+        try {
+            (void)store.grant_inventory_item(acc, rid3, 20002u, 1u, *make_policy(20002u));
+        } catch (const dfo::NativeInventoryMoveRejected&) {
+            eq_full_rejected = true;
+        }
+        require(eq_full_rejected, "equipment tab full rejects without overflow");
+        require(store.native_inventory(acc, rid3).size() == 40, "no spillover row written");
+
+        // Consumable stack merges up to cap and rolls to next slot within 65..104
+        const auto c1 = store.grant_inventory_item(acc, rid3, 1000u, 998u, *make_policy(1000u));
+        require(c1.size() == 1 && c1[0].slot == 65 && c1[0].data == 998u, "consumable first stack");
+        const auto c2 = store.grant_inventory_item(acc, rid3, 1000u, 5u, *make_policy(1000u));
+        require(c2.size() == 2 && c2[0].slot == 65 && c2[0].data == 1000u &&
+                c2[1].slot == 66 && c2[1].data == 3u, "consumable merge & rollover");
     }
 
     std::filesystem::remove(tmp, ec);

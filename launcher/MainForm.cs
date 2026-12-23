@@ -99,14 +99,15 @@ public sealed class MainForm : Form
         Controls.Add(_webView);
 
         _runtime.LogEmitted += (source, line) => PushEvent("log", new { source, line });
-        _runtime.GameExited += () =>
+        _runtime.GameExited += (stoppedServer) =>
         {
             if (_config.Current.ShowMainWindowOnGameExit && !IsDisposed && IsHandleCreated)
             {
                 try { BeginInvoke(RestoreWindow); } catch { }
             }
-            PushEvent("gameExited", new { });
+            PushEvent("gameExited", new { stoppedServer });
         };
+        _runtime.ActiveDbSynced += (dbPath) => PushEvent("dbSynced", new { dbPath });
 
         Load += async (_, _) =>
         {

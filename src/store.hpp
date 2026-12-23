@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <array>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -438,6 +439,20 @@ public:
     void complete_quest(std::int64_t account, std::int64_t role, std::uint16_t quest_id);
 
     // Generalized inventory / equipment helpers (preserving legacy coat10400/move APIs above)
+    struct InventoryGrantPolicy {
+        std::uint16_t slot_min{65};
+        std::uint16_t slot_max{104};
+        std::uint16_t stack_slot_max{120};
+        std::uint32_t stack_limit{1000};
+        std::uint16_t durability{0};
+        bool stackable{true};
+        bool allow_quickslots{false};
+    };
+    std::vector<NativeInventoryItem> grant_inventory_item(std::int64_t account, std::int64_t role,
+        std::uint32_t template_id, std::uint32_t amount, const InventoryGrantPolicy& policy,
+        std::uint16_t preferred_slot = 0);
+    std::size_t repair_inventory_classification(std::int64_t account, std::int64_t role,
+        const std::function<std::optional<InventoryGrantPolicy>(std::uint32_t)>& classify);
     NativeInventoryItem add_inventory_item(std::int64_t account, std::int64_t role,
         std::uint32_t template_id, std::uint32_t amount, std::uint16_t durability = 0, std::uint16_t preferred_slot = 0);
     std::optional<NativeInventoryItem> consume_inventory_item(std::int64_t account, std::int64_t role,

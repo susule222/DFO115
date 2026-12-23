@@ -13,12 +13,16 @@ public sealed class RuntimeService
     private readonly ConfigService _config;
     private readonly ModManagerService _mods;
     private readonly HttpClient _http;
+    private readonly object _lifecycleLock = new();
     private Process? _httpCoreProcess;
     private Process? _nativeServiceProcess;
     private Process? _dfoProcess;
+    private bool _dfoObservedRunning;
+    private string _activeNativeDbPath = "";
 
     public event Action<string, string>? LogEmitted;
-    public event Action? GameExited;
+    public event Action<bool>? GameExited;
+    public event Action<string>? ActiveDbSynced;
 
     public RuntimeService(ConfigService config, ModManagerService mods)
     {
@@ -122,10 +126,27 @@ public sealed class RuntimeService
         };
 
         var dfoProcs = Process.GetProcessesByName("DFO");
+        bool externalClientExited = false;
         if (dfoProcs.Length > 0)
         {
             snap.DfoProcessRunning = true;
             snap.DfoPid = dfoProcs[0].Id;
+            lock (_lifecycleLock) { _dfoObservedRunning = true; }
+        }
+        else
+        {
+            lock (_lifecycleLock)
+            {
+                if (_dfoObservedRunning && _dfoProcess == null)
+                {
+                    _dfoObservedRunning = false;
+                    externalClientExited = true;
+                }
+            }
+        }
+        if (externalClientExited)
+        {
+            _ = Task.Run(() => HandleClientExited());
         }
 
         var coreProcs = Process.GetProcessesByName("dfo115us");
@@ -144,6 +165,20 @@ public sealed class RuntimeService
         else if (snap.Port31155Open && snap.Port31156Open)
         {
             snap.NativeServiceRunning = true;
+        }
+
+        if (snap.NativeServiceRunning)
+        {
+            if (!string.IsNullOrWhiteSpace(_activeNativeDbPath))
+            {
+                snap.LiveNativeDbPath = _activeNativeDbPath;
+            }
+            else
+            {
+                var hostDb = _config.GetHostWorkingDbPath();
+                if (!string.IsNullOrWhiteSpace(hostDb) && File.Exists(hostDb))
+                    snap.LiveNativeDbPath = hostDb;
+            }
         }
 
         try
@@ -346,16 +381,61 @@ public sealed class RuntimeService
         };
 
         var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 DFO.exe 进程");
-        _dfoProcess = proc;
+        lock (_lifecycleLock)
+        {
+            _dfoProcess = proc;
+            _dfoObservedRunning = true;
+        }
         proc.EnableRaisingEvents = true;
         proc.Exited += (_, _) =>
         {
-            EmitLog("CLIENT", $"DFO.exe (PID {proc.Id}) 已退出，退出码 {proc.ExitCode} (0x{unchecked((uint)proc.ExitCode):X8})");
-            GameExited?.Invoke();
+            int? exitCode = null;
+            try { exitCode = proc.ExitCode; } catch { }
+            _ = Task.Run(() => HandleClientExited(proc.Id, exitCode));
         };
 
         EmitLog("CLIENT", $"已启动 DFO.exe (PID {proc.Id})，渲染模式={cfg.GraphicsApi.ToUpperInvariant()}，频道={cfg.LaunchArgs.ChannelServerIp}:{cfg.LaunchArgs.ChannelServerPort}");
         return $"已启动 DFO.exe (PID {proc.Id})，原生服务 {cfg.LaunchArgs.ChannelServerPort}/31156 在线";
+    }
+
+    public bool HandleClientExited(int? pid = null, int? exitCode = null)
+    {
+        lock (_lifecycleLock)
+        {
+            _dfoProcess = null;
+            _dfoObservedRunning = false;
+        }
+
+        if (pid.HasValue)
+        {
+            var codeText = exitCode.HasValue
+                ? $"，退出码 {exitCode.Value} (0x{unchecked((uint)exitCode.Value):X8})"
+                : "";
+            EmitLog("CLIENT", $"DFO.exe (PID {pid.Value}) 已退出{codeText}");
+        }
+        else
+        {
+            EmitLog("CLIENT", "检测到 DFO.exe 进程已退出");
+        }
+
+        bool stoppedServer = false;
+        if (_config.Current.AutoStopServerOnGameExit)
+        {
+            StopAllLocalServers("游戏客户端已退出");
+            stoppedServer = true;
+        }
+
+        GameExited?.Invoke(stoppedServer);
+        return stoppedServer;
+    }
+
+    public (int NativeStopped, int HttpStopped) StopAllLocalServers(string reason = "客户端退出")
+    {
+        EmitLog("SYSTEM", $"{reason}，正在自动停止本地服务端...");
+        int nativeStopped = StopNativeLoopbackInternal();
+        int httpStopped = StopHttpCoreInternal();
+        EmitLog("SYSTEM", $"自动停止完成：原生服务 {nativeStopped} 个，HTTP 核心 {httpStopped} 个");
+        return (nativeStopped, httpStopped);
     }
 
     public string StartNativeLoopback()
@@ -392,12 +472,20 @@ public sealed class RuntimeService
             EmitLog("NATIVE", $"已基于稳定快照创建宿主机工作库: {hostDb}");
         }
 
-        var dbToUse = hostDb;
+        var dbToUse = Path.GetFullPath(hostDb);
         if (!string.IsNullOrWhiteSpace(cfg.ActiveDbPath) && File.Exists(cfg.ActiveDbPath) &&
-            !string.Equals(Path.GetFullPath(cfg.ActiveDbPath), Path.GetFullPath(seedDb), StringComparison.OrdinalIgnoreCase) &&
+            !_config.IsProtectedSeedSnapshot(cfg.ActiveDbPath) &&
             !cfg.ActiveDbPath.Contains("\\backups\\", StringComparison.OrdinalIgnoreCase))
         {
-            dbToUse = cfg.ActiveDbPath;
+            dbToUse = Path.GetFullPath(cfg.ActiveDbPath);
+        }
+
+        _activeNativeDbPath = dbToUse;
+        if (!string.Equals(cfg.ActiveDbPath, dbToUse, StringComparison.OrdinalIgnoreCase))
+        {
+            cfg.ActiveDbPath = dbToUse;
+            _config.Save(cfg);
+            ActiveDbSynced?.Invoke(dbToUse);
         }
 
         var journal = Path.Combine(nativeDir, "native-local.jsonl");
@@ -430,16 +518,32 @@ public sealed class RuntimeService
 
     public string StopNativeLoopback()
     {
+        int stopped = StopNativeLoopbackInternal();
+        return stopped > 0 ? $"已停止 {stopped} 个原生服务实例" : "原生服务当前未运行";
+    }
+
+    private int StopNativeLoopbackInternal()
+    {
         var nativeDir = Path.Combine(_config.Current.ServerRootDir, "runtime", "native");
         var stopFlag = Path.Combine(nativeDir, "stop-local-native.flag");
         try { Directory.CreateDirectory(nativeDir); File.WriteAllText(stopFlag, "stop"); } catch { }
 
         int stopped = 0;
-        if (_nativeServiceProcess is { HasExited: false })
+        Process? tracked;
+        lock (_lifecycleLock)
         {
-            if (!_nativeServiceProcess.WaitForExit(1500))
-                _nativeServiceProcess.Kill(entireProcessTree: true);
-            stopped++;
+            tracked = _nativeServiceProcess;
+            _nativeServiceProcess = null;
+        }
+        if (tracked is { HasExited: false })
+        {
+            try
+            {
+                if (!tracked.WaitForExit(1500))
+                    tracked.Kill(entireProcessTree: true);
+                stopped++;
+            }
+            catch { }
         }
 
         var expectedExe = Path.GetFullPath(Path.Combine(_config.Current.ServerRootDir, "build", "Release", "dfo115_native_service.exe"));
@@ -458,7 +562,7 @@ public sealed class RuntimeService
 
         try { if (File.Exists(stopFlag)) File.Delete(stopFlag); } catch { }
         EmitLog("NATIVE", stopped > 0 ? $"已停止 {stopped} 个原生回环服务实例" : "未发现运行中的原生回环服务");
-        return stopped > 0 ? $"已停止 {stopped} 个原生服务实例" : "原生服务当前未运行";
+        return stopped;
     }
 
     public string StartHttpCore()
@@ -503,12 +607,28 @@ public sealed class RuntimeService
 
     public string StopHttpCore()
     {
+        int stopped = StopHttpCoreInternal();
+        return stopped > 0 ? $"已停止 {stopped} 个实例" : "当前未运行";
+    }
+
+    private int StopHttpCoreInternal()
+    {
         int stopped = 0;
-        if (_httpCoreProcess is { HasExited: false })
+        Process? tracked;
+        lock (_lifecycleLock)
         {
-            _httpCoreProcess.Kill(entireProcessTree: true);
-            _httpCoreProcess.WaitForExit(3000);
-            stopped++;
+            tracked = _httpCoreProcess;
+            _httpCoreProcess = null;
+        }
+        if (tracked is { HasExited: false })
+        {
+            try
+            {
+                tracked.Kill(entireProcessTree: true);
+                tracked.WaitForExit(3000);
+                stopped++;
+            }
+            catch { }
         }
 
         var expectedExe = Path.GetFullPath(Path.Combine(_config.Current.ServerRootDir, "build", "Release", "dfo115us.exe"));
@@ -527,7 +647,7 @@ public sealed class RuntimeService
         }
 
         EmitLog("HTTP", stopped > 0 ? $"已停止 {stopped} 个 dfo115us.exe 实例" : "未发现运行中的本项目 dfo115us.exe 实例");
-        return stopped > 0 ? $"已停止 {stopped} 个实例" : "当前未运行";
+        return stopped;
     }
 
     public async Task<string> BuildServerAsync()

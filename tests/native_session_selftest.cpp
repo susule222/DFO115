@@ -1714,6 +1714,192 @@ int wmain(int argc,wchar_t** argv){try{
         }
         std::filesystem::remove(char_opt_db);
     }
+    { // Quest CMD 31 guard: reject already-active and already-completed non-repeatable quests silently (code 18).
+        const auto q_db = path.parent_path() / (path.stem().wstring() + L"-quests.sqlite");
+        const auto q_tsv = path.parent_path() / (path.stem().wstring() + L"-quests.tsv");
+        std::filesystem::remove(q_db);
+        std::filesystem::remove(q_tsv);
+        {
+            std::ofstream out(q_tsv);
+            out << "Q\t3145\t[epic]\t[clear map]\t-1\t1\t10000\t0\t0\t0\t[all]\t\t76126\t\n"
+                << "Q\t4873\t[epic]\t[meet npc]\t-1\t5\t10000\t0\t0\t0\t[all]\t3145\t1\t\n";
+        }
+        auto qcat = std::make_shared<dfo115::native_quest::Catalog>();
+        require(qcat->load_from_file(q_tsv), "load quest regression catalog");
+        auto find_last_plain = [&](const Captured& c, std::size_t from, std::uint16_t want_id) -> std::optional<Bytes> {
+            for (std::size_t i = c.emitted.size(); i > from; --i) {
+                if (packet_id(c.emitted[i - 1]) == want_id) return server_plain(seed, c.emitted[i - 1]);
+            }
+            return std::nullopt;
+        };
+        std::int64_t q_acc = 0, q_role = 0;
+        const Bytes accept_3145{31, 0, 0x49, 0x0c, 0, 0, 0, 0};
+        const Bytes submit_3145{34, 0, 0x49, 0x0c, 0, 0, 0, 0};
+        {
+            dfo::Store db(q_db);
+            db.enable_native_state();
+            q_acc = db.register_account("qguard", "local-Test-password9");
+            q_role = db.create_role(q_acc, "QGuardSlayer");
+            auto sc = scenario();
+            sc.full_systems_enabled = true;
+            sc.quest_catalog = qcat;
+            Captured c;
+            ns::NativeSession s(db, seed, sink(c), log(c), sc);
+            authenticate(s, seed, "qguard", "local-Test-password9");
+            require(s.receive(request(seed, 4, 2, select_slot(0))) && s.complete_entry(), "qguard select+entry");
+
+            auto mark = c.emitted.size();
+            require(s.receive(request(seed, 31, 3, accept_3145)), "CMD 31 accept 3145");
+            const auto a31_ok = find_last_plain(c, mark, 31);
+            require(a31_ok && (*a31_ok)[0] == 1, "ACK 31 accepted 3145");
+            auto qs = db.load_quests(q_acc, q_role);
+            require(qs.size() == 1 && qs[0].quest_id == 3145 && qs[0].status == "active" && qs[0].progress == 1,
+                    "3145 stored active progress=1");
+
+            mark = c.emitted.size();
+            require(s.receive(request(seed, 31, 4, accept_3145)), "duplicate CMD 31 while active");
+            const auto a31_dup = find_last_plain(c, mark, 31);
+            require(a31_dup && (*a31_dup)[0] == 0 && (*a31_dup)[1] == 18 && (*a31_dup)[2] == 0,
+                    "ACK 31 silent refusal 18 for already_active");
+            qs = db.load_quests(q_acc, q_role);
+            require(qs.size() == 1 && qs[0].quest_id == 3145 && qs[0].status == "active" && qs[0].progress == 1,
+                    "3145 unchanged after duplicate accept");
+
+            db.update_quest_progress(q_acc, q_role, 3145, 0);
+            mark = c.emitted.size();
+            require(s.receive(request(seed, 34, 5, submit_3145)), "CMD 34 submit 3145");
+            const auto a34 = find_last_plain(c, mark, 34);
+            require(a34 && (*a34)[0] == 1, "ACK 34 completed 3145");
+            qs = db.load_quests(q_acc, q_role);
+            require(qs.size() == 1 && qs[0].quest_id == 3145 && qs[0].status == "completed",
+                    "3145 stored completed");
+        }
+        {
+            dfo::Store db(q_db);
+            auto sc = scenario();
+            sc.full_systems_enabled = true;
+            sc.quest_catalog = qcat;
+            Captured c;
+            ns::NativeSession s(db, seed, sink(c), log(c), sc);
+            authenticate(s, seed, "qguard", "local-Test-password9");
+            require(s.receive(request(seed, 4, 2, select_slot(0))), "qguard cold select");
+            const auto entry_mark = c.emitted.size();
+            require(s.complete_entry(), "qguard cold entry");
+
+            const auto n342 = find_last_plain(c, entry_mark, 342);
+            require(n342 && n342->size() >= 8, "NOTI 342 sent on cold entry");
+            const auto done_cnt = gr::detail::u32le(std::span<const byte>(*n342).subspan(0, 4));
+            bool found_3145_done = false;
+            for (std::uint32_t i = 0; i < done_cnt && 4 + (i + 1) * 4 <= n342->size(); ++i) {
+                if (gr::detail::u32le(std::span<const byte>(*n342).subspan(4 + i * 4, 4)) == 3145u) found_3145_done = true;
+            }
+            require(found_3145_done, "NOTI 342 contains completed 3145");
+
+            const auto n291 = find_last_plain(c, entry_mark, 291);
+            require(n291 && n291->size() >= 2, "NOTI 291 sent on cold entry");
+            const auto act_cnt = gr::detail::u16le(std::span<const byte>(*n291).subspan(0, 2));
+            for (std::uint16_t i = 0; i < act_cnt && 2 + (i + 1) * 6 <= n291->size(); ++i) {
+                require(gr::detail::u16le(std::span<const byte>(*n291).subspan(2 + i * 6, 2)) != 3145u,
+                        "NOTI 291 must not contain completed 3145");
+            }
+
+            const auto mark = c.emitted.size();
+            require(s.receive(request(seed, 31, 3, accept_3145)), "relog auto-accept CMD 31 for completed 3145");
+            const auto a31_ref = find_last_plain(c, mark, 31);
+            require(a31_ref && (*a31_ref)[0] == 0 && (*a31_ref)[1] == 18 && (*a31_ref)[2] == 0,
+                    "ACK 31 silent refusal 18 for already_completed");
+            const auto qs = db.load_quests(q_acc, q_role);
+            require(qs.size() == 1 && qs[0].quest_id == 3145 && qs[0].status == "completed",
+                    "3145 remained completed after relog CMD 31");
+        }
+        std::filesystem::remove(q_db);
+        std::filesystem::remove(q_tsv);
+    }
+    { // Cross-channel move flow ("移动到合适频道"): ch1 -> CMD 3/ACK 3 -> ch10 -> direct CMD 4.
+        const auto m_db = path.parent_path() / (path.stem().wstring() + L"-movech.sqlite");
+        std::filesystem::remove(m_db);
+        {
+            dfo::Store db(m_db);
+            db.enable_native_state();
+            const auto m_acc = db.register_account("movech", "local-Test-password9");
+            const auto m_role = db.create_role(m_acc, "MoveChSlayer");
+            (void)m_role;
+
+            auto find_last_plain = [&](const Captured& c, std::size_t from, std::uint16_t id) -> std::optional<Bytes> {
+                for (std::size_t i = c.emitted.size(); i-- > from;) {
+                    if (packet_id(c.emitted[i]) == id) return server_plain(seed, c.emitted[i]);
+                }
+                return std::nullopt;
+            };
+            auto has_packet = [&](const Captured& c, std::size_t from, std::uint16_t id, byte kind) -> bool {
+                for (std::size_t i = from; i < c.emitted.size(); ++i) {
+                    if (c.emitted[i].size() >= 16 && c.emitted[i][0] == kind && packet_id(c.emitted[i]) == id)
+                        return true;
+                }
+                return false;
+            };
+            auto has_journal = [&](const Captured& c, std::string_view needle) -> bool {
+                for (const auto& entry : c.journal) {
+                    if (entry.find(needle) != std::string::npos) return true;
+                }
+                return false;
+            };
+
+            // Session 1: channel 1 (艾尔文防线 1) -> normal entry -> CMD 3 -> ACK 3 -> close.
+            {
+                auto sc1 = scenario();
+                sc1.full_systems_enabled = true;
+                sc1.channel_id = 1;
+                sc1.channel_name = "艾尔文防线 1";
+                Captured c1;
+                ns::NativeSession s1(db, seed, sink(c1), log(c1), sc1);
+                s1.start();
+                require(s1.receive(request(seed, 1554, 0, precheck("movech"))), "move ch1 precheck");
+                require(s1.receive(request(seed, 1, 1, login("movech", "local-Test-password9"))), "move ch1 login");
+                require(s1.receive(request(seed, 8, 2, Bytes{255, 255, 2, 0, 0, 0, 0, 0})), "move ch1 roster");
+                require(s1.receive(request(seed, 4, 3, select_slot(0))), "move ch1 select");
+                require(s1.complete_entry(), "move ch1 complete_entry");
+
+                const auto mark = c1.emitted.size();
+                require(s1.receive(request(seed, 3, 4, Bytes{1})), "move ch1 CMD 3");
+                const auto ack3 = find_last_plain(c1, mark, 3);
+                require(ack3 && ack3->size() >= 5 &&
+                        (*ack3)[0] == 1 && (*ack3)[1] == 0 && (*ack3)[2] == 0 && (*ack3)[3] == 0 && (*ack3)[4] == 0,
+                        "move ch1 ACK 3 must be {1,0,0,0,0}");
+                require(has_journal(c1, "menu_channel_select_acked"), "move ch1 journal menu_channel_select_acked");
+                s1.close();
+            }
+
+            // Session 2: channel 10 (格兰之森 1) -> CMD 1554 -> CMD 1 -> direct CMD 4 (no CMD 8).
+            {
+                auto sc2 = scenario();
+                sc2.full_systems_enabled = true;
+                sc2.channel_id = 10;
+                sc2.channel_name = "格兰之森 1";
+                Captured c2;
+                ns::NativeSession s2(db, seed, sink(c2), log(c2), sc2);
+                s2.start();
+                require(!c2.emitted.empty() && packet_id(c2.emitted[0]) == 1 && c2.emitted[0][0] == 0,
+                        "move ch10 banner NOTI 1 sent");
+                require(has_journal(c2, "\"channel_id\":10") && has_journal(c2, "格兰之森 1"),
+                        "move ch10 banner journal carries channel metadata");
+
+                require(s2.receive(request(seed, 1554, 0, precheck("movech"))), "move ch10 precheck");
+                require(s2.receive(request(seed, 1, 1, login("movech", "local-Test-password9"))), "move ch10 login");
+
+                const auto mark = c2.emitted.size();
+                require(s2.receive(request(seed, 4, 2, select_slot(0))), "move ch10 direct CMD 4");
+                require(s2.complete_entry(), "move ch10 complete_entry");
+                require(has_packet(c2, mark, 4, 1), "move ch10 ACK 4 received");
+                require(has_packet(c2, mark, 2, 0), "move ch10 NOTI 2 actor_basic received");
+                require(has_packet(c2, mark, 24, 0), "move ch10 NOTI 24 town_entry received");
+                require(has_packet(c2, mark, 124, 0), "move ch10 NOTI 124 received");
+                require(!s2.closed() && !has_journal(c2, "session_fault"), "move ch10 session remains open without fault");
+                s2.close();
+            }
+        }
+        std::filesystem::remove(m_db);
+    }
     for(const auto& event:all_journals){require(event.find("local-Test-password9")==std::string::npos&&event.find("plain_hex")==std::string::npos,"journal credential exclusion");}
     std::cout<<"{\"self_test\":true,\"map_hp_checkpoint\":true,\"paired_result_vitals\":true,\"town_reentry\":true,\"final_clock\":true,\"overlap_clock\":true,\"poll_budget\":true,\"fresh_vs_door\":true,\"real_sqlite_auth\":true,\"roster_ownership\":true,\"create_role\":true,\"select_existing_role\":true,\"persistent_coordinate_restore\":true,\"movement_map_bounds\":true,\"tutorial_committed_before_ack\":true,\"motion623_decode_only\":true,\"explicit124_only\":true,\"wrong_password_rejected\":true,\"sequence_replay_rejected\":true,\"checksum_failure_poisoned\":true,\"metadata_forgery_rejected\":true,\"emit_failure_poisoned\":true,\"network_operations\":false,\"target_execution\":false,\"native_client_acceptance\":false}\n";
     return 0;

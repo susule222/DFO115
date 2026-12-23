@@ -249,6 +249,15 @@ int wmain(int argc,wchar_t** argv){
    }else{
     std::cout<<"[NATIVE] {\"event\":\"quest_catalog_missing\"}"<<std::endl;
    }
+   auto icatalog=std::make_shared<dfo115::native_item::Catalog>();
+   auto item_path=db.parent_path()/L"items_115us.tsv";
+   if(!std::filesystem::is_regular_file(item_path))item_path=std::filesystem::path(L"runtime/native/items_115us.tsv");
+   if(icatalog->load_from_file(item_path)){
+    scenario.item_catalog=icatalog;
+    std::cout<<"[NATIVE] {\"event\":\"item_catalog_loaded\",\"items\":"<<icatalog->size()<<"}"<<std::endl;
+   }else{
+    std::cout<<"[NATIVE] {\"event\":\"item_catalog_missing\"}"<<std::endl;
+   }
   }
   const auto channels=parse_channels(script,game_port());
   const auto dir_bytes=directory(channels);

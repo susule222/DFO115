@@ -227,6 +227,21 @@ CURATED_EXACT_KV: Dict[Tuple[str, str], str] = {
     ("string/stackable.uv.str", "explain_590724180"): "可将 1 个宠物跨界石兑换为 1 个命运秘仪礼包硬币。",
     ("string/stackable.uv.str", "explain_590717431"): "蕴含各种道具的神秘盒子。\\n放入魔锤开启装置中即可打开此奥秘袖珍罐。\\n每次使用消耗1个强化神秘奥秘袖珍罐，可随机获得多种道具。\\n\\n* 注意事项\\n强化神秘奥秘袖珍罐与神秘奥秘袖珍罐不共享额外奖励次数或特殊次数。\\n开启获得的强化奥秘碎片可在2025年5月13日 09:00 UTC前，前往西海岸NPC丹青处兑换特殊奖励。",
     ("string/stackable.uv.str", "explain_590719043"): "蕴含各种道具的神秘盒子。\\n放入魔锤开启装置中即可打开此奥秘袖珍罐。\\n每次使用消耗1个强化神秘奥秘袖珍罐，可随机获得多种道具。\\n\\n* 注意事项\\n强化神秘奥秘袖珍罐与神秘奥秘袖珍罐不共享额外奖励次数或特殊次数。\\n开启获得的强化奥秘碎片可在2025年9月16日 09:00 UTC前，前往西海岸NPC丹青处兑换特殊奖励。",
+    # Latest screenshot targets: 解放的痕迹 & background guide bubble
+    ("string/stackable.uv.str", "explain_10357411"): "开启封印之锁时，由神秘力量产生的痕迹。\\n\\n可在西海岸NPC丹青的特别商店中购买商品。\\n\\n（右键点击该道具可打开丹青的特别商店。）\\n该功能仅限在城镇中使用。",
+    ("string/ui.uv.str", "Webguide_button_desc"): "冒险家，感到迷茫了吗？\\n来看看这些攻略指南吧！",
+    # Latest screenshot targets: 1 服务器喇叭(s) & Security Warning UI
+    ("string/dnf.uv.str", "949"): "%d 个 %s",
+    ("string/dnf.uv.str", "42077"): "背包内最多只能持有 %d 个 %s。",
+    ("string/dnf.uv.str", "13216"): "已连续 %d 天保持「安全」保护等级。",
+    ("string/dnf.uv.str", "19290"): "获得 %d 个决斗场印章。",
+    ("string/dnf.uv.str", "60305"): "绑定安全令牌(OTP)",
+    ("string/ui.uv.str", "hc_SecurityWarningWindow_39"): "可兑换安全印章",
+    ("string/ui.uv.str", "SecurityWarringWindow_00"): "安全提示",
+    ("string/ui.uv.str", "SecurityWarringWindow_02"): "为保障账号安全，请绑定哥布林密码锁。\\n角色达到 20 级后需启用安全保护。",
+    ("string/ui.uv.str", "SecurityWarringWindow_03"): "哥布林密码锁\\n通过哥布林小游戏\\n保护游戏内交易安全。",
+    ("string/ui.uv.str", "SecurityWarringWindow_07"): "3. OTP\\n   使用动态口令的安全保护服务。",
+    ("string/ui.uv.str", "SecurityWarringWindow_08"): "绑定安全令牌(OTP)",
 }
 
 # Exact value-level translations (applied across tables whenever value matches verbatim!)
@@ -307,6 +322,163 @@ CURATED_EXACT_VALUES: Dict[str, str] = {
         "在凯丽处或使用一次性装备强化器将装备强化至+11（武器为+13）及以上失败时，会自动消耗此道具以保护装备不被销毁。\\n仅在背包内持有时生效。\\n受到保护的装备在强化失败后不会被销毁，而是重置为+0。",
     "This item is automatically consumed to protect an equipment from being destroyed when attempting to Amplify to +11 or higher via Klonter's Amplification menu or Single-use Equipment Amplifier. This item can only be used if it is in your inventory at the time of Amplification.\\n\\nItems that are protected by this item will have their Amplification level reset to +0 upon Amplification failure instead of being destroyed.":
         "在克伦特处或使用一次性装备增幅器将装备增幅至+11及以上失败时，会自动消耗此道具以保护装备不被销毁。\\n仅在背包内持有时生效。\\n\\n受到保护的装备在增幅失败后不会被销毁，而是重置为+0。",
+    # Danjin's Special Shop / Sealed Padlock / Liberation Traces
+    "Traces of a mysterious force caused by opening a Sealed Padlock.\\n\\nCan be used to shop at West Coast NPC Danjin's Special Shop.\\n\\n(Right-click the item to open Danjin's Special Shop.)\\nThis feature is only available in town.":
+        "开启封印之锁时，由神秘力量产生的痕迹。\\n\\n可在西海岸NPC丹青的特别商店中购买商品。\\n\\n（右键点击该道具可打开丹青的特别商店。）\\n该功能仅限在城镇中使用。",
+    "A fragment from a Mystical Arcane Box.\\nCan be exchanged for special items through NPC Danjin's Special Shop located in West Coast.":
+        "从神秘奥秘袖珍罐中获得的碎片。\\n可在西海岸NPC丹青的特别商店中兑换特殊道具。",
+    "A fragment from a Mystical Arcane Box.\\nCan be exchanged for special items through NPC Danjin's Special Shop located in Hendon Myre.":
+        "从神秘奥秘袖珍罐中获得的碎片。\\n可在赫顿玛尔NPC丹青的特别商店中兑换特殊道具。",
+    "A coin engraved with an image of Danji.\\n\\nThese coins can be used to purchase items in NPC Danjin's Special Shop located in West Coast.":
+        "刻有土罐图案的硬币。\\n\\n可在西海岸NPC丹青的特别商店中购买道具。",
+    "Contains 20 [DANJI] Gold Danji Coins.\\n\\n<[DANJI] Gold Danji Coin>\\nThese coins can be used to purchase items in NPC Danjin's Special Shop located in West Coast.":
+        "开启后，可获得 20 个 [土罐] 黄金土罐硬币。\\n\\n<[土罐] 黄金土罐硬币>\\n可在西海岸NPC丹青的特别商店中购买道具。",
+    "Contains 3 Beads from a type of [Danjin's Special Shop] Accessory Bead of your choice.\\n\\n(Obtained Beads have expiry dates and are given as account-bound.)\\n\\n* Content Details\\n- [Danjin's Special Shop] Accessory Bead (Light/Shadow Elemental Damage): Light/Shadow Elemental Damage +35\\n- [Danjin's Special Shop] Accessory Bead (Fire/Water Elemental Damage): Fire/Water Elemental Damage +35\\n- [Danjin's Special Shop] Accessory Bead (Light/Fire Elemental Damage): Light/Fire Elemental Damage +35\\n- [Danjin's Special Shop] Accessory Bead (Shadow/Water Elemental Damage): Shadow/Water Elemental Damage +35\\n- [Danjin's Special Shop] Accessory Bead (All Elemental Damage): All Elemental Damage +33":
+        "开启后，可自选获得 3 个 [丹青特别商店] 首饰宝珠。\\n\\n（获得的宝珠有使用期限，为账号绑定。）\\n\\n* 道具详情\\n- [丹青特别商店] 首饰宝珠（光/暗属性强化）：光/暗属性强化 +35\\n- [丹青特别商店] 首饰宝珠（火/冰属性强化）：火/冰属性强化 +35\\n- [丹青特别商店] 首饰宝珠（光/火属性强化）：光/火属性强化 +35\\n- [丹青特别商店] 首饰宝珠（暗/冰属性强化）：暗/冰属性强化 +35\\n- [丹青特别商店] 首饰宝珠（全属性强化）：所有属性强化 +33",
+    "Contains 3 [Danjin's Special Shop] Accessory Beads (STR, INT, VIT, SPR).\\n\\n(Obtained Beads have expiry dates and are given as account-bound.)\\n\\n* Content Details\\n- [Danjin's Special Shop] Accessory Bead (STR, INT, VIT, SPR): STR +90, INT +90, +VIT +90, SPR +90":
+        "开启后，可获得 3 个 [丹青特别商店] 首饰宝珠（力/智/体/精）。\\n\\n（获得的宝珠有使用期限，为账号绑定。）\\n\\n* 道具详情\\n- [丹青特别商店] 首饰宝珠（力/智/体/精）：力量 +90，智力 +90，体力 +90，精神 +90",
+    "Refunds [Danjin's Special Shop] Single-Use Equipment Amplifier for 1 [DANJI] Gold Danji Coin.":
+        "可将 [丹青特别商店] 一次性装备增幅器退换为 1 个 [土罐] 黄金土罐硬币。",
+    "Refunds [Danjin's Special Shop] Single-Use Equipment Reinforcer for 1 [DANJI] Gold Danji Coin.":
+        "可将 [丹青特别商店] 一次性装备强化器退换为 1 个 [土罐] 黄金土罐硬币。",
+    "Refunds [Danjin's Special Shop] Kaleido Box (2) for 1 [DANJI] Gold Danji Coin.":
+        "可将 [丹青特别商店] 装备品级调整箱 (2个) 退换为 1 个 [土罐] 黄金土罐硬币。",
+    "Refunds [Danjin's Special Shop] Flashy Golden Pot Hat Avatar Box for 5 [DANJI] Gold Danji Coins.":
+        "可将 [丹青特别商店] 闪耀黄金土罐帽子装扮礼盒退换为 5 个 [土罐] 黄金土罐硬币。",
+    "Refunds [Danjin's Special Shop] Golden/Silver Danjin Cape Avatar Box for 15 [DANJI] Gold Danji Coins.":
+        "可将 [丹青特别商店] 金/银土罐披风装扮礼盒退换为 15 个 [土罐] 黄金土罐硬币。",
+    "Imbues an item with a Dimensional ability of your choice, and increases its Amplification level from +3 to +12, according to each of their rates.\\n<tst::COLOR_POPUP_WARNING1>Overwrites the item's current Reinforcement level.\\n<tst::default>Can't be used on Otherversal Energy equipment. The same Dimensional ability can't be added more than once.\\nCan only be used on Lv. 55 Rare or better equipment.\\nCan't be used on items that can't be amplified.\\n\\n[Danjin's Special Shop] Golden Amplification Grimoire\\n- Shop Selling Price: 30 million Gold":
+        "为装备赋予自选异次元属性，并按概率增幅至 +3~+12。\\n<tst::COLOR_POPUP_WARNING1>会覆盖装备当前的强化等级。\\n<tst::default>无法用于带有异界气息的装备，且无法重复赋予相同的异次元属性。\\n仅可用于 Lv. 55 及以上稀有品级装备。\\n无法用于不可增幅的装备。\\n\\n[丹青特别商店] 黄金增幅书\\n- 商店出售价格：3000万金币",
+    "Imbues an item with a Dimensional ability of your choice, and increases its Amplification level to +3 - 6, according to each of their Amplification rates.\\nOverwrites the item's current Amplification level.\\nCan't be used on Otherversal Energy equipment. The same Dimensional ability can't be added more than once.\\nCan only be used on Level 55 Rare or better equipment.\\nCan't be used on items that can't be amplified.\\n\\n[Danjin's Special Shop] Silver Amplification Grimoire\\n- Shop Selling Price: 20 million Gold":
+        "为装备赋予自选异次元属性，并按概率增幅至 +3~+6。\\n会覆盖装备当前的增幅等级。\\n无法用于带有异界气息的装备，且无法重复赋予相同的异次元属性。\\n仅可用于 Lv. 55 及以上稀有品级装备。\\n无法用于不可增幅的装备。\\n\\n[丹青特别商店] 白银增幅书\\n- 商店出售价格：2000万金币",
+    "Contains 40 Danjin's Special Gold Coins.\\n\\n* Danjin's Special Gold Coin\\nUsed to shop at NPC Danjin's Special Shop in West Coast.\\nSold for 1 million Gold to shops apiece.\\nThese coins bind to your account and last permanently.":
+        "开启后，可获得 40 个丹青特别金币。\\n\\n* 丹青特别金币\\n可在西海岸NPC丹青的特别商店中购买道具。\\n每个可向商店出售换取 100万金币。\\n该硬币为账号绑定且永久有效。",
+    "Returns a [Danjin's Special Shop] (Old) Ancient Bind Cube Box to 5 Danjin's Special Gold Coins.":
+        "可将 [丹青特别商店]（旧）远古装扮合成器礼盒退换为 5 个丹青特别金币。",
+    "Returns a [Danjin's Special Shop] Buff Enhancement Platinum Emblem Selection Box (Archer Excluded) to 3 Danjin's Special Gold Coins.":
+        "可将 [丹青特别商店] 增益强化白金徽章自选礼盒（不含弓箭手）退换为 3 个丹青特别金币。",
+    "Contains 2 Warped Dimension Cubes [Account-Bound].\\n\\n[Danjin's Special Shop] Warped Dimension Cube [Account-Bound] Box (2)\\n- Shop Selling Price: 1 million Gold":
+        "开启后，可获得 2 个扭曲的次元晶体（账号绑定）。\\n\\n[丹青特别商店] 扭曲的次元晶体（账号绑定）礼盒 (2个)\\n- 商店出售价格：100万金币",
+    "Contains 300 Condensed Mist Cores.\\n\\n[Danjin's Special Shop] Condensed Mist Core (300) Box\\n- Shop Selling Price: 4 million Gold":
+        "开启后，可获得 300 个浓缩的迷雾核心。\\n\\n[丹青特别商店] 浓缩的迷雾核心 (300个) 礼盒\\n- 商店出售价格：400万金币",
+    "A token with Behi etched upon it.\\n\\nCan be obtained by rolling the dice or completing event missions of Arad Friends Monopoly.\\n\\nCan be exchanged for various gifts in the NPC Danjin's Special Shop located in Seria's Room and Hendon Myre.":
+        "刻有贝希图案的代币。\\n\\n可通过阿拉德好友大富翁掷骰子或完成活动任务获得。\\n\\n可在赛丽亚房间与赫顿玛尔的NPC丹青特别商店中兑换各种礼物。",
+    "Contains 100 Freedom Keys and 34 Sealed Padlocks.\\n\\nThe Freedom Keys are untradable and permanent.":
+        "开启后，可获得 100 个解放之钥和 34 个封印之锁。\\n\\n获得的解放之钥为不可交易且永久。",
+    # Top 45 high-frequency untranslated explain_* on CJK-named stackable items
+    "Contains weapons and armors for adventures":
+        "内含冒险所需的武器与防具。",
+    "Contains 1 DPS Platinum Emblems of a type of your choice.\\nObtained Emblem can be traded once, and will become account-bound after being traded.":
+        "开启后，可自选获得 1 个输出类白金徽章。\\n获得的徽章可交易 1 次，交易后变为账号绑定。",
+    "Contains 1 Buff Enhancement Platinum Emblems of a type of your choice.\\nObtained Emblem can be traded once, and will become account-bound after being traded.":
+        "开启后，可自选获得 1 个增益强化类白金徽章。\\n获得的徽章可交易 1 次，交易后变为账号绑定。",
+    "Sets Equipment items and their options to the highest grade and the max amounts.\\nUnlike the normal Kaleido Box, this item cannot be used on titles or to regrade the suffixes of unsealed Magic-sealed items.\\nCan be used on items of all rarities excluding Mythic items.":
+        "将装备及属性调整为最高品级与最大值。\\n与普通装备品级调整箱不同，无法用于称号或调整魔法封印装备的后缀。\\n可用于除神话外的所有品级装备。",
+    "Sets Equipment items and their options to the highest grade and the max amounts.\\nUnlike the normal Kaleido Box, this item cannot be used on titles or to regrade the suffixes of unsealed Magic-sealed items.":
+        "将装备及属性调整为最高品级与最大值。\\n与普通装备品级调整箱不同，无法用于称号或调整魔法封印装备的后缀。",
+    "Can be used to retexturize Legendary/Epic/Mythic Armor items that are at a certain level or above. Does not consume Legendary Souls, texture-specific special materials, or Gold.\\n\\n- Legendary: Lv. 100\\n- Epic: Lv. 85, 95, 100, 105\\n- Mythic: Lv. 105":
+        "可用于变更指定等级及以上传说/史诗/神话防具的材质，不消耗传说灵魂、材质专属材料及金币。\\n\\n- 传说：Lv. 100\\n- 史诗：Lv. 85、95、100、105\\n- 神话：Lv. 105",
+    "Right click to open the Dye window. You can dye the rare avatar by drag and dropping it into the window.\\nCannot be used on Skin Avatars, Clone Avatars, Aura Avatars, Event Avatars and equipped avatars.\\nCan only be used in town.":
+        "右键点击打开染色窗口，将稀有装扮拖入窗口即可染色。\\n无法用于皮肤装扮、克隆装扮、光环装扮、活动装扮及已穿戴的装扮。\\n仅限在城镇中使用。",
+    "Randomly contains 100%% +12 Reinforcement Ticket - 10%% +12 Reinforcement Ticket.\\nReinforcement Ticket is obtained as tradable.\\n\\nObtainable Items\\n- 100%% +12 Reinforcement Ticket\\n- 90%% +12 Reinforcement Ticket\\n- 70%% +12 Reinforcement Ticket\\n- 50%% +12 Reinforcement Ticket\\n- 30%% +12 Reinforcement Ticket\\n- 10%% +12 Reinforcement Ticket":
+        "随机获得 1 张 +12 装备强化券（100%%~10%%）。\\n获得的强化券可以交易。\\n\\n可获得道具\\n- +12 装备强化券（100%%）\\n- +12 装备强化券（90%%）\\n- +12 装备强化券（70%%）\\n- +12 装备强化券（50%%）\\n- +12 装备强化券（30%%）\\n- +12 装备强化券（10%%）",
+    "Randomly contains 100%% +12 Reinforcement Ticket - 10%% +12 Reinforcement Ticket.\\nObtained Item can be traded once, and will become account-bound after being traded.\\n\\nObtainable Items\\n- 100%% +12 Reinforcement Ticket\\n- 90%% +12 Reinforcement Ticket\\n- 70%% +12 Reinforcement Ticket\\n- 50%% +12 Reinforcement Ticket\\n- 30%% +12 Reinforcement Ticket\\n- 10%% +12 Reinforcement Ticket":
+        "随机获得 1 张 +12 装备强化券（100%%~10%%）。\\n获得的强化券可交易 1 次，交易后变为账号绑定。\\n\\n可获得道具\\n- +12 装备强化券（100%%）\\n- +12 装备强化券（90%%）\\n- +12 装备强化券（70%%）\\n- +12 装备强化券（50%%）\\n- +12 装备强化券（30%%）\\n- +12 装备强化券（10%%）",
+    "Adds a Dimensional ability of your choice and Amplifies items from +3 to + 6. Overwrites the target item's current Amplification level.\\nCan't be used on Otherversal Energy equipment, and the same Dimensional ability can't be added more than once.\\nCan only be used on Rare or higher-grade equipment at Lv. 55 or above.":
+        "为装备赋予自选异次元属性，并随机增幅至 +3~+6。会覆盖目标装备当前的增幅等级。\\n无法用于带有异界气息的装备，且无法重复赋予相同的异次元属性。\\n仅可用于 Lv. 55 及以上稀有品级装备。",
+    "Contains 2 Gold Emblems of a type of your choice.\\n\\n(Obtained Gold Emblems have a deletion date and are given as account-bound.)\\n\\n(Obtained Gold Emblems cannot be synthesized and can only be equipped onto untradable Avatars.)":
+        "开启后，可自选获得 2 个华丽（灿烂）徽章。\\n\\n（获得的徽章有删除期限，为账号绑定。）\\n\\n（获得的徽章无法合成，仅可镶嵌至不可交易的装扮上。）",
+    "Adds a Dimensional ability of your choice and amplifies an item to +8 - +13, according to set rates.\\nRemoves the target item's current Reinforcement/Amplification level.\\nCannot be used on Otherversal Energy equipment.\\nIf a Dimensional ability already exists, the same one cannot be chosen. Can only be used on Lv. 55 Rare equipment or above.":
+        "为装备赋予自选异次元属性，并按概率增幅至 +8~+13。\\n会清除目标装备当前的强化/增幅等级。\\n无法用于带有异界气息的装备。\\n若已存在异次元属性，无法选择相同属性。仅可用于 Lv. 55 及以上稀有品级装备。",
+    "Can be used on Valhalla titles for a chance of adding a Level 15 - 70 skill for the corresponding character class at Level 1 - 2.\\n(Certain skills may be excluded. Level 1 - 70 skills for the Side Story characters.)":
+        "可用于瓦尔哈拉称号，有一定几率为其赋予对应职业 Lv. 15~70 技能 +1~+2。\\n（部分技能除外；外传角色同样适用 Lv. 15~70 技能。）",
+    "Enables you to select a Fragmented Abyss Set accessory. These Accessory items cannot be traded or disassembled.":
+        "开启后，可自选获得 1 件深渊之鳞套装首饰。获得的装备无法交易或分解。",
+    "Enables you to select a Fragmented Abyss Set Armor item. These Armor items cannot be traded or disassembled.":
+        "开启后，可自选获得 1 件深渊之鳞套装防具。获得的装备无法交易或分解。",
+    "Enables you to select a Encroached Abyss Set Special Equipment item. These Special Equipment items cannot be traded or disassembled.":
+        "开启后，可自选获得 1 件侵蚀之渊套装特殊装备。获得的装备无法交易或分解。",
+    "Enables you to select a Distorted Abyss Set Special Equipment item. These Special Equipment items cannot be traded or disassembled.":
+        "开启后，可自选获得 1 件扭曲之渊套装特殊装备。获得的装备无法交易或分解。",
+    "Enables you to select a Warped Abyss Set Special Equipment item. These Special Equipment items cannot be traded or disassembled.":
+        "开启后，可自选获得 1 件时空之渊套装特殊装备。获得的装备无法交易或分解。",
+    "Adds a Dimensional ability of your choice and Amplifies items from +8 to +13.\\nOverwrites the target item's current Amplification level.\\n\\nCan't be used on Otherversal Energy equipment, and the same Dimensional ability can't be added more than once.\\n\\nCan only be used on Rare or higher-grade equipment at Lv. 55 or above.":
+        "为装备赋予自选异次元属性，并随机增幅至 +8~+13。\\n会覆盖目标装备当前的增幅等级。\\n\\n无法用于带有异界气息的装备，且无法重复赋予相同的异次元属性。\\n\\n仅可用于 Lv. 55 及以上稀有品级装备。",
+    "Enables you to transfer Emblems from one Aura Avatar to another.\\n\\n(The original Avatar will be destroyed.)\\n\\n(Only Aura Avatars that both have a Platinum Emblem Socket and 2 Multicolor Emblem Sockets can transfer Emblems with each other.)":
+        "可将一套光环装扮上的徽章转移至另一套光环装扮上。\\n\\n（原光环装扮将被销毁。）\\n\\n（仅限同时拥有白金徽章镶嵌栏与 2 个多彩徽章镶嵌栏的光环装扮之间进行转移。）",
+    "Additionally increases Dungeon Clear EXP by 100%% for 30 minutes. This effect persists even if you die in dungeons, move to the town, or re-login, and stacks with those of EXP events.\\nFast Leveling characters can't use this item.":
+        "在 30 分钟内额外增加 100%% 地下城通关经验值。在地下城中死亡、返回城镇或重新登录时效果依然保留，可与经验值活动效果叠加。\\n高速升级角色无法使用此道具。",
+    "Enables you to send untradable or untradable (sealed) Titles to your Account Vault. \\n\\n(Can only be used in Seria's Room.)\\n\\nCannot be used on certain items due to transcendability status.":
+        "可将不可交易或不可交易（封装）的称号转移至账号金库。\\n\\n（仅限在赛丽亚房间内使用。）\\n\\n部分道具因跨界属性限制无法使用。",
+    "Enables you to send a hatched Creature to other characters within the same server and account via mail. Mail will be stored for 15 days.\\n\\n(Can only be used in Seria's Room.)\\n\\nCannot be used on certain items due to transcendability status.":
+        "可通过邮件将已孵化的宠物发送至同大区同账号下的其他角色。邮件保留期限为 15 天。\\n\\n（仅限在赛丽亚房间内使用。）\\n\\n部分道具因跨界属性限制无法使用。",
+    "Increases your current character's Safe I to the next grade. If it's already at the highest grade, it can't be upgraded further, even if this item is used.":
+        "将当前角色的个人金库升级至下一阶段。若已达到最高等级，则使用后无法继续升级。",
+    "Increases your account vault to the next grade. If you have the highest grade safe, it can't be upgraded further, even if this item is used.":
+        "将账号金库升级至下一阶段。若已达到最高等级，则使用后无法继续升级。",
+    "Contains 2 DPS Platinum Emblem Boxes or 2 Buff Enhancement Platinum Emblem Boxes of your choice.\\n\\nEach Platinum Emblem Box contains 1 Platinum Emblem of your choice.\\n\\nThe obtained Emblems can be traded once and will become account-bound upon trading.":
+        "开启后，可自选获得 2 个输出类白金徽章礼盒或 2 个增益强化类白金徽章礼盒。\\n\\n每个白金徽章礼盒内含 1 个自选白金徽章。\\n\\n获得的徽章可交易 1 次，交易后变为账号绑定。",
+    "Select between a DPS Platinum Emblem Box or Buff Enhancement Platinum Emblem Box to receive 2 of the selected boxes.\\nEach Platinum Emblem Box contains 1 Platinum Emblem of your choice.\\nObtained Emblems can be traded once and will become account-bound upon being traded.":
+        "在输出类白金徽章礼盒与增益强化类白金徽章礼盒中任选一种，获得 2 个对应礼盒。\\n每个白金徽章礼盒内含 1 个自选白金徽章。\\n获得的徽章可交易 1 次，交易后变为账号绑定。",
+    "A powerless Oath Crystal Fragment\\nCollect fragments and materials to imbue it with power once more.":
+        "失去力量的誓约水晶碎片。\\n收集碎片与材料即可重新为其注入力量。",
+    "Increases Gabriel and Bannibou's appearance rate as well as the number and variety of sale items during the contract period (excluding Epic Fragment Gabriel).":
+        "契约期间，提升加百利与巴尼波的登场几率，并增加其出售道具的数量与种类（史诗碎片加百利除外）。",
+    "A fuel in the form of a golden crystal with energy from the dimensional storm trapped inside.\\nThe energy within it resembles mist, hence the name, Mist Core.\\nThe source of the energy it contains is unknown.\\n\\n- [Event] Mist Cores can be used in conjunction with other Mediator of Balance Entry materials, and are consumed before the others when you enter the Mediator of Balance.":
+        "内部蕴含次元风暴能量的金色结晶燃料。\\n因内部能量形似迷雾而被称为迷雾核心，其能量来源尚不明确。\\n\\n- [活动] 迷雾核心可与其他均衡仲裁者入场材料叠加使用，进入均衡仲裁者时将优先消耗此材料。",
+    "<Adventurer Maker>\\n<Useful Card for Card upgrades>":
+        "<培养女儿>\\n<用于卡片升级的材料卡片>",
+    "<Adventurer Maker>\\n<Useful for upgrading cards>":
+        "<培养女儿>\\n<用于升级卡片>",
+    "Can be used on Otherversal Energy equipment to make them equippable.\\nA Dimensional ability (Dimensional Strength, Intelligence, Vitality, or Spirit.) is applied randomly when Otherversal Energy is purged.\\nOnce Dimensional stats are applied, this equipment can only be Amplified.\\nCan only be used on Rare or higher-grade Otherversal Energy equipment at Lv. 55 or above.":
+        "用于净化带有异界气息的装备，使其可正常穿戴。\\n净化时随机赋予异次元力量、智力、体力或精神中的一种属性。\\n赋予异次元属性后，该装备仅可进行增幅。\\n仅可用于 Lv. 55 及以上稀有品级的异界气息装备。",
+    "Contains 1 untradable Skin Avatar of your choice.\\n\\nContained Skin Avatar has 2 Multicolor Emblem Sockets.":
+        "开启后，可自选获得 1 件不可交易的皮肤装扮。\\n\\n获得的皮肤装扮带有 2 个多彩徽章镶嵌栏。",
+    "Contains 8 pieces of untradable Clone Avatars.\\n\\nContained Clone Avatars have 2 Emblem Sockets, and cannot be traded/dyed.":
+        "开启后，可获得 8 件不可交易的克隆装扮。\\n\\n获得的克隆装扮带有 2 个徽章镶嵌栏，无法交易或染色。",
+    "Adds 1 character slot. Up to 77 of this item can be used.":
+        "增加 1 个角色栏位。最多可使用 77 个。",
+    "Enables you to transfer Untradable (sealed or unsealed) equipment to your Account Vault. Transferring equipment does not affect its remaining Sealing count. \\nCan't be used on Mist Gear, Essence-added Epic weapons or sealed Products of Wisdom. \\nCan only be used inside Seria's Room.":
+        "可将不可交易（封装或未封装）的装备转移至账号金库，转移不影响剩余封装次数。\\n无法用于迷雾齿轮、融合精粹的史诗武器或封装的智慧产物。\\n仅限在赛丽亚房间内使用。",
+    "A boxed reward from Monster Coliseum - Tower of Trials. Contains Summon Tickets that can be used in the Monster Coliseum.":
+        "怪物角斗场 - 试炼之塔的礼盒奖励，内含可在怪物角斗场中使用的召唤券。",
+    # Super Megaphone & Security Seal series
+    "Super Megaphone": "超级服务器喇叭",
+    "Super Megaphone (Account-Bound)": "超级服务器喇叭（账号绑定）",
+    "Super Megaphone Box": "超级服务器喇叭礼盒",
+    "Super Megaphone Box (3)": "超级服务器喇叭礼盒 (3个)",
+    "Super Megaphone Box (1 - 3)": "超级服务器喇叭礼盒 (1~3个)",
+    "Super Megaphone (1 - 5 Count) Box": "超级服务器喇叭礼盒 (1~5个)",
+    "[February] Super Megaphone Box (15)": "[2月] 超级服务器喇叭礼盒 (15个)",
+    "[July] Super Megaphone Box (15)": "[7月] 超级服务器喇叭礼盒 (15个)",
+    "Use a Super Megaphone to send a message to all channels on all servers. (Used once.)\\nCan't be used in Village Idiot mode.\\nMessages can't be sent to those who blocked you.":
+        "使用超级服务器喇叭后，可向全大区所有频道发送喊话消息。（消耗品）\\n无法在受惩罚状态下使用。\\n无法向已屏蔽你的玩家发送消息。",
+    "Contains 3 Super Megaphones.\\n\\nThe Super Megaphones are account-bound.":
+        "开启后，可获得 3 个超级服务器喇叭。\\n\\n获得的超级服务器喇叭为账号绑定。",
+    "Generates 1 - 5 Super Megaphones.\\nSuper Megaphones are tradeable.":
+        "开启后，随机获得 1~5 个超级服务器喇叭。\\n获得的超级服务器喇叭可以交易。",
+    "Contains 1 - 3 Super Megaphones, according to each of their rates.\\nThe resulting Super Megaphones are tradable.":
+        "开启后，按概率获得 1~3 个超级服务器喇叭。\\n获得的超级服务器喇叭可以交易。",
+    "Generates 1 Super Megaphone. This Super Megaphone is permanent and binds to your account.":
+        "开启后，可获得 1 个超级服务器喇叭。获得的超级服务器喇叭为永久且账号绑定。",
+    "Contains 15 Super Megaphones. \\n* Super Megaphone: Sends a message to all channels on all servers once. The message, however, cannot be sent to the General channels in the other servers.\\nCannot be used in the Village Idiot and General channels.":
+        "开启后，可获得 15 个超级服务器喇叭。\\n* 超级服务器喇叭：可向全大区所有频道发送一次喊话消息（无法发送至其他服务器的普通频道）。\\n无法在受惩罚状态及普通频道中使用。",
+    "Contains 15 Super Megaphones.\\n* Super Megaphone: Use a Super Megaphone to send a message to all channels on all servers. (Used once.)\\nCan't be used in Village Idiot mode.\\nMessages can't be sent to those who blocked you.\\n\\nThe generated Super Megaphones can be traded and used for an unlimited time.":
+        "开启后，可获得 15 个超级服务器喇叭。\\n* 超级服务器喇叭：可向全大区所有频道发送喊话消息。（消耗品）\\n无法在受惩罚状态下使用，且无法向已屏蔽你的玩家发送消息。\\n\\n获得的超级服务器喇叭可交易且永久有效。",
+    "Security Seal": "安全印章",
+    "Security Seal Box": "安全印章礼盒",
+    "Security Warning": "安全提示",
+    "Register OTP": "绑定安全令牌(OTP)",
+    "A seal given to the adventurers who use OTP or a Security Card.\\n\\nCan be exchanged for various products at NPC Seria's Security Seal Shop.":
+        "授予使用安全令牌(OTP)或密保卡的冒险家的印章。\\n\\n可在NPC赛丽亚的安全印章商店兑换各种道具。",
+    "A seal issued to Adventurers using OTP or security card.\\n\\nCan be exchanged for various items at NPC Seria's Security Seal Shop.":
+        "授予使用安全令牌(OTP)或密保卡的冒险家的印章。\\n\\n可在NPC赛丽亚的安全印章商店兑换各种道具。",
+    "A box given to the adventurers who use the OTP (Mobile) service. Contains 15 Security Seals.\\n\\nSecurity Seals can be exchanged for various products at NPC Seria's Security Seal Shop.":
+        "授予使用手机安全令牌(OTP)服务的冒险家的礼盒，内含 15 个安全印章。\\n\\n安全印章可在NPC赛丽亚的安全印章商店兑换各种道具。",
+    "A box given to the adventurers who use a Security Card or the PC-OTP service. Contains 9 Security Seals.\\n\\nSecurity Seals can be exchanged for various products at NPC Seria's Security Seal Shop.":
+        "授予使用密保卡或PC安全令牌服务的冒险家的礼盒，内含 9 个安全印章。\\n\\n安全印章可在NPC赛丽亚的安全印章商店兑换各种道具。",
+    "Contains 50 Security Seals.\\n\\nA box that is issued to Adventurers that are using the OTP service. The obtained Seals can be exchanged for various items at NPC Seria's Security Seal Shop.":
+        "开启后，可获得 50 个安全印章。\\n\\n授予使用安全令牌(OTP)服务的冒险家，可在NPC赛丽亚的安全印章商店兑换各种道具。",
 }
 
 # Prefix/substring exact phrase rules for Fig 1/2/3/4/5 series names
@@ -319,6 +491,11 @@ REGEX_RULES: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"^Generates (\d+)-(\d+) Kaleido Boxes\.$"), r"开启后，随机获得 \1~\2 个装备品级调整箱。"),
     (re.compile(r"^Contains (\d+) Creature Food\(s\)\.$"), r"开启后，可获得 \1 个宠物饲料。"),
     (re.compile(r"^Contains (\d+)x Remy's Sparkling Touch\(Bind to Account\)\.$"), r"开启后，可获得 \1 个闪亮的雷米援助（账号绑定）。"),
+    (re.compile(r"^Contains (\d+) Refined Mist\.$"), r"开启后，可获得 \1 个精炼迷雾。"),
+    (re.compile(r"^Contains (\d+) Starry Residue\.$"), r"开启后，可获得 \1 个星辰残余。"),
+    (re.compile(r"^Creates a 100%% chance of amplifying selected equipment to \+(\d+), regardless of its current level\.\\nCan only be used on Otherversal equipment\.$"), "无论装备当前等级如何，100%% 将所选异界装备增幅至 +\\1。\\n仅可用于异界装备。"),
+    (re.compile(r"^An item used to unlock the Sealed Padlock, which contains various consumables, equipment, Reinforcement Tickets, Amplification Tickets, CERA items, the Item of the Month, and more\.\\n(\d+) Freedom Keys are required to unlock 1 Sealed Padlock\.\\n\\nComes with (\d+) Sealed Padlocks?\.$"),
+     "用于开启封印之锁的道具，封印之锁内含各种消耗品、装备、强化券、增幅券、商城道具及本月道具等。\\n开启 1 个封印之锁需消耗 \\1 个解放之钥。\\n\\n附赠 \\2 个封印之锁。"),
     (re.compile(r"^Automatically protects a piece of equipment from being destroyed when attempting to Amplify to \+11 or above via .*?(?:Single-Use|Single-use) Equipment Amplifier\.(?:\\n|\s)*Can only be used if it is in your inventory at the time of amplification and 1 ticket will be consumed(?: automatically)? to protect equipment from being destroyed if amplification fails\.(?:\\n|\s)*Equipment protected by this ticket will have their Amplification value reset to \+0\.(?:\\n|\s)*\(?Not applicable to reinforcement\.?\)?\s*$", re.IGNORECASE),
      "在克伦特/凯丽/小铁柱/甜蜜特希蒂处或使用一次性装备增幅器将装备增幅至+11及以上失败时，会自动保护装备不被销毁。\\n仅在背包内持有时生效，增幅失败时将消耗1张保护券以防止装备销毁。\\n受到保护的装备在增幅失败后不会被销毁，而是重置为+0。\\n（不适用于强化）"),
     (re.compile(r"^Automatically consumed to protect your equipment against destruction when you fail to Amplify it to \+11 or above through NPC Klonter/Kiri/(?:Jun/)?Sweetie Tehiti or with a (?:Single-Use|Single-use) Equipment Amplifier\.(?:\\n|\s)*The protected equipment will have its Amplification level reset to \+?0\.(?:\\n|\s)*(?:Can't be used for Reinforcements\.|\(?Not applicable to reinforcement\.?\)?)\s*$", re.IGNORECASE),
@@ -542,7 +719,7 @@ def main() -> None:
                         if pat.match(vs):
                             # Use literal replacement when there are no backreferences so \\n is never unescaped to LF
                             if re.search(r"\\[1-9]", rep):
-                                cand = pat.sub(rep, vs)
+                                cand = pat.sub(rep.replace("\\n", "\\\\n"), vs)
                             else:
                                 cand = rep
                             if CJK_RE.search(cand) and fmt_sig(cand) == fmt_sig(val):

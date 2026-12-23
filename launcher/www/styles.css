@@ -953,6 +953,15 @@ input:focus, select:focus { border-color: var(--gold-warm); }
 .role-card-meta-row .cera { color: #7dd3fc; }
 .role-card-meta-row .fame { color: #c4b5fd; }
 
+/* GM DB Mismatch Banner */
+.gm-db-banner {
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 /* Responsive guards */
 @media (max-width: 1060px) {
   .gm-items-layout { grid-template-columns: 1fr; }
