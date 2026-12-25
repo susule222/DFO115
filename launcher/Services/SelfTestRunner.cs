@@ -469,6 +469,78 @@ public static class SelfTestRunner
                 Console.WriteLine("[SKIP] Real DFO115US client ImagePacks2 not found; skipping sprite decode test.");
             }
 
+            // Test Live GM sync file-queue protocol (ACK match + timeout fallback)
+            {
+                var syncDir = Path.Combine(tempRoot, "gm_sync_test");
+                Directory.CreateDirectory(syncDir);
+                var cmdFile = Path.Combine(syncDir, "gm-live-cmd.json");
+                var ackFile = Path.Combine(syncDir, "gm-live-ack.json");
+
+                var responder = Task.Run(async () =>
+                {
+                    for (int i = 0; i < 80; i++)
+                    {
+                        if (File.Exists(cmdFile))
+                        {
+                            var raw = await File.ReadAllTextAsync(cmdFile);
+                            using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                            var seq = doc.RootElement.GetProperty("seq").GetInt64();
+                            var role = doc.RootElement.GetProperty("role").GetInt64();
+                            var scope = doc.RootElement.GetProperty("scope").GetString();
+                            File.Delete(cmdFile);
+                            var ack = System.Text.Json.JsonSerializer.Serialize(new
+                            {
+                                seq,
+                                ok = true,
+                                online = true,
+                                active_role = role,
+                                scope,
+                                reason = "ok",
+                                packets = new[] { "noti37_level_exp_sp", "noti14_gold" },
+                                note = "test_note"
+                            });
+                            await File.WriteAllTextAsync(ackFile, ack);
+                            return;
+                        }
+                        await Task.Delay(15);
+                    }
+                });
+
+                var okRes = RuntimeService.SyncLiveGmViaDirectoryAsync(syncDir, 7, "profile", 1000).GetAwaiter().GetResult();
+                responder.GetAwaiter().GetResult();
+                Assert(okRes.Attempted && okRes.Online && okRes.Pushed && okRes.ActiveRoleId == 7 &&
+                       okRes.Packets.Contains("noti14_gold") && okRes.Note == "test_note",
+                    "SyncLiveGmViaDirectoryAsync completes handshake with matching seq and packet list");
+
+                var timeoutRes = RuntimeService.SyncLiveGmViaDirectoryAsync(syncDir, 7, "items", 150).GetAwaiter().GetResult();
+                Assert(timeoutRes.Attempted && !timeoutRes.Online && !timeoutRes.Pushed &&
+                       timeoutRes.Message.Contains("未收到在线服回执"),
+                    "SyncLiveGmViaDirectoryAsync degrades gracefully on timeout");
+            }
+
+            // Simulate dfo115_native_service.exe holding an open ReadWrite handle on the SQLite file
+            using (var serverHandle = new FileStream(workDb, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            {
+                var sha = GmDatabaseService.ComputeFileSha256(workDb);
+                Assert(sha.Length == 64, "ComputeFileSha256 succeeds while another process holds ReadWrite handle");
+
+                var concurrentSnap = gm.InspectDatabase(workDb);
+                Assert(concurrentSnap.Exists && concurrentSnap.IsSupported115Us,
+                    "InspectDatabase succeeds while another process holds ReadWrite handle");
+
+                gm.UpdateCharacterProfile(workDb, 1, job: 0, adv: 1, awakening: 2, level: 88, exp: 55555,
+                    gold: 777777, cera: 88888, fame: 12345, fatigueUsed: 3, fatigueMax: 156, sp: 1000, tp: 20);
+                gm.UpdateCharacterStats(workDb, 1, new GmCharacterStats
+                {
+                    Enabled = true, HpMax = 66666, MpMax = 55555, Str = 2222, Intl = 2222, Vit = 2000, Spr = 2000
+                }, syncVitals: true);
+                var afterConcurrent = gm.InspectDatabase(workDb);
+                var c1 = afterConcurrent.Characters.First(c => c.Id == 1);
+                Assert(c1.Profile != null && c1.Profile.Level == 88 && c1.Profile.Gold == 777777 &&
+                       c1.Profile.Cera == 88888 && c1.Stats != null && c1.Stats.Enabled && c1.Stats.HpMax == 66666,
+                    "UpdateCharacterProfile and UpdateCharacterStats succeed while another process holds ReadWrite handle");
+            }
+
             Console.WriteLine($"ALL {passed} LAUNCHER SELF-TESTS PASSED.");
             return 0;
         }

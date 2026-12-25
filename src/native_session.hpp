@@ -32,6 +32,8 @@
 #include "native_events.hpp"
 #include "native_misc_systems.hpp"
 #include "native_dungeon.hpp"
+#include "native_shop.hpp"
+#include "native_adventure.hpp"
 #include "store.hpp"
 #include <bitset>
 #include <chrono>
@@ -100,6 +102,8 @@ struct Scenario {
     std::shared_ptr<const native_dungeon::Catalog> dungeon_catalog{};
     std::shared_ptr<const native_quest::Catalog> quest_catalog{};
     std::shared_ptr<const native_item::Catalog> item_catalog{};
+    std::shared_ptr<const native_shop::Catalog> shop_catalog{};
+    std::shared_ptr<const native_adventure::Catalog> adventure_catalog{};
     std::uint32_t channel_id=1;
     std::string channel_name="Local115 Lab";
     // Opt-in only for the isolated Lv2 two-berry desktop fixture.
@@ -214,6 +218,7 @@ private:
     std::optional<native_dungeon::ActiveRun> dungeon_run_;
     std::uint32_t dungeon_seed_counter_{1};
     std::uint64_t last_dungeon_return_ms_{0};
+    std::vector<native_shop::BuybackEntry> npc_buyback_list_;
     bool started_{},closed_{},login_ack_sent_{},entry_sent_{},entry_complete_sent_{},staging_prologue_{},prologue_gate_matched_{};
 
     static std::string quoted(std::string_view value){
@@ -391,6 +396,10 @@ private:
     void send_roster(std::int64_t account){
         const auto role_rows=rows(store_.roles(account));
         send(2,native_character::roster(role_rows),0);
+        if(scenario_.full_systems_enabled){
+            const auto adv=store_.load_adventure_profile(account);
+            send(1363,native_adventure::encode_noti1363_club_name(adv.club_name),0);
+        }
         record("roster_sent","\"account_id\":"+std::to_string(account)+",\"role_count\":"+std::to_string(role_rows.size()));
     }
     static Bytes full_actor_addition(std::int64_t role,std::uint64_t xp,const native_stats::Stats& base,std::uint32_t fame=0){
@@ -513,7 +522,7 @@ private:
             const auto& trees=*skill_trees;
             const auto worn_tmp=store_.equipment(account,role.id);
             const auto fb=native_fame::calculate(level,worn_tmp,{},trees[full_prof.active_skill_tree].skills.size(),buffs.size(),guild.has_value(),gcontents.size());
-            state.fame=fb.total();
+            state.fame=std::max(full_prof.fame,fb.total());
             if(state.fame!=full_prof.fame){
                 auto upd=full_prof;upd.fame=state.fame;store_.save_character_profile(account,role.id,upd);
             }
@@ -746,24 +755,30 @@ private:
             (frame.id==28||frame.id==29||frame.id==331||frame.id==483||frame.id==2179);
         const bool full_command=scenario_.full_systems_enabled&&(
             frame.id==15||frame.id==16||frame.id==17||frame.id==18||frame.id==20||
+            frame.id==21||frame.id==22||
             frame.id==31||frame.id==32||frame.id==33||frame.id==34||frame.id==36||frame.id==37||frame.id==39||
             frame.id==42||frame.id==43||frame.id==45||frame.id==46||frame.id==475||
-            frame.id==62||frame.id==67||frame.id==68||frame.id==69||frame.id==70||frame.id==71||frame.id==72||frame.id==73||frame.id==74||frame.id==75||
+            frame.id==62||frame.id==63||frame.id==64||frame.id==67||frame.id==68||frame.id==69||frame.id==70||frame.id==71||frame.id==72||frame.id==73||frame.id==74||frame.id==75||
             frame.id==78||frame.id==79||frame.id==95||frame.id==96||frame.id==117||frame.id==118||frame.id==132||frame.id==134||frame.id==135||frame.id==139||frame.id==140||frame.id==141||
-            frame.id==153||frame.id==154||frame.id==156||frame.id==158||frame.id==179||
-            frame.id==182||frame.id==183||frame.id==184||frame.id==185||frame.id==186||frame.id==187||frame.id==188||frame.id==189||frame.id==195||
+            frame.id==153||frame.id==154||frame.id==156||frame.id==158||frame.id==160||frame.id==179||
+            frame.id==182||frame.id==183||frame.id==184||frame.id==185||frame.id==186||frame.id==187||frame.id==188||frame.id==189||frame.id==195||frame.id==200||
             frame.id==224||frame.id==236||frame.id==238||frame.id==239||frame.id==240||
-            frame.id==247||frame.id==248||frame.id==249||frame.id==260||frame.id==261||
-            frame.id==265||frame.id==290||frame.id==303||frame.id==334||frame.id==339||frame.id==340||frame.id==341||
+            frame.id==247||frame.id==248||frame.id==249||frame.id==252||frame.id==260||frame.id==261||
+            frame.id==265||frame.id==290||frame.id==303||frame.id==309||frame.id==310||frame.id==334||frame.id==339||frame.id==340||frame.id==341||
             frame.id==342||frame.id==343||frame.id==346||frame.id==347||frame.id==348||
             frame.id==355||frame.id==365||frame.id==375||frame.id==404||frame.id==405||frame.id==408||frame.id==409||frame.id==462||frame.id==469||
-            frame.id==507||frame.id==560||frame.id==585||frame.id==603||frame.id==637||frame.id==643||
+            frame.id==507||frame.id==510||frame.id==560||frame.id==585||frame.id==603||frame.id==637||frame.id==643||
             frame.id==680||frame.id==681||frame.id==707||frame.id==731||frame.id==736||
             frame.id==737||frame.id==738||frame.id==740||frame.id==741||frame.id==753||
-            frame.id==754||frame.id==1301||frame.id==1395||frame.id==1406||frame.id==1417||frame.id==1418||frame.id==1438||frame.id==1445||frame.id==1446||
-            frame.id==1468||frame.id==1498||frame.id==1499||frame.id==1500||frame.id==1565||
-            frame.id==1837||frame.id==1838||frame.id==1839||frame.id==1840||frame.id==1841||frame.id==1842||frame.id==1843||frame.id==1876||
-            frame.id==1929||frame.id==2178||
+            frame.id==754||frame.id==782||frame.id==783||
+            frame.id==1301||frame.id==1395||frame.id==1406||frame.id==1417||frame.id==1418||
+            frame.id==1430||frame.id==1431||frame.id==1436||frame.id==1438||frame.id==1445||frame.id==1446||
+            frame.id==1468||frame.id==1469||frame.id==1470||frame.id==1491||
+            frame.id==1498||frame.id==1499||frame.id==1500||frame.id==1565||
+            frame.id==1719||frame.id==1721||frame.id==1726||frame.id==1811||
+            frame.id==1837||frame.id==1838||frame.id==1839||frame.id==1840||frame.id==1841||frame.id==1842||frame.id==1843||
+            frame.id==1875||frame.id==1876||
+            frame.id==1929||frame.id==1960||frame.id==1983||frame.id==1984||frame.id==2036||frame.id==2122||frame.id==2139||frame.id==2178||
             frame.id==2256||frame.id==2285||
             frame.id==120||frame.id==171||frame.id==217||frame.id==407||frame.id==433||frame.id==468||
             frame.id==495||frame.id==744||frame.id==1302||frame.id==1419||frame.id==1563||
@@ -787,6 +802,10 @@ private:
             if(!r)throw std::runtime_error("selected role missing");
             return static_cast<unsigned>(std::clamp(r->level,1,115));
         };
+        if(scenario_.full_systems_enabled&&
+           handle_adventure_club_name_command(account,frame.id,payload)){
+            return true;
+        }
         if(scenario_.full_systems_enabled&&entry_sent_&&selected_&&
            handle_full_system_command(account,frame.id,payload)){
             return true;
@@ -1688,6 +1707,9 @@ public:
     }
     void emit_entry_systems_sync(std::int64_t account, std::int64_t role_id) {
         if (!scenario_.full_systems_enabled) return;
+        const auto sync_now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        send(1960, native_adventure::encode_ack1960_server_time(sync_now_unix), 1);
         const auto prof = store_.load_character_profile(account, role_id);
         const auto quests = store_.load_quests(account, role_id);
         std::unordered_set<std::uint16_t> active_q, done_q;
@@ -1734,9 +1756,12 @@ public:
             send(108, native_events::encode_active_events(native_events::default_active_events()), 0);
         }
         send(36, native_dungeon::encode_fatigue_noti36(prof.fatigue_used, prof.fatigue_max, prof.fatigue_used), 0);
+        send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+        emit_avatar_bag(account, role_id);
+        emit_shop_balances_and_limits(account, role_id, true);
         send(183, native_misc::encode_auction_hall_state_noti183(2), 0);
         send(99, native_misc::encode_new_mail_noti99(0), 0);
-        send(1363, native_misc::encode_adventure_club_name_noti1363("DFO115"), 0);
+        emit_adventure_sync(account, role_id);
         send_dungeon_permissions();
         record("full_systems_entry_sync_sent", "\"character_id\":" + std::to_string(role_id) +
                ",\"completed_quests\":" + std::to_string(done_ids.size()) +
@@ -1931,6 +1956,61 @@ public:
         for (const auto& it : inv) rows.push_back({static_cast<std::uint16_t>(it.slot), it.template_id, it.data, it.durability});
         send(13, native_inventory::normal_bag(rows), 0);
     }
+    const native_shop::Catalog& effective_shop_catalog() const {
+        if (scenario_.shop_catalog) return *scenario_.shop_catalog;
+        static const native_shop::Catalog empty;
+        return empty;
+    }
+    void emit_avatar_bag(std::int64_t account, std::int64_t role_id) {
+        const auto avs = store_.load_avatar_inventory(account, role_id);
+        std::vector<native_inventory::OrdinaryItem> rows;
+        rows.reserve(avs.size());
+        for (const auto& a : avs) rows.push_back({a.slot, a.template_id, 1u, 0u});
+        send(13, native_shop::encode_noti13_avatar_bag(rows), 0);
+    }
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> collect_shop_limits(std::int64_t account, std::int64_t role_id) {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+        for (const auto& l : store_.load_shop_limits(account, role_id, 0u)) pairs.emplace_back(l.goods_no, l.bought_count);
+        for (const auto& l : store_.load_shop_limits(account, role_id, 1u)) pairs.emplace_back(l.goods_no, l.bought_count);
+        return pairs;
+    }
+    void emit_shop_balances_and_limits(std::int64_t account, std::int64_t role_id, bool silent = true) {
+        const auto prof = store_.load_character_profile(account, role_id);
+        send(53, native_shop::encode_noti53_cera_balance(prof.cera, silent, 0u), 0);
+        send(413, native_shop::encode_noti413_mileage_balance(prof.mileage, 0u), 0);
+        send(693, native_shop::encode_noti693_buy_limits(0u, collect_shop_limits(account, role_id)), 0);
+    }
+    bool is_avatar_template(std::uint32_t template_id, bool catalog_flag = false) const {
+        if (catalog_flag) return true;
+        if (scenario_.item_catalog) {
+            if (const auto* def = scenario_.item_catalog->find(template_id)) {
+                return def->category == native_item::Category::NonSpace0;
+            }
+        }
+        return false;
+    }
+    std::vector<native_inventory::OrdinaryItem> grant_shop_item(
+        std::int64_t account, std::int64_t role_id, std::uint32_t template_id,
+        std::uint32_t amount, bool avatar_flag, bool& out_is_avatar) {
+        out_is_avatar = is_avatar_template(template_id, avatar_flag);
+        std::vector<native_inventory::OrdinaryItem> out;
+        if (out_is_avatar) {
+            const auto qty = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(amount, 20u));
+            for (std::uint32_t i = 0; i < qty; ++i) {
+                const auto av = store_.add_avatar_item(account, role_id, template_id);
+                out.push_back({av.slot, av.template_id, 1u, 0u});
+            }
+            return out;
+        }
+        if (const auto policy = make_item_grant_policy(template_id, 0u)) {
+            const auto added = store_.grant_inventory_item(account, role_id, template_id, amount, *policy);
+            for (const auto& it : added) out.push_back({static_cast<std::uint16_t>(it.slot), it.template_id, it.data, it.durability});
+            return out;
+        }
+        const auto it = store_.add_inventory_item(account, role_id, template_id, amount, 0u);
+        out.push_back({static_cast<std::uint16_t>(it.slot), it.template_id, it.data, it.durability});
+        return out;
+    }
     bool perform_town_transition(std::int64_t account, std::int64_t role_id,
                                  std::uint32_t dest_town, std::uint32_t dest_area,
                                  std::uint16_t req_x, std::uint16_t req_y,
@@ -2077,6 +2157,180 @@ public:
         send(29, native_dungeon::encode_start_map_fresh(start_room->x, start_room->y, dungeon_run_->seed, start_room->map_id, dungeon_run_->room_spawns), 0);
         return true;
     }
+    const native_adventure::Catalog& effective_adventure_catalog() const {
+        if (scenario_.adventure_catalog) return *scenario_.adventure_catalog;
+        static const native_adventure::Catalog defaults;
+        return defaults;
+    }
+    std::vector<native_adventure::CollectionEntry> build_adventure_collection_entries(std::int64_t account) {
+        const auto chars = store_.load_account_char_summaries(account);
+        const auto saved_slots = store_.load_adventure_collection(account);
+        std::unordered_map<std::uint32_t, const dfo::Store::AdventureCharSummary*> by_id;
+        for (const auto& c : chars) by_id.emplace(static_cast<std::uint32_t>(c.id), &c);
+        std::vector<native_adventure::CollectionEntry> entries;
+        std::unordered_set<std::uint32_t> placed;
+        for (const auto& s : saved_slots) {
+            if (s.slot_idx >= native_adventure::kCollectionMaxSlots) continue;
+            const auto it = by_id.find(s.char_id);
+            if (it == by_id.end()) continue;
+            if (entries.size() <= s.slot_idx) entries.resize(static_cast<std::size_t>(s.slot_idx) + 1u);
+            const auto& c = *it->second;
+            entries[s.slot_idx] = {c.job, c.grow_type, static_cast<std::uint32_t>(c.id), 0u, c.name, c.level, 1u, c.fame};
+            placed.insert(static_cast<std::uint32_t>(c.id));
+        }
+        for (const auto& c : chars) {
+            if (placed.contains(static_cast<std::uint32_t>(c.id))) continue;
+            if (entries.size() >= native_adventure::kCollectionMaxSlots) break;
+            entries.push_back({c.job, c.grow_type, static_cast<std::uint32_t>(c.id), 0u, c.name, c.level, 1u, c.fame});
+        }
+        return entries;
+    }
+    native_adventure::OverviewState build_adventure_overview(std::int64_t account, std::int64_t role_id, std::uint16_t actor_id) {
+        const auto& acat = effective_adventure_catalog();
+        auto rec = store_.load_adventure_profile(account);
+        const auto calc_lv = acat.level_for_exp(rec.club_exp);
+        if (calc_lv > rec.club_level) rec.club_level = calc_lv;
+        native_adventure::OverviewState ov{};
+        ov.server_id = 1;
+        ov.account_id = static_cast<std::uint32_t>(account);
+        ov.actor_id = actor_id != 0 ? actor_id : static_cast<std::uint16_t>(role_id);
+        ov.created_date = rec.created_date > 0 ? rec.created_date : 20260101u;
+        ov.club_level = std::max<std::uint32_t>(1u, rec.club_level);
+        ov.club_exp = rec.club_exp;
+        ov.optimal_clears = rec.optimal_clears;
+        ov.consecutive_days = std::max<std::uint32_t>(1u, rec.consecutive_days);
+        ov.growth_capsule_exp = rec.growth_capsule_exp;
+        ov.growth_capsule_claimed = rec.growth_capsule_claimed;
+        ov.club_name = rec.club_name;
+        for (std::size_t i = 0; i < native_adventure::kShopSlotCount; ++i) {
+            ov.shops[i] = {rec.shop_points[i], rec.shop_exps[i]};
+        }
+        for (const auto& b : store_.load_adventure_shop_buys(account)) {
+            ov.shop_buys.push_back({b.item_id, b.bought_count});
+        }
+        ov.collection = build_adventure_collection_entries(account);
+        ov.honor_rank_id = rec.honor_rank_id;
+        ov.emblem_frame = rec.emblem_frame;
+        ov.emblem_type = rec.emblem_type;
+        ov.achievements.main_challenge_id = rec.main_challenge_id;
+        ov.achievements.main_challenge_extra = rec.main_challenge_extra;
+        for (const auto& a : store_.load_adventure_achievements(account)) {
+            if (a.kind == 0) {
+                ov.achievements.categories.push_back({a.id, a.tier, a.value});
+            } else {
+                ov.achievements.objectives.push_back({a.id, a.tier, a.value, a.f2, a.f3});
+            }
+        }
+        return ov;
+    }
+    bool handle_adventure_club_name_command(std::int64_t account, std::uint16_t cmd_id, std::span<const byte> payload) {
+        switch (cmd_id) {
+        case 1436: {
+            const auto nm = native_adventure::decode_str_u32(payload);
+            if (!nm || nm->empty()) {
+                send(1436, native_adventure::encode_refusal_u16(0x14u), 1);
+                record("adventure_club_name_validate_rejected", R"("reason":"invalid")");
+                return true;
+            }
+            if (store_.adventure_club_name_exists(*nm, account)) {
+                send(1436, native_adventure::encode_refusal_u16(3u), 1);
+                record("adventure_club_name_validate_rejected", R"("reason":"duplicate")");
+                return true;
+            }
+            send(1436, native_adventure::encode_ack1436_club_name_validate(*nm), 1);
+            record("adventure_club_name_validated", "\"name\":" + quoted(*nm) + ",\"in_world\":" + (entry_sent_ ? "true" : "false"));
+            return true;
+        }
+        case 1430: {
+            const auto nm = native_adventure::decode_str_u32(payload);
+            if (!nm || nm->empty()) {
+                send(1430, native_adventure::encode_refusal_u16(0x14u), 1);
+                record("adventure_club_name_set_rejected", R"("reason":"invalid")");
+                return true;
+            }
+            if (store_.adventure_club_name_exists(*nm, account)) {
+                send(1430, native_adventure::encode_refusal_u16(3u), 1);
+                record("adventure_club_name_set_rejected", R"("reason":"duplicate")");
+                return true;
+            }
+            auto rec = store_.load_adventure_profile(account);
+            rec.club_name = *nm;
+            store_.save_adventure_profile(account, rec);
+            send(1430, native_adventure::encode_ack1430_club_name(rec.club_name), 1);
+            send(1363, native_adventure::encode_noti1363_club_name(rec.club_name), 0);
+            if (entry_sent_ && selected_) {
+                const auto role_id = owned_selected();
+                const auto ov = build_adventure_overview(account, role_id, static_cast<std::uint16_t>(role_id));
+                send(1331, native_adventure::encode_noti1331_overview(ov, 0u), 0);
+            }
+            record("adventure_club_name_saved", "\"name\":" + quoted(rec.club_name) + ",\"in_world\":" + (entry_sent_ ? "true" : "false"));
+            return true;
+        }
+        case 1431: {
+            const auto nm = native_adventure::decode_str_u32(payload);
+            if (!nm || nm->empty()) {
+                send(1431, native_adventure::encode_refusal_u16(0x14u), 1);
+                return true;
+            }
+            if (store_.adventure_club_name_exists(*nm, account)) {
+                send(1431, native_adventure::encode_refusal_u16(3u), 1);
+                return true;
+            }
+            auto rec = store_.load_adventure_profile(account);
+            if (rec.club_name.empty()) {
+                rec.club_name = *nm;
+                store_.save_adventure_profile(account, rec);
+            }
+            send(1431, native_adventure::encode_ack1431_club_name_check(*nm), 1);
+            if (!rec.club_name.empty()) {
+                send(1363, native_adventure::encode_noti1363_club_name(rec.club_name), 0);
+            }
+            record("adventure_club_name_checked", "\"name\":" + quoted(*nm) + ",\"in_world\":" + (entry_sent_ ? "true" : "false"));
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+    void emit_adventure_sync(std::int64_t account, std::int64_t role_id) {
+        const auto actor = (role_id > 0 && role_id < 65535) ? static_cast<std::uint16_t>(role_id) : std::uint16_t{1};
+        const auto ov = build_adventure_overview(account, role_id, actor);
+        const auto& acat = effective_adventure_catalog();
+        send(1363, native_adventure::encode_noti1363_club_name(ov.club_name), 0);
+        send(1331, native_adventure::encode_noti1331_overview(ov, 0u), 0);
+        send(1337, native_adventure::encode_noti1337_level_exp(
+            actor, ov.club_level, ov.club_exp, acat.next_level_exp(ov.club_level)), 0);
+        send(2168, native_adventure::encode_achievements_trailer(ov.achievements), 0);
+    }
+    void award_adventure_progress(std::int64_t account, std::int64_t role_id,
+                                  std::uint64_t exp_gain, std::uint32_t honor_crystal_gain,
+                                  bool count_dungeon_clear) {
+        if (!scenario_.full_systems_enabled) return;
+        if (exp_gain == 0 && honor_crystal_gain == 0 && !count_dungeon_clear) return;
+        auto rec = store_.load_adventure_profile(account);
+        const auto& acat = effective_adventure_catalog();
+        const std::uint32_t old_hc = rec.shop_points[0];
+        if (exp_gain > 0) {
+            rec.club_exp += exp_gain;
+            rec.growth_capsule_exp += exp_gain / 2ull;
+            const auto calc_lv = acat.level_for_exp(rec.club_exp);
+            if (calc_lv > rec.club_level) rec.club_level = calc_lv;
+        }
+        if (honor_crystal_gain > 0) {
+            const std::uint64_t next_hc = static_cast<std::uint64_t>(rec.shop_points[0]) + honor_crystal_gain;
+            rec.shop_points[0] = next_hc > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(next_hc);
+        }
+        if (count_dungeon_clear) rec.optimal_clears += 1u;
+        store_.save_adventure_profile(account, rec);
+        const auto actor = (role_id > 0 && role_id < 65535) ? static_cast<std::uint16_t>(role_id) : std::uint16_t{1};
+        const auto ov = build_adventure_overview(account, role_id, actor);
+        send(1337, native_adventure::encode_noti1337_level_exp(
+            actor, ov.club_level, ov.club_exp, acat.next_level_exp(ov.club_level)), 0);
+        if (honor_crystal_gain > 0 && rec.shop_points[0] != old_hc) {
+            send(1343, native_adventure::encode_noti1343_shop_toast(old_hc, rec.shop_points[0], 0u), 0);
+        }
+        send(1331, native_adventure::encode_noti1331_overview(ov, 0u), 0);
+    }
     void apply_xp_gold_and_levelup(std::int64_t account, std::int64_t role_id, std::uint64_t xp_delta, std::uint32_t gold_delta) {
         auto prof = store_.load_character_profile(account, role_id);
         const auto old_lv = prof.level;
@@ -2089,6 +2343,7 @@ public:
         store_.save_character_profile(account, role_id, prof);
         const auto trees = store_.load_skill_trees(account, role_id, prof.level);
         send(37, native_dungeon::encode_experience_noti37(prof.level, prof.exp, trees[0].sp, trees[1].sp, trees[0].tp, trees[1].tp), 0);
+        if (xp_delta > 0) award_adventure_progress(account, role_id, xp_delta, 0u, false);
         if (prof.level > old_lv) {
             const auto base = build_character_base_stats(account, role_id, prof.level);
             send(2, full_actor_addition(role_id, prof.exp, base, prof.fame), 0);
@@ -2389,6 +2644,16 @@ public:
                 update_active_quests_for_clear(account, role_id, dungeon_run_->dungeon_id, dungeon_run_->cleared_maps, true);
                 send(34, native_dungeon::encode_play_result_notice(actor, 0, rank_point, elapsed_ms, elapsed_ms, true, false), 0);
                 award_dungeon_xp_gold(account, role_id, base_xp + score_xp, 0u);
+                award_adventure_progress(account, role_id, 0u, 20u, true);
+                {
+                    auto mprof = store_.load_character_profile(account, role_id);
+                    const std::uint32_t old_m = mprof.mileage;
+                    const std::uint64_t next_m = static_cast<std::uint64_t>(old_m) + 5u;
+                    mprof.mileage = next_m > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(next_m);
+                    store_.save_character_profile(account, role_id, mprof);
+                    send(413, native_shop::encode_noti413_mileage_balance(mprof.mileage, 0u), 0);
+                    send(524, native_shop::encode_noti524_mileage_gain(old_m, mprof.mileage, 0u), 0);
+                }
                 native_dungeon::ClearRewardState cr{};
                 cr.base_exp = base_xp;
                 cr.score_exp = score_xp;
@@ -2930,7 +3195,390 @@ public:
             return true;
         }
         case 707: {
-            send(707, native_misc::encode_npc_shop_limits_empty_ack(), 1);
+            send(707, native_shop::encode_ack707_npc_limits(), 1);
+            return true;
+        }
+        case 63: {
+            emit_shop_balances_and_limits(account, role_id, true);
+            record("cashshop_balance_queried", R"("ack":53,"mileage":413,"limits":693)");
+            return true;
+        }
+        case 2036: {
+            std::uint32_t mode = 0;
+            if (payload.size() >= 17) {
+                mode = static_cast<std::uint32_t>(payload[13]) |
+                       (static_cast<std::uint32_t>(payload[14]) << 8) |
+                       (static_cast<std::uint32_t>(payload[15]) << 16) |
+                       (static_cast<std::uint32_t>(payload[16]) << 24);
+            }
+            if (mode != 0) {
+                emit_shop_balances_and_limits(account, role_id, true);
+                send(68, native_shop::encode_noti68_soldout_list(true, {}), 0);
+            }
+            record("cashshop_state_changed", "\"mode\":" + std::to_string(mode));
+            return true;
+        }
+        case 200: {
+            send(200, native_shop::encode_ack200_cera_point(0u, 0u), 1);
+            return true;
+        }
+        case 252: {
+            send(252, native_shop::encode_ack252_prebuy_ok(0u, 0u, 0u), 1);
+            return true;
+        }
+        case 2122: {
+            send(2122, native_shop::encode_ack2122_shop_url(""), 1);
+            return true;
+        }
+        case 64: {
+            const auto req = native_shop::decode_cera_buy_request(payload);
+            if (!req || req->items.empty()) {
+                send(64, native_shop::encode_cera_buy_refused(1u), 1);
+                record("cashshop_buy_rejected", R"("reason":"bad_request")");
+                return true;
+            }
+            const auto& scat = effective_shop_catalog();
+            struct PlannedBuy {
+                const native_shop::CashProduct* prod{};
+                std::uint32_t qty{1};
+                std::uint64_t cera_cost{};
+                std::uint64_t gold_cost{};
+                std::uint64_t mileage_cost{};
+                std::uint32_t unit_price{};
+                std::uint32_t bonus_mileage{};
+                bool use_mileage{};
+            };
+            std::vector<PlannedBuy> planned;
+            planned.reserve(req->items.size());
+            std::uint64_t total_cera = 0, total_gold = 0, total_mileage = 0;
+            std::uint32_t total_bonus_mileage = 0;
+            std::unordered_map<std::uint32_t, std::uint32_t> batch_limit_used;
+            std::size_t need_avatar_slots = 0, need_bag_slots = 0;
+            for (const auto& it : req->items) {
+                const std::uint8_t shop_kind = req->is_mileage ? 1u : 0u;
+                const auto* prod = scat.find_cash_product(shop_kind, it.goods_no);
+                if (!prod) {
+                    send(64, native_shop::encode_cera_buy_refused(2u), 1);
+                    record("cashshop_buy_rejected", "\"reason\":\"unknown_goods\",\"goods_no\":" + std::to_string(it.goods_no));
+                    return true;
+                }
+                const std::uint32_t q = std::max<std::uint32_t>(1u, it.quantity);
+                if (prod->limit_count > 0) {
+                    const std::uint32_t scope = prod->kind;
+                    const std::uint32_t already = store_.get_shop_limit(account, role_id, scope, prod->goods_no);
+                    const std::uint32_t in_batch = batch_limit_used[prod->goods_no];
+                    if (already + in_batch + q > prod->limit_count) {
+                        send(64, native_shop::encode_cera_buy_refused(14u), 1);
+                        record("cashshop_buy_rejected", "\"reason\":\"limit_reached\",\"goods_no\":" + std::to_string(prod->goods_no));
+                        return true;
+                    }
+                    batch_limit_used[prod->goods_no] = in_batch + q;
+                }
+                PlannedBuy pb;
+                pb.prod = prod;
+                pb.qty = q;
+                if (prod->kind == 1 || (req->is_mileage && prod->mileage_price > 0)) {
+                    pb.use_mileage = true;
+                    pb.unit_price = prod->mileage_price;
+                    pb.mileage_cost = static_cast<std::uint64_t>(prod->mileage_price) * q;
+                    total_mileage += pb.mileage_cost;
+                } else if (prod->cera_price > 0) {
+                    pb.unit_price = prod->cera_price;
+                    pb.cera_cost = static_cast<std::uint64_t>(prod->cera_price) * q;
+                    total_cera += pb.cera_cost;
+                    if (prod->bonus_mileage > 0) {
+                        pb.bonus_mileage = prod->bonus_mileage * q;
+                    } else {
+                        pb.bonus_mileage = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>((pb.cera_cost * 3ull) / 100ull));
+                    }
+                    total_bonus_mileage += pb.bonus_mileage;
+                } else if (prod->gold_price > 0) {
+                    pb.unit_price = prod->gold_price;
+                    pb.gold_cost = static_cast<std::uint64_t>(prod->gold_price) * q;
+                    total_gold += pb.gold_cost;
+                }
+                if (is_avatar_template(prod->item_id, prod->is_avatar)) need_avatar_slots += q;
+                else need_bag_slots += 1;
+                planned.push_back(pb);
+            }
+            auto prof = store_.load_character_profile(account, role_id);
+            if (prof.cera < total_cera) {
+                send(64, native_shop::encode_cera_buy_refused(4u), 1);
+                record("cashshop_buy_rejected", "\"reason\":\"insufficient_cera\",\"need\":" + std::to_string(total_cera) + ",\"have\":" + std::to_string(prof.cera));
+                return true;
+            }
+            if (prof.gold < total_gold) {
+                send(64, native_shop::encode_cera_buy_refused(4u), 1);
+                record("cashshop_buy_rejected", "\"reason\":\"insufficient_gold\",\"need\":" + std::to_string(total_gold) + ",\"have\":" + std::to_string(prof.gold));
+                return true;
+            }
+            if (prof.mileage < total_mileage) {
+                send(64, native_shop::encode_cera_buy_refused(4u), 1);
+                record("cashshop_buy_rejected", "\"reason\":\"insufficient_mileage\",\"need\":" + std::to_string(total_mileage) + ",\"have\":" + std::to_string(prof.mileage));
+                return true;
+            }
+            const auto existing_avs = store_.load_avatar_inventory(account, role_id);
+            if (need_avatar_slots > 0 && existing_avs.size() + need_avatar_slots > 255) {
+                send(64, native_shop::encode_cera_buy_refused(10u), 1);
+                return true;
+            }
+            const auto existing_inv = store_.native_inventory(account, role_id);
+            if (need_bag_slots > 0 && existing_inv.size() >= 240) {
+                send(64, native_shop::encode_cera_buy_refused(10u), 1);
+                return true;
+            }
+            // Commit currency + bonus mileage + item delivery + limits
+            const std::uint32_t old_mileage = prof.mileage;
+            prof.cera = static_cast<std::uint32_t>(prof.cera - total_cera);
+            prof.gold = static_cast<std::uint32_t>(prof.gold - total_gold);
+            const std::uint64_t next_mileage = static_cast<std::uint64_t>(prof.mileage) - total_mileage + total_bonus_mileage;
+            prof.mileage = next_mileage > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(next_mileage);
+            store_.save_character_profile(account, role_id, prof);
+
+            std::vector<native_inventory::OrdinaryItem> updated_normal;
+            std::vector<native_inventory::OrdinaryItem> updated_avatars;
+            bool touched_limits = false;
+            const std::uint32_t batch_total = static_cast<std::uint32_t>(planned.size());
+            for (std::uint32_t i = 0; i < batch_total; ++i) {
+                const auto& pb = planned[i];
+                const std::uint64_t grant_qty = static_cast<std::uint64_t>(pb.prod->count) * pb.qty;
+                const std::uint32_t safe_qty = grant_qty > 999999ull ? 999999u : static_cast<std::uint32_t>(grant_qty);
+                bool got_avatar = false;
+                try {
+                    const auto rows = grant_shop_item(account, role_id, pb.prod->item_id, safe_qty, pb.prod->is_avatar, got_avatar);
+                    if (got_avatar) updated_avatars.insert(updated_avatars.end(), rows.begin(), rows.end());
+                    else updated_normal.insert(updated_normal.end(), rows.begin(), rows.end());
+                } catch (...) {
+                    // Refund already deducted currencies on unexpected storage fault
+                    prof.cera = static_cast<std::uint32_t>(prof.cera + total_cera);
+                    prof.gold = static_cast<std::uint32_t>(prof.gold + total_gold);
+                    prof.mileage = old_mileage;
+                    store_.save_character_profile(account, role_id, prof);
+                    send(64, native_shop::encode_cera_buy_refused(10u), 1);
+                    return true;
+                }
+                if (pb.prod->limit_count > 0) {
+                    store_.increment_shop_limit(account, role_id, pb.prod->kind, pb.prod->goods_no, pb.qty);
+                    touched_limits = true;
+                }
+                send(64, native_shop::encode_cera_buy_ack(
+                    pb.use_mileage ? 1u : 0u, pb.prod->goods_no, i + 1u, batch_total,
+                    pb.unit_price, pb.qty, pb.use_mileage ? 5u : (pb.gold_cost > 0 ? 0u : 4u)), 1);
+            }
+            if (!updated_normal.empty()) send(14, native_shop::encode_noti14_items(0u, updated_normal), 0);
+            if (!updated_avatars.empty()) emit_avatar_bag(account, role_id);
+            if (total_gold > 0) send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+            send(53, native_shop::encode_noti53_cera_balance(prof.cera, true, 0u), 0);
+            send(413, native_shop::encode_noti413_mileage_balance(prof.mileage, 0u), 0);
+            if (total_bonus_mileage > 0) send(524, native_shop::encode_noti524_mileage_gain(old_mileage, prof.mileage, 0u), 0);
+            if (touched_limits) send(693, native_shop::encode_noti693_buy_limits(0u, collect_shop_limits(account, role_id)), 0);
+            record("cashshop_buy_completed",
+                   "\"items\":" + std::to_string(batch_total) +
+                   ",\"cera_spent\":" + std::to_string(total_cera) +
+                   ",\"gold_spent\":" + std::to_string(total_gold) +
+                   ",\"mileage_spent\":" + std::to_string(total_mileage) +
+                   ",\"mileage_earned\":" + std::to_string(total_bonus_mileage) +
+                   ",\"cera_after\":" + std::to_string(prof.cera) +
+                   ",\"mileage_after\":" + std::to_string(prof.mileage));
+            return true;
+        }
+        case 21: {
+            const auto req = native_shop::decode_npc_buy_request(payload);
+            if (!req) {
+                send(21, native_shop::encode_npc_buy_refused(1u), 1);
+                return true;
+            }
+            const auto& scat = effective_shop_catalog();
+            const auto np = scat.find_npc_price(req->item_template);
+            const std::uint32_t unit_price = np ? np->buy_price : 0u;
+            const std::uint64_t cost = static_cast<std::uint64_t>(unit_price) * req->quantity;
+            auto prof = store_.load_character_profile(account, role_id);
+            if (prof.gold < cost) {
+                send(21, native_shop::encode_npc_buy_refused(4u), 1);
+                record("npc_buy_rejected", "\"reason\":\"insufficient_gold\",\"need\":" + std::to_string(cost));
+                return true;
+            }
+            bool got_avatar = false;
+            std::vector<native_inventory::OrdinaryItem> added;
+            try {
+                added = grant_shop_item(account, role_id, req->item_template, req->quantity, false, got_avatar);
+            } catch (...) {
+                send(21, native_shop::encode_npc_buy_refused(10u), 1);
+                return true;
+            }
+            if (added.empty()) {
+                send(21, native_shop::encode_npc_buy_refused(10u), 1);
+                return true;
+            }
+            prof.gold = static_cast<std::uint32_t>(prof.gold - cost);
+            store_.save_character_profile(account, role_id, prof);
+            send(21, native_shop::encode_npc_buy_ack(prof.gold, added.front()), 1);
+            if (got_avatar) emit_avatar_bag(account, role_id);
+            else send(14, native_shop::encode_noti14_items(0u, added), 0);
+            send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+            record("npc_buy_completed",
+                   "\"item_id\":" + std::to_string(req->item_template) +
+                   ",\"qty\":" + std::to_string(req->quantity) +
+                   ",\"cost\":" + std::to_string(cost));
+            return true;
+        }
+        case 22: {
+            const auto req = native_shop::decode_npc_sell_request(payload);
+            if (!req) {
+                send(22, native_shop::encode_npc_sell_refused(4u), 1);
+                return true;
+            }
+            const auto& scat = effective_shop_catalog();
+            auto prof = store_.load_character_profile(account, role_id);
+            const auto inv = store_.native_inventory(account, role_id);
+            std::vector<native_shop::NpcSoldItem> sold;
+            std::uint64_t gained = 0;
+            for (const auto& s : req->items) {
+                if (s.space != 0) continue;
+                auto it = std::find_if(inv.begin(), inv.end(), [&](const auto& row) { return row.slot == static_cast<int>(s.slot); });
+                if (it == inv.end()) continue;
+                const std::uint32_t max_amt = it->data > 0 ? it->data : 1u;
+                const std::uint32_t take = std::min<std::uint32_t>(s.amount, max_amt);
+                const auto np = scat.find_npc_price(it->template_id);
+                const std::uint32_t unit_sell = np ? np->sell_price : 1u;
+                const std::uint64_t line_gain = static_cast<std::uint64_t>(unit_sell) * take;
+                try {
+                    store_.consume_inventory_item(account, role_id, s.slot, take);
+                } catch (...) {
+                    continue;
+                }
+                gained += line_gain;
+                sold.push_back({s.space, s.slot, take});
+                native_shop::BuybackEntry bb;
+                bb.price = line_gain > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(std::max<std::uint64_t>(1u, line_gain));
+                bb.item = {s.slot, it->template_id, take, it->durability};
+                npc_buyback_list_.insert(npc_buyback_list_.begin(), bb);
+                if (npc_buyback_list_.size() > 12) npc_buyback_list_.resize(12);
+            }
+            if (sold.empty()) {
+                send(22, native_shop::encode_npc_sell_refused(0xebu), 1);
+                return true;
+            }
+            const std::uint64_t next_gold = static_cast<std::uint64_t>(prof.gold) + gained;
+            prof.gold = next_gold > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(next_gold);
+            store_.save_character_profile(account, role_id, prof);
+            send(22, native_shop::encode_npc_sell_ack(prof.gold, sold), 1);
+            send(292, native_shop::encode_noti292_buyback_list(npc_buyback_list_), 0);
+            send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+            record("npc_sell_completed", "\"count\":" + std::to_string(sold.size()) + ",\"gold_gained\":" + std::to_string(gained));
+            return true;
+        }
+        case 309: {
+            send(292, native_shop::encode_noti292_buyback_list(npc_buyback_list_), 0);
+            return true;
+        }
+        case 310: {
+            const auto req = native_shop::decode_npc_buyback_request(payload);
+            if (!req || req->index >= npc_buyback_list_.size()) {
+                send(310, native_shop::encode_npc_buyback_refused(4u), 1);
+                return true;
+            }
+            const auto bb = npc_buyback_list_[req->index];
+            auto prof = store_.load_character_profile(account, role_id);
+            if (prof.gold < bb.price) {
+                send(310, native_shop::encode_npc_buyback_refused(4u), 1);
+                return true;
+            }
+            bool got_avatar = false;
+            std::vector<native_inventory::OrdinaryItem> added;
+            try {
+                added = grant_shop_item(account, role_id, bb.item.template_id, std::max<std::uint32_t>(1u, bb.item.data), false, got_avatar);
+            } catch (...) {
+                send(310, native_shop::encode_npc_buyback_refused(10u), 1);
+                return true;
+            }
+            if (added.empty()) {
+                send(310, native_shop::encode_npc_buyback_refused(10u), 1);
+                return true;
+            }
+            prof.gold -= bb.price;
+            store_.save_character_profile(account, role_id, prof);
+            npc_buyback_list_.erase(npc_buyback_list_.begin() + static_cast<std::ptrdiff_t>(req->index));
+            send(310, native_shop::encode_npc_buyback_ack(added.front()), 1);
+            send(292, native_shop::encode_noti292_buyback_list(npc_buyback_list_), 0);
+            send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+            record("npc_buyback_completed", "\"item_id\":" + std::to_string(bb.item.template_id) + ",\"price\":" + std::to_string(bb.price));
+            return true;
+        }
+        case 160: {
+            const auto req = native_shop::decode_booster_open_160(payload);
+            if (!req) {
+                send(160, native_shop::encode_booster_open_160_refused(1u), 1);
+                return true;
+            }
+            const auto inv = store_.native_inventory(account, role_id);
+            auto it = std::find_if(inv.begin(), inv.end(), [&](const auto& row) { return row.slot == static_cast<int>(req->slot); });
+            if (it == inv.end() || it->template_id != req->item_id) {
+                send(160, native_shop::encode_booster_open_160_refused(1u), 1);
+                return true;
+            }
+            const auto* bdef = effective_shop_catalog().find_booster(req->item_id);
+            if (!bdef || bdef->rewards.empty()) {
+                send(160, native_shop::encode_booster_open_160_refused(2u), 1);
+                return true;
+            }
+            const std::uint32_t open_n = std::min<std::uint32_t>(req->count, std::max<std::uint32_t>(1u, it->data));
+            std::vector<native_shop::BoosterReward> granted;
+            if (bdef->mode == "sel" && !req->chosen_ids.empty()) {
+                for (const auto cid : req->chosen_ids) {
+                    auto r = std::find_if(bdef->rewards.begin(), bdef->rewards.end(), [&](const auto& x) { return x.item_id == cid; });
+                    if (r != bdef->rewards.end()) granted.push_back({r->item_id, r->count * open_n});
+                }
+            } else if (bdef->mode == "rnd") {
+                const auto idx = static_cast<std::size_t>(std::chrono::steady_clock::now().time_since_epoch().count()) % bdef->rewards.size();
+                granted.push_back({bdef->rewards[idx].item_id, bdef->rewards[idx].count * open_n});
+            } else {
+                for (const auto& r : bdef->rewards) granted.push_back({r.item_id, r.count * open_n});
+            }
+            if (granted.empty()) {
+                send(160, native_shop::encode_booster_open_160_refused(2u), 1);
+                return true;
+            }
+            try {
+                store_.consume_inventory_item(account, role_id, req->slot, open_n);
+            } catch (...) {
+                send(160, native_shop::encode_booster_open_160_refused(1u), 1);
+                return true;
+            }
+            bool any_avatar = false;
+            for (const auto& g : granted) {
+                bool got_av = false;
+                grant_shop_item(account, role_id, g.item_id, g.count, false, got_av);
+                if (got_av) any_avatar = true;
+            }
+            send(160, native_shop::encode_booster_open_160_ack(req->slot, req->item_id, static_cast<std::uint16_t>(open_n), granted), 1);
+            emit_inventory_refresh(account, role_id);
+            if (any_avatar) emit_avatar_bag(account, role_id);
+            record("booster_opened", "\"box_id\":" + std::to_string(req->item_id) + ",\"rewards\":" + std::to_string(granted.size()));
+            return true;
+        }
+        case 510: {
+            const auto req = native_shop::decode_package_open_510(payload);
+            if (!req) return true;
+            const auto inv = store_.native_inventory(account, role_id);
+            auto it = std::find_if(inv.begin(), inv.end(), [&](const auto& row) { return row.slot == static_cast<int>(req->slot); });
+            if (it == inv.end()) return true;
+            const auto* bdef = effective_shop_catalog().find_booster(it->template_id);
+            if (!bdef || bdef->rewards.empty()) return true;
+            try {
+                store_.consume_inventory_item(account, role_id, req->slot, 1u);
+            } catch (...) {
+                return true;
+            }
+            bool any_avatar = false;
+            for (const auto& g : bdef->rewards) {
+                bool got_av = false;
+                grant_shop_item(account, role_id, g.item_id, g.count, false, got_av);
+                if (got_av) any_avatar = true;
+            }
+            emit_inventory_refresh(account, role_id);
+            if (any_avatar) emit_avatar_bag(account, role_id);
+            record("package_opened_510", "\"box_id\":" + std::to_string(it->template_id) + ",\"rewards\":" + std::to_string(bdef->rewards.size()));
             return true;
         }
         case 2285: {
@@ -2949,33 +3597,262 @@ public:
             const auto req = native_misc::decode_adventure_overview_req(payload);
             const auto actor = (req && req->actor_id != 0) ? req->actor_id : static_cast<std::uint16_t>(role_id);
             const auto mode = req ? req->mode : 0u;
-            if (mode == 2u) {
-                send(1395, native_misc::encode_adventure_overview_mode2_ack(1, static_cast<std::uint32_t>(account), actor), 1);
-            } else {
-                const auto prof = store_.load_character_profile(account, role_id);
-                send(1395, native_misc::encode_adventure_overview_ack(
-                    prof.level, 1, static_cast<std::uint32_t>(account), actor, "DFO115", mode), 1);
-            }
+            const auto ov = build_adventure_overview(account, role_id, actor);
+            send(1395, native_adventure::encode_ack1395_overview(ov, mode), 1);
             return true;
         }
         case 1565: {
             send(1565, native_misc::encode_cmd1565_ack(payload), 1);
             return true;
         }
+        case 1406: {
+            const auto req = native_adventure::decode_cmd1406_shop_buy(payload);
+            if (!req || req->shop_idx >= native_adventure::kShopSlotCount || req->item_id == 0 || req->count == 0) {
+                send(1406, native_adventure::encode_refusal_u16(1u), 1);
+                return true;
+            }
+            const auto& acat = effective_adventure_catalog();
+            const auto* item = acat.find_shop_item(req->shop_idx, req->item_id);
+            if (!item) {
+                send(1406, native_adventure::encode_refusal_u16(2u), 1);
+                record("adventure_shop_buy_rejected", "\"reason\":\"unknown_item\",\"shop\":" + std::to_string(req->shop_idx) + ",\"item\":" + std::to_string(req->item_id));
+                return true;
+            }
+            auto rec = store_.load_adventure_profile(account);
+            if (rec.club_level < item->min_club_level) {
+                send(1406, native_adventure::encode_refusal_u16(4u), 1);
+                return true;
+            }
+            std::uint32_t already = 0;
+            for (const auto& b : store_.load_adventure_shop_buys(account)) {
+                if (b.item_id == item->item_id) { already = b.bought_count; break; }
+            }
+            if (item->buy_limit > 0 && static_cast<std::uint64_t>(already) + req->count > item->buy_limit) {
+                send(1406, native_adventure::encode_refusal_u16(5u), 1);
+                record("adventure_shop_buy_rejected", "\"reason\":\"limit_reached\",\"item\":" + std::to_string(item->item_id));
+                return true;
+            }
+            const std::uint64_t total_cost = static_cast<std::uint64_t>(item->cost) * req->count;
+            if (rec.shop_points[req->shop_idx] < total_cost) {
+                send(1406, native_adventure::encode_refusal_u16(3u), 1);
+                record("adventure_shop_buy_rejected", "\"reason\":\"insufficient_points\",\"need\":" + std::to_string(total_cost) + ",\"have\":" + std::to_string(rec.shop_points[req->shop_idx]));
+                return true;
+            }
+            const std::uint64_t grant_qty = static_cast<std::uint64_t>(item->item_count) * req->count;
+            const std::uint32_t safe_qty = grant_qty > 999999ull ? 999999u : static_cast<std::uint32_t>(grant_qty);
+            bool got_avatar = false;
+            try {
+                (void)grant_shop_item(account, role_id, item->item_id, safe_qty, false, got_avatar);
+            } catch (...) {
+                send(1406, native_adventure::encode_refusal_u16(6u), 1);
+                return true;
+            }
+            const std::uint32_t old_pts = rec.shop_points[req->shop_idx];
+            rec.shop_points[req->shop_idx] = static_cast<std::uint32_t>(old_pts - total_cost);
+            store_.save_adventure_profile(account, rec);
+            store_.increment_adventure_shop_buy(account, item->item_id, req->count);
+            if (got_avatar) emit_avatar_bag(account, role_id);
+            emit_inventory_refresh(account, role_id);
+            send(1406, native_guild::ack_ok(), 1);
+            send(1343, native_adventure::encode_noti1343_shop_toast(old_pts, rec.shop_points[req->shop_idx], req->shop_idx), 0);
+            const auto ov = build_adventure_overview(account, role_id, static_cast<std::uint16_t>(role_id));
+            send(1331, native_adventure::encode_noti1331_overview(ov, 0u), 0);
+            record("adventure_shop_buy_ok", "\"shop\":" + std::to_string(req->shop_idx) + ",\"item\":" + std::to_string(item->item_id) + ",\"count\":" + std::to_string(req->count) + ",\"cost\":" + std::to_string(total_cost));
+            return true;
+        }
         case 1468: {
-            send(1468, native_misc::encode_adventure_collection_empty_ack(), 1);
+            const auto req = native_adventure::decode_cmd1468_collection_query(payload);
+            const auto all = build_adventure_collection_entries(account);
+            std::map<byte, std::vector<native_adventure::CollectionEntry>> grouped;
+            for (const auto& e : all) {
+                if (e.char_id == 0) continue;
+                if (req && req->group_id != 0 && req->group_id != 0xff && e.job != req->group_id) continue;
+                grouped[e.job].push_back(e);
+            }
+            std::vector<std::pair<byte, std::vector<native_adventure::CollectionEntry>>> out;
+            for (auto& kv : grouped) out.emplace_back(kv.first, std::move(kv.second));
+            send(1468, native_adventure::encode_ack1468_collection_query(out), 1);
+            return true;
+        }
+        case 1469: {
+            const auto req = native_adventure::decode_cmd1469_collection_update(payload);
+            if (!req || req->slot_idx >= native_adventure::kCollectionMaxSlots) {
+                send(1469, native_adventure::encode_refusal_u16(1u), 1);
+                return true;
+            }
+            const auto chars = store_.load_account_char_summaries(account);
+            const dfo::Store::AdventureCharSummary* found = nullptr;
+            for (const auto& c : chars) {
+                if (static_cast<std::uint32_t>(c.id) == req->char_id) { found = &c; break; }
+            }
+            if (!found) {
+                send(1469, native_adventure::encode_refusal_u16(2u), 1);
+                return true;
+            }
+            store_.upsert_adventure_collection_slot(account, req->group_id, req->slot_idx, req->char_id);
+            const native_adventure::CollectionEntry entry{
+                found->job, found->grow_type, static_cast<std::uint32_t>(found->id), 0u,
+                found->name, found->level, 1u, found->fame
+            };
+            send(1469, native_adventure::encode_ack1469_collection_update(entry), 1);
+            const auto ov = build_adventure_overview(account, role_id, static_cast<std::uint16_t>(role_id));
+            send(1331, native_adventure::encode_noti1331_overview(ov, 2u), 0);
+            return true;
+        }
+        case 1470: {
+            const auto req = native_adventure::decode_cmd1470_collection_clear(payload);
+            if (!req || req->slot_idx >= native_adventure::kCollectionMaxSlots) {
+                send(1470, native_adventure::encode_refusal_u16(1u), 1);
+                return true;
+            }
+            store_.clear_adventure_collection_slot(account, req->slot_idx);
+            send(1470, native_guild::ack_ok(), 1);
+            const auto ov = build_adventure_overview(account, role_id, static_cast<std::uint16_t>(role_id));
+            send(1331, native_adventure::encode_noti1331_overview(ov, 2u), 0);
+            return true;
+        }
+        case 1491: {
+            const auto req_cnt = native_adventure::decode_cmd1491_capsule_claim(payload);
+            const std::uint32_t want = std::max<std::uint32_t>(1u, req_cnt ? *req_cnt : 1u);
+            auto rec = store_.load_adventure_profile(account);
+            const std::uint64_t avail = rec.growth_capsule_exp / native_adventure::kGrowthCapsuleUnitExp;
+            if (avail == 0) {
+                send(1491, native_adventure::encode_refusal_u16(3u), 1);
+                return true;
+            }
+            const std::uint64_t actual = std::min<std::uint64_t>(want, avail);
+            const std::uint64_t exp_grant = actual * native_adventure::kGrowthCapsuleUnitExp;
+            rec.growth_capsule_exp -= exp_grant;
+            rec.growth_capsule_claimed += static_cast<std::uint32_t>(actual);
+            store_.save_adventure_profile(account, rec);
+            // Grant EXP to current character without feeding it back into the capsule.
+            {
+                auto prof = store_.load_character_profile(account, role_id);
+                const auto old_lv = prof.level;
+                prof.exp += exp_grant;
+                const auto calc_lv = native_progression::level_for_exp_115(prof.exp);
+                if (calc_lv > prof.level) prof.level = calc_lv;
+                store_.save_character_profile(account, role_id, prof);
+                const auto trees = store_.load_skill_trees(account, role_id, prof.level);
+                send(37, native_dungeon::encode_experience_noti37(prof.level, prof.exp, trees[0].sp, trees[1].sp, trees[0].tp, trees[1].tp), 0);
+                if (prof.level > old_lv) {
+                    const auto base = build_character_base_stats(account, role_id, prof.level);
+                    send(2, full_actor_addition(role_id, prof.exp, base, prof.fame), 0);
+                    send(19, encode_skill_trees(prof.level, trees), 0);
+                    refresh_fame(account, role_id);
+                    send_quest_lists(account, role_id);
+                }
+            }
+            const auto actor = static_cast<std::uint16_t>(role_id);
+            const auto ov = build_adventure_overview(account, role_id, actor);
+            const auto& acat = effective_adventure_catalog();
+            send(1491, native_guild::ack_ok(), 1);
+            send(1331, native_adventure::encode_noti1331_overview(ov, 0u), 0);
+            send(1337, native_adventure::encode_noti1337_level_exp(actor, ov.club_level, ov.club_exp, acat.next_level_exp(ov.club_level)), 0);
+            record("adventure_capsule_claimed", "\"count\":" + std::to_string(actual) + ",\"exp\":" + std::to_string(exp_grant));
+            return true;
+        }
+        case 1960: {
+            const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            send(1960, native_adventure::encode_ack1960_server_time(now_unix), 1);
+            return true;
+        }
+        case 1983: {
+            const auto req = native_adventure::decode_cmd1983_achievement_claim(payload);
+            if (!req || req->target_id == 0) {
+                send(1983, native_adventure::encode_refusal_u16(1u), 1);
+                return true;
+            }
+            const auto& acat = effective_adventure_catalog();
+            const auto* def = acat.find_achievement(req->target_id);
+            const std::uint32_t reward_hc = def ? def->reward_points : 10u;
+            const std::uint32_t reward_tier = def ? def->tier : 1u;
+            const std::uint32_t reward_val = def ? def->target_value : 1u;
+            dfo::Store::AdventureAchievementRecord ar{};
+            ar.kind = (req->mode == 1u) ? 0u : 1u;
+            ar.id = req->target_id;
+            ar.tier = reward_tier;
+            ar.value = reward_val;
+            store_.upsert_adventure_achievement(account, ar);
+            auto rec = store_.load_adventure_profile(account);
+            const std::uint32_t old_hc = rec.shop_points[0];
+            rec.shop_points[0] = static_cast<std::uint32_t>(
+                std::min<std::uint64_t>(0xffffffffull, static_cast<std::uint64_t>(old_hc) + reward_hc));
+            store_.save_adventure_profile(account, rec);
+            const auto actor = static_cast<std::uint16_t>(role_id);
+            const auto ov = build_adventure_overview(account, role_id, actor);
+            send(1983, native_adventure::encode_ack1983_achievement_claim(ov.achievements), 1);
+            send(2168, native_adventure::encode_achievements_trailer(ov.achievements), 0);
+            send(2170, native_adventure::encode_noti2170_achievement_stage(1u, actor), 0);
+            if (reward_hc > 0) send(1343, native_adventure::encode_noti1343_shop_toast(old_hc, rec.shop_points[0], 0u), 0);
+            send(1337, native_adventure::encode_noti1337_level_exp(actor, ov.club_level, ov.club_exp, acat.next_level_exp(ov.club_level)), 0);
+            send(1331, native_adventure::encode_noti1331_overview(ov, 0u), 0);
+            return true;
+        }
+        case 1984: {
+            const auto cid = native_adventure::decode_cmd1984_main_challenge(payload);
+            const std::uint32_t val = cid.value_or(0u);
+            auto rec = store_.load_adventure_profile(account);
+            rec.main_challenge_id = val;
+            store_.save_adventure_profile(account, rec);
+            send(1984, native_adventure::encode_ack1984_main_challenge(val), 1);
+            return true;
+        }
+        case 1719: {
+            if (payload.size() > native_adventure::kSquadSaveBlobSize) {
+                send(1719, native_adventure::encode_refusal_u16(1u), 1);
+                return true;
+            }
+            auto rec = store_.load_adventure_profile(account);
+            rec.squad_blob_hex = native_adventure::detail::hex_encode(payload);
+            store_.save_adventure_profile(account, rec);
+            send(1719, native_guild::ack_ok(), 1);
+            send(1880, {}, 0);
+            send(1881, {}, 0);
+            return true;
+        }
+        case 1811: {
+            send(1811, native_guild::ack_ok(), 1);
+            send(1880, {}, 0);
+            send(1881, {}, 0);
+            return true;
+        }
+        case 782: {
+            send(782, native_guild::ack_ok(), 1);
+            return true;
+        }
+        case 783: {
+            if (payload.size() >= 11 && payload[0] == 0) {
+                auto rec = store_.load_adventure_profile(account);
+                rec.weekly_config_hex = native_adventure::detail::hex_encode(payload.subspan(1, 10));
+                store_.save_adventure_profile(account, rec);
+            }
+            send(783, native_guild::ack_ok(), 1);
+            return true;
+        }
+        case 2139: {
+            send(2139, native_adventure::encode_ack2139_ok(), 1);
+            return true;
+        }
+        case 1721: case 1876: {
+            send(id, native_guild::ack_ok(), 1);
+            return true;
+        }
+        case 1726: {
+            send(1726, native_adventure::encode_ack1726(1u, 0u), 1);
+            return true;
+        }
+        case 1875: {
+            send(1875, native_adventure::encode_ack1875(), 1);
             return true;
         }
         case 375: {
             const auto actor = payload.size() >= 2
                 ? static_cast<std::uint16_t>(static_cast<unsigned>(payload[0]) | (static_cast<unsigned>(payload[1]) << 8))
                 : static_cast<std::uint16_t>(role_id);
-            const auto prof = store_.load_character_profile(account, role_id);
-            send(375, native_misc::encode_explorer_club_info_ack(actor, prof.level), 1);
-            return true;
-        }
-        case 1406: case 1876: {
-            send(id, native_guild::ack_ok(), 1);
+            const auto adv = store_.load_adventure_profile(account);
+            send(375, native_misc::encode_explorer_club_info_ack(actor, static_cast<byte>(std::min<std::uint32_t>(255u, adv.club_level))), 1);
             return true;
         }
         case 96: {
@@ -3112,6 +3989,145 @@ public:
             }
             record("entry_complete124_candidate_sent",R"("explicit_control":true,"visual_acceptance":false)");return true;
         }catch(...){fault();throw;}
+    }
+    struct LiveGmSyncResult {
+        bool ok{};
+        std::int64_t role_id{};
+        std::vector<std::string> pushed;
+        std::string note;
+    };
+    LiveGmSyncResult apply_live_gm_sync(std::string_view scope) {
+        try {
+            LiveGmSyncResult res{};
+            if (closed_ || !scenario_.full_systems_enabled || !authenticated() ||
+                !entry_sent_ || !entry_complete_sent_ || !selected_) {
+                res.note = "session_not_in_world";
+                return res;
+            }
+            const auto account = verified_account();
+            const auto role_id = owned_selected();
+            res.role_id = role_id;
+            const auto prof = store_.load_character_profile(account, role_id);
+            const auto trees = store_.load_skill_trees(account, role_id, prof.level);
+            const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const auto buffs = store_.load_buffs(account, role_id, now_unix);
+            const auto guild = store_.load_character_guild(account, role_id);
+            const auto gcontents = guild ? store_.load_guild_contents(guild->id) : std::vector<dfo::Store::GuildContentRecord>{};
+            const auto worn = store_.equipment(account, role_id);
+            const auto fb = native_fame::calculate(
+                prof.level, worn, {}, trees[prof.active_skill_tree].skills.size(),
+                buffs.size(), guild.has_value(), gcontents.size());
+            const auto eff_fame = std::max(prof.fame, fb.total());
+            const bool is_all = (scope.empty() || scope == "all");
+
+            if (is_all || scope == "items") {
+                emit_avatar_bag(account, role_id);
+                res.pushed.push_back("noti13_avatar_bag");
+                emit_inventory_refresh(account, role_id);
+                res.pushed.push_back("noti13_bag");
+                send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+                res.pushed.push_back("noti14_gold");
+                try {
+                    const auto wf = worn_updates(worn);
+                    for (const auto& f : wf) emit_(f);
+                    if (!wf.empty()) res.pushed.push_back("noti14_worn");
+                } catch (...) {}
+            }
+            if (is_all || scope == "profile") {
+                send(37, native_dungeon::encode_experience_noti37(
+                    prof.level, prof.exp, trees[0].sp, trees[1].sp, trees[0].tp, trees[1].tp), 0);
+                res.pushed.push_back("noti37_level_exp_sp");
+                if (!is_all) {
+                    send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+                    res.pushed.push_back("noti14_gold");
+                }
+                send(53, native_shop::encode_noti53_cera_balance(prof.cera, true, 0u), 0);
+                res.pushed.push_back("noti53_cera");
+                send(413, native_shop::encode_noti413_mileage_balance(prof.mileage, 0u), 0);
+                res.pushed.push_back("noti413_mileage");
+                send(36, native_dungeon::encode_fatigue_noti36(prof.fatigue_used, prof.fatigue_max, prof.fatigue_used), 0);
+                res.pushed.push_back("noti36_fatigue");
+                const auto base = build_character_base_stats(account, role_id, prof.level);
+                send(2, full_actor_addition(role_id, prof.exp, base, eff_fame), 0);
+                res.pushed.push_back("noti2_stats");
+                send(19, encode_skill_trees(prof.level, trees), 0);
+                res.pushed.push_back("noti19_skills");
+                if (role_id > 0 && role_id < 65535) {
+                    send(2257, native_fame::encode_fame_update(
+                        static_cast<std::uint16_t>(role_id), eff_fame, eff_fame), 0);
+                    res.pushed.push_back("noti2257_fame");
+                }
+                send_quest_lists(account, role_id);
+                res.pushed.push_back("noti342_21_quests");
+                res.note = "点券与转职外观若未立即刷新，返回选角重进即生效";
+            } else if (scope == "stats") {
+                const auto base = build_character_base_stats(account, role_id, prof.level);
+                send(2, full_actor_addition(role_id, prof.exp, base, eff_fame), 0);
+                res.pushed.push_back("noti2_stats");
+                if (role_id > 0 && role_id < 65535) {
+                    send(2257, native_fame::encode_fame_update(
+                        static_cast<std::uint16_t>(role_id), eff_fame, eff_fame), 0);
+                    res.pushed.push_back("noti2257_fame");
+                }
+            }
+            if (is_all || scope == "quests") {
+                if (!is_all) {
+                    send_quest_lists(account, role_id);
+                    send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
+                    send(37, native_dungeon::encode_experience_noti37(
+                        prof.level, prof.exp, trees[0].sp, trees[1].sp, trees[0].tp, trees[1].tp), 0);
+                }
+                send_quest_triggers_291(account, role_id);
+                res.pushed.push_back("noti342_21_291_quests");
+            }
+            if (is_all || scope == "adventure") {
+                emit_adventure_sync(account, role_id);
+                res.pushed.push_back("noti1331_1337_adventure");
+            }
+            if (scope == "position") {
+                if (dungeon_run_) {
+                    res.note = "角色正在副本中，回城后生效";
+                } else if (const auto saved = store_.native_position(account, role_id)) {
+                    const auto role = store_.role(account, role_id);
+                    if (role && role->id > 0 && role->id < 65535) {
+                        const auto dest_town = static_cast<std::uint32_t>(saved->town);
+                        const auto dest_area = static_cast<std::uint32_t>(saved->area);
+                        const auto pt = native_world::clamp_to_area(
+                            dest_town, dest_area,
+                            static_cast<std::uint16_t>(std::max(0, saved->x)),
+                            static_cast<std::uint16_t>(std::max(0, saved->y)));
+                        position_ = saved;
+                        native_entry::State st{role->name, static_cast<std::uint16_t>(role->id), 0,
+                                               dest_town, dest_area, pt.x, pt.y, prof.level,
+                                               static_cast<byte>(scenario_.channel_id)};
+                        st.job = prof.job;
+                        st.grow_type = prof.grow_type;
+                        st.fame = eff_fame;
+                        st.gold = prof.gold;
+                        st.cash = prof.cera;
+                        send(23, native_entry::user_area(st), 0);
+                        send(24, native_entry::town_entry(st), 0);
+                        res.pushed.push_back("noti23_24_teleport");
+                    }
+                }
+            }
+            std::string pkt_json = "[";
+            for (std::size_t i = 0; i < res.pushed.size(); ++i) {
+                if (i) pkt_json += ',';
+                pkt_json += quoted(res.pushed[i]);
+            }
+            pkt_json += ']';
+            record("gm_live_sync_pushed",
+                   "\"character_id\":" + std::to_string(role_id) +
+                   ",\"scope\":" + quoted(scope.empty() ? "all" : scope) +
+                   ",\"packets\":" + pkt_json);
+            res.ok = true;
+            return res;
+        } catch (...) {
+            fault();
+            throw;
+        }
     }
     void close() noexcept {closed_=true;}
     struct PendingRoom { std::int64_t role,revision; };

@@ -601,8 +601,8 @@ int main() {
             const auto n99 = find_pkt_plain(seed, sent, 0, 0, 99);
             require(n99.size() >= 2 && n99[0] == 0 && n99[1] == 0, "NOTI 99 zero unread");
             const auto n1363 = find_pkt_plain(seed, sent, 0, 0, 1363);
-            require(n1363.size() >= 13 && gr::detail::u32le(std::span<const byte>(n1363).subspan(0, 4)) == 6u &&
-                    std::string(reinterpret_cast<const char*>(n1363.data() + 4), 6) == "DFO115", "NOTI 1363 club name");
+            require(n1363.size() >= 7 && gr::detail::u32le(std::span<const byte>(n1363).subspan(0, 4)) == 0u,
+                    "NOTI 1363 fresh account empty club name");
         }
 
         // Verify Exit dialog (CMD 2285 in-world)
@@ -649,9 +649,9 @@ int main() {
             require(a1395_0[0] == 1 && a1395_0[5] == 1, "ACK 1395 mode 0 ok/server");
             require(gr::detail::u32le(std::span<const byte>(a1395_0).subspan(6, 4)) == static_cast<std::uint32_t>(acc), "ACK 1395 mode 0 account");
             require(gr::detail::u16le(std::span<const byte>(a1395_0).subspan(10, 2)) == static_cast<std::uint16_t>(role_id), "ACK 1395 mode 0 actor");
-            require(gr::detail::u32le(std::span<const byte>(a1395_0).subspan(20, 4)) == 16u, "ACK 1395 mode 0 blob len");
-            require(gr::detail::u32le(std::span<const byte>(a1395_0).subspan(40, 4)) == 6u, "ACK 1395 mode 0 name len");
-            require(std::string(reinterpret_cast<const char*>(a1395_0.data() + 44), 6) == "DFO115", "ACK 1395 mode 0 club name");
+            require(gr::detail::u32le(std::span<const byte>(a1395_0).subspan(20, 4)) == dfo115::native_adventure::kAdventurerInfoBlobSize, "ACK 1395 mode 0 blob len");
+            const std::size_t name_off = 24u + dfo115::native_adventure::kAdventurerInfoBlobSize;
+            require(gr::detail::u32le(std::span<const byte>(a1395_0).subspan(name_off, 4)) == 0u, "ACK 1395 mode 0 fresh account empty name len");
         }
 
         // Verify CMD 1565 sub-query

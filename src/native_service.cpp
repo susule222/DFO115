@@ -24,6 +24,8 @@ unsigned short configured_dir_port=31155;
 unsigned short configured_game_port=31156;
 std::filesystem::path custom_stop_flag;
 std::filesystem::path custom_ready_file;
+std::filesystem::path custom_gm_cmd_file;
+std::filesystem::path custom_gm_ack_file;
 unsigned short directory_port(){return local_loopback_mode?configured_dir_port:(prologue_mode?31165:31155);}
 unsigned short game_port(){return local_loopback_mode?configured_game_port:(prologue_mode?31166:31156);}
 BOOL WINAPI control(DWORD type){if(type==CTRL_C_EVENT||type==CTRL_BREAK_EVENT||type==CTRL_CLOSE_EVENT){stopped=true;return TRUE;}return FALSE;}
@@ -97,6 +99,99 @@ void ready(bool running){
  auto temp=dest;temp+=L".tmp";
  {std::ofstream f(temp);f.exceptions(std::ios::failbit|std::ios::badbit);f<<"{\"pid\":"<<GetCurrentProcessId()<<",\"running\":"<<(running?"true":"false")<<",\"directory_port\":"<<directory_port()<<",\"game_port\":"<<game_port()<<'}';f.close();}
  if(!MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))throw std::runtime_error("ready receipt replace failed");
+}
+std::string json_escape(std::string_view s){
+ std::string out;out.reserve(s.size()+8);
+ for(unsigned char c:s){
+  if(c=='"'||c=='\\'){out.push_back('\\');out.push_back(static_cast<char>(c));}
+  else if(c=='\n')out+="\\n";
+  else if(c=='\r')out+="\\r";
+  else if(c=='\t')out+="\\t";
+  else if(c>=0x20)out.push_back(static_cast<char>(c));
+ }
+ return out;
+}
+void write_gm_ack(std::uint64_t seq,bool ok,bool online,std::int64_t active_role,std::string_view scope,
+                  std::string_view reason,const std::vector<std::string>& packets,std::string_view note){
+ auto temp=custom_gm_ack_file;temp+=L".tmp";
+ {
+  std::ofstream f(temp,std::ios::binary|std::ios::trunc);
+  f.exceptions(std::ios::failbit|std::ios::badbit);
+  f<<"{\"seq\":"<<seq
+   <<",\"ok\":"<<(ok?"true":"false")
+   <<",\"online\":"<<(online?"true":"false")
+   <<",\"active_role\":"<<active_role
+   <<",\"scope\":\""<<json_escape(scope)<<"\""
+   <<",\"reason\":\""<<json_escape(reason)<<"\""
+   <<",\"packets\":[";
+  for(std::size_t i=0;i<packets.size();++i){if(i)f<<',';f<<'"'<<json_escape(packets[i])<<'"';}
+  f<<"],\"note\":\""<<json_escape(note)<<"\"}";
+  f.close();
+ }
+ MoveFileExW(temp.c_str(),custom_gm_ack_file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+}
+std::optional<std::int64_t> parse_json_i64(std::string_view text,std::string_view key){
+ const auto pos=text.find(key);if(pos==std::string_view::npos)return std::nullopt;
+ auto i=pos+key.size();
+ while(i<text.size()&&(text[i]==' '||text[i]=='\t'||text[i]==':'))++i;
+ bool neg=false;if(i<text.size()&&text[i]=='-'){neg=true;++i;}
+ std::size_t start=i;while(i<text.size()&&text[i]>='0'&&text[i]<='9')++i;
+ if(i==start)return std::nullopt;
+ try{auto v=std::stoll(std::string(text.substr(start,i-start)));return neg?-v:v;}catch(...){return std::nullopt;}
+}
+std::string parse_json_str(std::string_view text,std::string_view key){
+ const auto pos=text.find(key);if(pos==std::string_view::npos)return {};
+ auto i=pos+key.size();
+ while(i<text.size()&&(text[i]==' '||text[i]=='\t'||text[i]==':'))++i;
+ if(i>=text.size()||text[i]!='"')return {};
+ ++i;const auto start=i;
+ while(i<text.size()&&text[i]!='"')++i;
+ if(i>=text.size())return {};
+ return std::string(text.substr(start,i-start));
+}
+template<class RecordFn>
+void poll_local_gm_sync(dfo115::native_session::NativeSession* session,RecordFn& record){
+ if(!local_loopback_mode||custom_gm_cmd_file.empty())return;
+ std::error_code ec;
+ if(!std::filesystem::is_regular_file(custom_gm_cmd_file,ec))return;
+ std::string body;
+ {
+  std::ifstream in(custom_gm_cmd_file,std::ios::binary|std::ios::ate);
+  if(!in)return;
+  const auto sz=in.tellg();
+  if(sz<=0||sz>4096){std::filesystem::remove(custom_gm_cmd_file,ec);return;}
+  body.resize(static_cast<std::size_t>(sz));
+  in.seekg(0);
+  if(!in.read(body.data(),static_cast<std::streamsize>(body.size())))return;
+ }
+ std::filesystem::remove(custom_gm_cmd_file,ec);
+ const auto seq_opt=parse_json_i64(body,"\"seq\"");
+ const auto role_opt=parse_json_i64(body,"\"role\"");
+ auto scope=parse_json_str(body,"\"scope\"");
+ if(scope.empty())scope="all";
+ for(char c:scope){if(!((c>='a'&&c<='z')||c=='_')){scope="all";break;}}
+ const auto seq=static_cast<std::uint64_t>(seq_opt&&*seq_opt>0?*seq_opt:0);
+ const auto want_role=role_opt?*role_opt:0;
+ if(!session||!session->authenticated()||!session->entry_complete_sent()||!session->selected_role()){
+  write_gm_ack(seq,true,false,0,scope,"no_active_session",{},"");
+  return;
+ }
+ const auto active_role=*session->selected_role();
+ if(want_role>0&&active_role!=want_role){
+  write_gm_ack(seq,true,false,active_role,scope,"different_role_online",{},"");
+  return;
+ }
+ try{
+  const auto res=session->apply_live_gm_sync(scope);
+  if(!res.ok){
+   write_gm_ack(seq,true,false,active_role,scope,res.note,{},"");
+   return;
+  }
+  write_gm_ack(seq,true,true,res.role_id,scope,"ok",res.pushed,res.note);
+ }catch(const std::exception& ex){
+  record("{\"event\":\"gm_live_sync_error\",\"reason\":\""+json_escape(ex.what())+"\"}");
+  write_gm_ack(seq,false,false,active_role,scope,"sync_error",{},ex.what());
+ }
 }
 Bytes read_file(const std::filesystem::path& path){std::ifstream f(path,std::ios::binary|std::ios::ate);if(!f||f.tellg()<=0||f.tellg()>65536)throw std::runtime_error("bounded fixture missing");Bytes b(static_cast<std::size_t>(f.tellg()));f.seekg(0);if(!f.read(reinterpret_cast<char*>(b.data()),static_cast<std::streamsize>(b.size())))throw std::runtime_error("fixture read failed");return b;}
 struct ChannelInfo {
@@ -212,7 +307,12 @@ int wmain(int argc,wchar_t** argv){
    const auto dir=journal.parent_path();if(!dir.empty())std::filesystem::create_directories(dir);
    custom_stop_flag=dir/L"stop-local-native.flag";
    custom_ready_file=dir/L"native-local-ready.json";
-   if(std::filesystem::exists(custom_stop_flag))std::filesystem::remove(custom_stop_flag);
+   custom_gm_cmd_file=dir/L"gm-live-cmd.json";
+   custom_gm_ack_file=dir/L"gm-live-ack.json";
+   std::error_code ec;
+   if(std::filesystem::exists(custom_stop_flag,ec))std::filesystem::remove(custom_stop_flag,ec);
+   if(std::filesystem::exists(custom_gm_cmd_file,ec))std::filesystem::remove(custom_gm_cmd_file,ec);
+   if(std::filesystem::exists(custom_gm_ack_file,ec))std::filesystem::remove(custom_gm_ack_file,ec);
   }else{
    offline_guard();
    db=replay_mode?L"C:\\dfo-evidence\\prologue-replay.sqlite":prologue_observe?L"C:\\dfo-evidence\\prologue-lab.sqlite":L"C:\\dfo-evidence\\native-lab.sqlite";
@@ -258,6 +358,27 @@ int wmain(int argc,wchar_t** argv){
    }else{
     std::cout<<"[NATIVE] {\"event\":\"item_catalog_missing\"}"<<std::endl;
    }
+   auto scatalog=std::make_shared<dfo115::native_shop::Catalog>();
+   auto resolve_native=[&](const wchar_t* name){
+    auto p=db.parent_path()/name;
+    if(!std::filesystem::is_regular_file(p))p=std::filesystem::path(L"runtime/native")/name;
+    return p;
+   };
+   const bool cash_ok=scatalog->load_cashshop(resolve_native(L"cashshop_115us.tsv"));
+   const bool npc_ok=scatalog->load_npcshops(resolve_native(L"npcshops_115us.tsv"));
+   const bool bst_ok=scatalog->load_boosters(resolve_native(L"boosters_115us.tsv"));
+   if(cash_ok||npc_ok||bst_ok){
+    scenario.shop_catalog=scatalog;
+    std::cout<<"[NATIVE] {\"event\":\"shop_catalog_loaded\",\"cash\":"<<scatalog->cash_count()<<",\"npc\":"<<scatalog->npc_count()<<",\"boosters\":"<<scatalog->booster_count()<<"}"<<std::endl;
+   }else{
+    std::cout<<"[NATIVE] {\"event\":\"shop_catalog_missing\"}"<<std::endl;
+   }
+   auto acatalog=std::make_shared<dfo115::native_adventure::Catalog>();
+   const bool adv_lv=acatalog->load_levels(resolve_native(L"adventure_levels_115us.tsv"));
+   const bool adv_sh=acatalog->load_shop(resolve_native(L"adventure_shop_115us.tsv"));
+   const bool adv_ac=acatalog->load_achievements(resolve_native(L"adventure_achievements_115us.tsv"));
+   scenario.adventure_catalog=acatalog;
+   std::cout<<"[NATIVE] {\"event\":\"adventure_catalog_loaded\",\"levels\":"<<acatalog->level_count()<<",\"shop\":"<<acatalog->shop_count()<<",\"achievements\":"<<acatalog->achievement_count()<<",\"from_tsv\":"<<((adv_lv||adv_sh||adv_ac)?"true":"false")<<"}"<<std::endl;
   }
   const auto channels=parse_channels(script,game_port());
   const auto dir_bytes=directory(channels);
@@ -282,7 +403,8 @@ int wmain(int argc,wchar_t** argv){
   });
   while(!stop()){
    try{
-    const auto ready_idx=poll_listeners(game_listeners,100);
+    poll_local_gm_sync(nullptr,record);
+    const auto ready_idx=poll_listeners(game_listeners,local_loopback_mode?50:100);
     if(!ready_idx)continue;
     const auto& chosen=game_listeners[*ready_idx];
     const Socket socket(accept_local(*chosen.socket));++session_id;auto seed=dfo115::game_preface::new_seed();
@@ -294,11 +416,12 @@ int wmain(int argc,wchar_t** argv){
     dfo115::game_request::Parser parser(65536,65536);const auto auth_deadline=Clock::now()+15s;auto last=Clock::now();
     ReplayRoomCheck room_check(session_id.load());
     while(!stop()&&!session.closed()){
+     if(local_loopback_mode)poll_local_gm_sync(&session,record);
      if(replay_mode)room_check.poll(session);
      if((!session.authenticated()&&Clock::now()>auth_deadline)||Clock::now()-last>10min){record(R"({"event":"connection_timeout"})");break;}
      if(!prologue_observe&&session.entry_sent()&&!session.entry_complete_sent()&&consume_entry_control(session_id.load(),*session.selected_role()))session.complete_entry();
      if(poll_listeners(game_listeners,0)){record(R"({"event":"session_preempted_by_reconnect"})");break;}
-     if(!readable(socket))continue;
+     if(!readable(socket,local_loopback_mode?50:200))continue;
      std::array<unsigned char,4096> b{};const auto n=recv(socket,reinterpret_cast<char*>(b.data()),static_cast<int>(b.size()),0);if(n<=0){parser.finish();break;}last=Clock::now();
      for(const auto& frame:parser.feed(std::span<const unsigned char>(b).first(static_cast<std::size_t>(n)))){
       if(!session.receive(frame))break;

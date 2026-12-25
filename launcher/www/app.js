@@ -329,6 +329,18 @@
     return hostEntry?.path || "";
   }
 
+  function gmFeedback(baseMsg, liveSync) {
+    if (liveSync?.pushed) {
+      toast(`${baseMsg} · 已实时生效${liveSync.note ? `（${liveSync.note}）` : ""}`, "ok");
+    } else if (liveSync?.attempted && liveSync.message) {
+      toast(`${baseMsg}（${liveSync.message}）`, "info");
+    } else if (liveSync?.message) {
+      toast(`${baseMsg}（${liveSync.message}）`, "info");
+    } else {
+      toast(baseMsg, "ok");
+    }
+  }
+
   function updateGmDbSyncBanner() {
     const banner = document.getElementById("gmDbMismatchBanner");
     const text = document.getElementById("gmDbMismatchText");
@@ -661,7 +673,7 @@
         state.gm = r.snapshot;
         await resolveMissingItemNames(r.snapshot);
         renderGm(r.snapshot);
-        toast(`槽位 #${s} 已更新`, "ok");
+        gmFeedback(`槽位 #${s} 已更新`, r.liveSync);
       } catch (e) { toast(e.message, "error"); }
     });
     document.getElementById("btnInspEquip")?.addEventListener("click", async () => {
@@ -669,7 +681,7 @@
         const r = await rpc("gm.toggleCoat10400", { dbPath: state.activeDbPath, roleId: state.activeRoleId, bagSlot: s, equip: true });
         state.gm = r.snapshot;
         renderGm(r.snapshot);
-        toast("已穿戴 10400 上衣至装备槽 14", "ok");
+        gmFeedback("已穿戴 10400 上衣至装备槽 14", r.liveSync);
       } catch (e) { toast(e.message, "error"); }
     });
     document.getElementById("btnInspDel")?.addEventListener("click", async () => {
@@ -678,7 +690,7 @@
         state.gm = r.snapshot;
         state.selectedSlot = null;
         renderGm(r.snapshot);
-        toast(`已移除槽位 #${s} 物品`, "ok");
+        gmFeedback(`已移除槽位 #${s} 物品`, r.liveSync);
       } catch (e) { toast(e.message, "error"); }
     });
   }
@@ -890,6 +902,13 @@
     renderGmAccounts();
   });
   document.getElementById("btnGmRefresh").addEventListener("click", refreshGm);
+  document.getElementById("btnGmLiveSync")?.addEventListener("click", async () => {
+    try {
+      const r = await rpc("gm.liveSync", { dbPath: state.activeDbPath, roleId: state.activeRoleId, scope: "all" });
+      if (r.snapshot) { state.gm = r.snapshot; renderGm(r.snapshot); }
+      gmFeedback("在线同步完成", r.liveSync);
+    } catch (e) { toast(e.message, "error"); }
+  });
   document.getElementById("btnGmBrowseDb").addEventListener("click", async () => {
     const r = await rpc("dialog.pickFile", { title: "选择 115US SQLite 数据库", filter: "SQLite (*.sqlite;*.db)|*.sqlite;*.db|所有文件 (*.*)|*.*" });
     if (r.path) { state.activeDbPath = r.path; await saveConfigPartial((c) => { c.activeDbPath = r.path; }); refreshGm(); }
@@ -930,7 +949,7 @@
         const r = await rpc("gm.toggleCoat10400", { dbPath: state.activeDbPath, roleId: state.activeRoleId, bagSlot, equip: false });
         state.gm = r.snapshot;
         renderGm(r.snapshot);
-        toast(`已卸下至背包槽 #${bagSlot}`, "ok");
+        gmFeedback(`已卸下至背包槽 #${bagSlot}`, r.liveSync);
       } catch (err) { toast(err.message, "error"); }
     }
   });
@@ -985,7 +1004,7 @@
       });
       state.gm = r.snapshot;
       renderGm(r.snapshot);
-      toast("角色坐标传送已保存", "ok");
+      gmFeedback("角色坐标传送已保存", r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
   document.getElementById("gmProfJob").addEventListener("change", (e) => {
@@ -1040,7 +1059,7 @@
       });
       state.gm = r.snapshot;
       renderGm(r.snapshot);
-      toast("角色等级、转职与货币已保存", "ok");
+      gmFeedback("角色等级、转职与货币已保存", r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
 
@@ -1101,7 +1120,7 @@
       const r = await rpc("gm.updateStats", { dbPath: state.activeDbPath, roleId: state.activeRoleId, stats, syncVitals: true });
       state.gm = r.snapshot;
       renderGm(r.snapshot);
-      toast("角色属性与 HP/MP 已保存", "ok");
+      gmFeedback("角色属性与 HP/MP 已保存", r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
 
@@ -1118,7 +1137,7 @@
       });
       state.gm = r.snapshot;
       renderGm(r.snapshot);
-      toast("HP / MP 已保存", "ok");
+      gmFeedback("HP / MP 已保存", r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
 
@@ -1131,7 +1150,7 @@
       });
       state.gm = r.snapshot;
       renderGm(r.snapshot);
-      toast(`任务 #${qid} 已${status === "completed" ? "完成" : status === "active" ? "接取" : "重置"}`, "ok");
+      gmFeedback(`任务 #${qid} 已${status === "completed" ? "完成" : status === "active" ? "接取" : "重置"}`, r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   }
   document.getElementById("gmQuestsTbody").addEventListener("click", (e) => {
@@ -1159,7 +1178,7 @@
       const grantRewards = document.getElementById("gmQuestGrantRewards").checked;
       const r = await rpc("gm.completeAllQuests", { dbPath: state.activeDbPath, roleId: state.activeRoleId, includeCatalog: false, grantRewards });
       state.gm = r.snapshot; renderGm(r.snapshot);
-      toast(`已完成 ${r.completedCount} 个进行中任务`, "ok");
+      gmFeedback(`已完成 ${r.completedCount} 个进行中任务`, r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
   document.getElementById("btnGmFinishAllQuests").addEventListener("click", async () => {
@@ -1167,7 +1186,7 @@
       const grantRewards = document.getElementById("gmQuestGrantRewards").checked;
       const r = await rpc("gm.completeAllQuests", { dbPath: state.activeDbPath, roleId: state.activeRoleId, includeCatalog: true, grantRewards });
       state.gm = r.snapshot; renderGm(r.snapshot);
-      toast(`已一键完成全部主线任务（${r.completedCount} 项）`, "ok");
+      gmFeedback(`已一键完成全部主线任务（${r.completedCount} 项）`, r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
   document.getElementById("btnGmSkipAllTut").addEventListener("click", async () => {
@@ -1495,7 +1514,7 @@
       state.bagTab = isConsumable ? "consumable" : "equip";
       document.querySelectorAll(".bag-tab").forEach((t) => t.classList.toggle("active", t.dataset.bag === state.bagTab));
       renderGm(r.snapshot);
-      toast(`已发放「${itemName(tplId)}」至背包槽 #${r.assignedSlot}`, "ok");
+      gmFeedback(`已发放「${itemName(tplId)}」至背包槽 #${r.assignedSlot}`, r.liveSync);
     } catch (err) { toast(err.message, "error"); }
   });
 
@@ -1516,7 +1535,7 @@
       state.gm = r.snapshot;
       await resolveMissingItemNames(r.snapshot);
       renderGm(r.snapshot);
-      toast(`已发放 #${tplId} 至槽位 #${r.assignedSlot}`, "ok");
+      gmFeedback(`已发放 #${tplId} 至槽位 #${r.assignedSlot}`, r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
 
@@ -1925,7 +1944,7 @@
         state.gm = r.snapshot;
         await resolveMissingItemNames(r.snapshot);
         renderGm(r.snapshot);
-        toast(`已实时发送「${sendBtn.dataset.sendName}」至槽位 #${r.assignedSlot}`, "ok");
+        gmFeedback(`已实时发送「${sendBtn.dataset.sendName}」至槽位 #${r.assignedSlot}`, r.liveSync);
       } catch (err) { toast(err.message, "error"); }
       return;
     }
@@ -1957,7 +1976,7 @@
       state.gm = r.snapshot;
       await resolveMissingItemNames(r.snapshot);
       renderGm(r.snapshot);
-      toast(`已实时发送 ${sendList.length} 件时装至角色背包槽 ${r.assignedSlots.map((x) => "#" + x).join(", ")}`, "ok");
+      gmFeedback(`已实时发送 ${sendList.length} 件时装至角色背包槽 ${r.assignedSlots.map((x) => "#" + x).join(", ")}`, r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
 

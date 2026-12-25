@@ -116,6 +116,18 @@ public sealed class GmCharacterStats
     public int InventoryLimit { get; set; } = 480000;
 }
 
+public sealed class LiveGmSyncResult
+{
+    public bool Attempted { get; set; }
+    public bool Online { get; set; }
+    public bool Pushed { get; set; }
+    public long ActiveRoleId { get; set; }
+    public string Scope { get; set; } = "";
+    public List<string> Packets { get; set; } = [];
+    public string Note { get; set; } = "";
+    public string Message { get; set; } = "";
+}
+
 public sealed class GmQuestEntry
 {
     public long RoleId { get; set; }

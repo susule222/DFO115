@@ -14,6 +14,8 @@ public sealed class RuntimeService
     private readonly ModManagerService _mods;
     private readonly HttpClient _http;
     private readonly object _lifecycleLock = new();
+    private readonly SemaphoreSlim _gmSyncLock = new(1, 1);
+    private static long _gmSyncSeq = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private Process? _httpCoreProcess;
     private Process? _nativeServiceProcess;
     private Process? _dfoProcess;
@@ -563,6 +565,159 @@ public sealed class RuntimeService
         try { if (File.Exists(stopFlag)) File.Delete(stopFlag); } catch { }
         EmitLog("NATIVE", stopped > 0 ? $"已停止 {stopped} 个原生回环服务实例" : "未发现运行中的原生回环服务");
         return stopped;
+    }
+
+    public async Task<LiveGmSyncResult> SyncLiveGmAsync(string editedDbPath, long roleId, string scope, CancellationToken ct = default)
+    {
+        bool nativeOnline = Process.GetProcessesByName("dfo115_native_service").Length > 0 ||
+                            (IsLoopbackPortOpen(31155) && IsLoopbackPortOpen(31156));
+        if (!nativeOnline)
+        {
+            return new LiveGmSyncResult
+            {
+                Attempted = false,
+                Online = false,
+                Pushed = false,
+                Scope = scope,
+                Message = "原生服务端离线（已保存至存档，启动游戏后生效）"
+            };
+        }
+
+        string liveDb = !string.IsNullOrWhiteSpace(_activeNativeDbPath)
+            ? _activeNativeDbPath
+            : _config.GetHostWorkingDbPath();
+
+        if (string.IsNullOrWhiteSpace(editedDbPath) || string.IsNullOrWhiteSpace(liveDb) ||
+            !string.Equals(Path.GetFullPath(editedDbPath), Path.GetFullPath(liveDb), StringComparison.OrdinalIgnoreCase))
+        {
+            return new LiveGmSyncResult
+            {
+                Attempted = false,
+                Online = false,
+                Pushed = false,
+                Scope = scope,
+                Message = "当前编辑库与在线服务端工作库不一致，未实时推送"
+            };
+        }
+
+        string controlDir = Path.GetDirectoryName(Path.GetFullPath(liveDb))
+            ?? Path.Combine(_config.Current.ServerRootDir, "runtime", "native");
+
+        await _gmSyncLock.WaitAsync(ct);
+        try
+        {
+            var res = await SyncLiveGmViaDirectoryAsync(controlDir, roleId, scope, 1200, ct);
+            if (res.Pushed)
+            {
+                EmitLog("GM-SYNC", $"已实时推送 role=#{res.ActiveRoleId} scope={scope} packets=[{string.Join(",", res.Packets)}]");
+            }
+            return res;
+        }
+        finally
+        {
+            _gmSyncLock.Release();
+        }
+    }
+
+    public static async Task<LiveGmSyncResult> SyncLiveGmViaDirectoryAsync(
+        string controlDir, long roleId, string scope, int timeoutMs = 1200, CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(controlDir);
+        string safeScope = string.IsNullOrWhiteSpace(scope) ? "all" : scope.Trim().ToLowerInvariant();
+        if (safeScope.Any(c => !((c >= 'a' && c <= 'z') || c == '_')))
+            safeScope = "all";
+
+        long seq = Interlocked.Increment(ref _gmSyncSeq);
+        string cmdPath = Path.Combine(controlDir, "gm-live-cmd.json");
+        string cmdTmp = cmdPath + ".tmp";
+        string ackPath = Path.Combine(controlDir, "gm-live-ack.json");
+
+        string payload = JsonSerializer.Serialize(new { seq, role = roleId, scope = safeScope });
+        await File.WriteAllTextAsync(cmdTmp, payload, new UTF8Encoding(false), ct);
+        File.Move(cmdTmp, cmdPath, overwrite: true);
+
+        var deadline = Environment.TickCount64 + Math.Max(100, timeoutMs);
+        while (Environment.TickCount64 < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (File.Exists(ackPath))
+            {
+                try
+                {
+                    string raw;
+                    using (var fs = new FileStream(ackPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        raw = await sr.ReadToEndAsync(ct);
+                    }
+                    using var doc = JsonDocument.Parse(raw);
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("seq", out var seqEl) && seqEl.TryGetInt64(out var ackSeq) && ackSeq == seq)
+                    {
+                        bool ok = root.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+                        bool online = root.TryGetProperty("online", out var onEl) && onEl.GetBoolean();
+                        long activeRole = root.TryGetProperty("active_role", out var arEl) && arEl.TryGetInt64(out var arv) ? arv : 0;
+                        string reason = root.TryGetProperty("reason", out var rsEl) ? rsEl.GetString() ?? "" : "";
+                        string note = root.TryGetProperty("note", out var ntEl) ? ntEl.GetString() ?? "" : "";
+                        var packets = new List<string>();
+                        if (root.TryGetProperty("packets", out var pkEl) && pkEl.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var p in pkEl.EnumerateArray())
+                            {
+                                var s = p.GetString();
+                                if (!string.IsNullOrEmpty(s)) packets.Add(s);
+                            }
+                        }
+
+                        if (ok && online)
+                        {
+                            return new LiveGmSyncResult
+                            {
+                                Attempted = true,
+                                Online = true,
+                                Pushed = true,
+                                ActiveRoleId = activeRole,
+                                Scope = safeScope,
+                                Packets = packets,
+                                Note = note,
+                                Message = "已实时推送到在线角色"
+                            };
+                        }
+
+                        string msg = reason switch
+                        {
+                            "no_active_session" => "已写入存档（暂无在线角色，登录游戏后生效）",
+                            "different_role_online" => $"已写入存档（当前在线为角色 #{activeRole}，非所选角色）",
+                            "session_not_in_world" => "已写入存档（角色尚未进入城镇，进图后生效）",
+                            _ => $"已写入存档（在线同步未执行: {reason}）"
+                        };
+                        return new LiveGmSyncResult
+                        {
+                            Attempted = true,
+                            Online = false,
+                            Pushed = false,
+                            ActiveRoleId = activeRole,
+                            Scope = safeScope,
+                            Packets = packets,
+                            Note = note,
+                            Message = msg
+                        };
+                    }
+                }
+                catch (IOException) { }
+                catch (JsonException) { }
+            }
+            await Task.Delay(25, ct);
+        }
+
+        return new LiveGmSyncResult
+        {
+            Attempted = true,
+            Online = false,
+            Pushed = false,
+            Scope = safeScope,
+            Message = "已写入存档（未收到在线服回执，如刚升级服务端请重启原生服务）"
+        };
     }
 
     public string StartHttpCore()

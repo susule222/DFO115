@@ -134,7 +134,7 @@ target_compile_options(dfo115_ngs_stub PRIVATE /W4 /WX /EHsc /utf-8 /guard:cf)
 target_link_options(dfo115_ngs_stub PRIVATE /guard:cf)
 
 # R57 skill tree & replay vitals selftests + new full systems selftests
-foreach(extra_test IN ITEMS native_skill_tree replay_vitals native_world native_systems)
+foreach(extra_test IN ITEMS native_skill_tree replay_vitals native_world native_systems native_shop native_adventure)
   if(EXISTS "${CMAKE_SOURCE_DIR}/tests/${extra_test}_selftest.cpp")
     add_executable(dfo115_${extra_test}_selftest tests/${extra_test}_selftest.cpp src/store.cpp)
     set_property(TARGET dfo115_${extra_test}_selftest PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

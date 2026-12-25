@@ -325,6 +325,64 @@ public:
         std::uint16_t fatigue_max{156};
         std::uint8_t active_skill_tree{};
         std::int64_t fatigue_reset_day{0};
+        std::uint32_t mileage{10000};
+    };
+    struct ShopLimitRecord {
+        std::uint32_t scope{};
+        std::uint32_t goods_no{};
+        std::uint32_t bought_count{};
+    };
+    struct AvatarItemRecord {
+        std::uint16_t slot{};
+        std::uint32_t template_id{};
+        std::uint32_t option_val{};
+        std::int64_t expire_unix{};
+        std::int64_t revision{};
+    };
+    struct AdventureProfileRecord {
+        std::string club_name{};
+        std::uint32_t created_date{20260101u};
+        std::uint32_t club_level{1u};
+        std::uint64_t club_exp{0u};
+        std::uint64_t growth_capsule_exp{0u};
+        std::uint32_t growth_capsule_claimed{0u};
+        std::array<std::uint32_t, 5> shop_points{2000u, 0u, 0u, 1000u, 0u};
+        std::array<std::uint32_t, 5> shop_exps{};
+        std::uint32_t honor_rank_id{0u};
+        std::uint16_t emblem_frame{0u};
+        std::uint8_t emblem_type{0u};
+        std::uint32_t main_challenge_id{0u};
+        std::int16_t main_challenge_extra{0};
+        std::uint32_t optimal_clears{0u};
+        std::uint32_t consecutive_days{1u};
+        std::string weekly_config_hex;
+        std::string squad_blob_hex;
+    };
+    struct AdventureShopBuyRecord {
+        std::uint32_t item_id{};
+        std::uint32_t bought_count{};
+    };
+    struct AdventureCollectionSlotRecord {
+        std::uint8_t group_id{};
+        std::uint8_t slot_idx{};
+        std::uint32_t char_id{};
+    };
+    struct AdventureAchievementRecord {
+        std::uint8_t kind{}; // 0=category, 1=objective
+        std::uint32_t id{};
+        std::uint32_t tier{};
+        std::uint32_t value{};
+        std::uint32_t f2{};
+        std::uint32_t f3{};
+        std::uint32_t f4{};
+    };
+    struct AdventureCharSummary {
+        std::int64_t id{};
+        std::string name;
+        std::uint8_t level{1};
+        std::uint8_t job{};
+        std::uint8_t grow_type{};
+        std::uint32_t fame{};
     };
     struct CharacterStats {
         bool enabled{};
@@ -509,6 +567,30 @@ public:
     std::vector<std::uint16_t> load_seen_cinematics(std::int64_t account);
     std::uint32_t load_story_digest_level(std::int64_t account, std::int64_t role);
     void save_story_digest_level(std::int64_t account, std::int64_t role, std::uint32_t level);
+
+    // Cash Shop / Mileage Shop purchase limits and Avatar Inventory (space=1)
+    std::vector<ShopLimitRecord> load_shop_limits(std::int64_t account, std::int64_t role, std::uint32_t scope);
+    std::uint32_t get_shop_limit(std::int64_t account, std::int64_t role, std::uint32_t scope, std::uint32_t goods_no);
+    std::uint32_t increment_shop_limit(std::int64_t account, std::int64_t role, std::uint32_t scope, std::uint32_t goods_no, std::uint32_t delta);
+
+    std::vector<AvatarItemRecord> load_avatar_inventory(std::int64_t account, std::int64_t role);
+    AvatarItemRecord add_avatar_item(std::int64_t account, std::int64_t role, std::uint32_t template_id,
+                                     std::uint32_t option_val = 0, std::int64_t expire_unix = 0);
+    bool delete_avatar_item(std::int64_t account, std::int64_t role, std::uint16_t slot);
+    AvatarItemRecord move_avatar_item(std::int64_t account, std::int64_t role, std::uint16_t src_slot, std::uint16_t dst_slot);
+
+    // Account-level Explorer Club / Adventure Club persistence
+    AdventureProfileRecord load_adventure_profile(std::int64_t account);
+    void save_adventure_profile(std::int64_t account, const AdventureProfileRecord& rec);
+    bool adventure_club_name_exists(std::string_view name, std::int64_t exclude_account = 0);
+    std::vector<AdventureShopBuyRecord> load_adventure_shop_buys(std::int64_t account);
+    std::uint32_t increment_adventure_shop_buy(std::int64_t account, std::uint32_t item_id, std::uint32_t delta);
+    std::vector<AdventureCollectionSlotRecord> load_adventure_collection(std::int64_t account);
+    void upsert_adventure_collection_slot(std::int64_t account, std::uint8_t group_id, std::uint8_t slot_idx, std::uint32_t char_id);
+    void clear_adventure_collection_slot(std::int64_t account, std::uint8_t slot_idx);
+    std::vector<AdventureAchievementRecord> load_adventure_achievements(std::int64_t account);
+    void upsert_adventure_achievement(std::int64_t account, const AdventureAchievementRecord& rec);
+    std::vector<AdventureCharSummary> load_account_char_summaries(std::int64_t account);
 
     ReplaySlots replay_slots(std::int64_t account,std::int64_t role);
     std::optional<ReplayBar> move_replay_skill(std::int64_t account,std::int64_t role,

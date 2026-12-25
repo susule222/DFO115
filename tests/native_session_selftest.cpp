@@ -1900,6 +1900,118 @@ int wmain(int argc,wchar_t** argv){try{
         }
         std::filesystem::remove(m_db);
     }
+    { // Live GM sync: external Store writes pushed in-world via apply_live_gm_sync without relog.
+        const auto gm_db = path.parent_path() / (path.stem().wstring() + L"-livegm.sqlite");
+        std::filesystem::remove(gm_db);
+        {
+            dfo::Store db(gm_db);
+            db.enable_native_state();
+            const auto gm_acc = db.register_account("livegm", "local-Test-password9");
+            const auto gm_role = db.create_role(gm_acc, "LiveGmSlayer");
+            auto sc = scenario();
+            sc.full_systems_enabled = true;
+            Captured c;
+            ns::NativeSession s(db, seed, sink(c), log(c), sc);
+            authenticate(s, seed, "livegm", "local-Test-password9");
+            require(s.receive(request(seed, 4, 2, select_slot(0))) && s.complete_entry(), "livegm select+entry");
+
+            auto find_last_plain = [&](std::size_t from, std::uint16_t want_id) -> std::optional<Bytes> {
+                for (std::size_t i = c.emitted.size(); i > from; --i) {
+                    if (packet_id(c.emitted[i - 1]) == want_id) return server_plain(seed, c.emitted[i - 1]);
+                }
+                return std::nullopt;
+            };
+            auto has_noti = [&](std::size_t from, std::uint16_t want_id) -> bool {
+                for (std::size_t i = from; i < c.emitted.size(); ++i) {
+                    if (packet_id(c.emitted[i]) == want_id && c.emitted[i][0] == 0) return true;
+                }
+                return false;
+            };
+
+            // Initial entry emits NOTI 14 gold update
+            require(has_noti(0, 14), "entry systems sync emits NOTI 14 gold");
+
+            // External Store edits while session is active in town
+            {
+                dfo::Store ext(gm_db);
+                ext.enable_native_state();
+                auto prof = ext.load_character_profile(gm_acc, gm_role);
+                prof.level = 50;
+                prof.exp = 1234567;
+                prof.gold = 9999999;
+                prof.cera = 100000;
+                prof.fame = 42000;
+                prof.fatigue_used = 5;
+                prof.fatigue_max = 156;
+                ext.save_character_profile(gm_acc, gm_role, prof);
+                ext.put_native_inventory(gm_acc, gm_role, 65, 1000, 99, 0);
+                dfo::Store::CharacterStats cs{};
+                cs.enabled = true;
+                cs.hp_max = 99999;
+                cs.mp_max = 88888;
+                cs.str = 5000;
+                ext.save_character_stats(gm_acc, gm_role, cs);
+                ext.complete_quest(gm_acc, gm_role, 3145);
+                ext.save_native_position(gm_acc, gm_role, 38, 0, 800, 220);
+            }
+
+            // 1. profile sync
+            auto mark = c.emitted.size();
+            auto r_prof = s.apply_live_gm_sync("profile");
+            require(r_prof.ok && r_prof.role_id == gm_role, "livegm profile ok");
+            const auto n37 = find_last_plain(mark, 37);
+            require(n37 && (*n37)[0] == 50, "livegm NOTI 37 level=50");
+            const auto n14 = find_last_plain(mark, 14);
+            require(n14 && n14->size() >= 13 && gr::detail::u32le(std::span(*n14).subspan(9, 4)) == 9999999u,
+                    "livegm NOTI 14 gold=9999999");
+            require(has_noti(mark, 36) && has_noti(mark, 2) && has_noti(mark, 19) &&
+                    has_noti(mark, 2257) && has_noti(mark, 342) && has_noti(mark, 21),
+                    "livegm profile emits 36/2/19/2257/342/21");
+
+            // 2. items sync
+            mark = c.emitted.size();
+            auto r_items = s.apply_live_gm_sync("items");
+            require(r_items.ok && has_noti(mark, 13) && has_noti(mark, 14), "livegm items emits 13+14");
+            const auto n13 = find_last_plain(mark, 13);
+            require(n13 && n13->size() >= 5 + 181 &&
+                    gr::detail::u16le(std::span(*n13).subspan(3, 2)) >= 1 &&
+                    gr::detail::u16le(std::span(*n13).subspan(5, 2)) == 65 &&
+                    gr::detail::u32le(std::span(*n13).subspan(7, 4)) == 1000u &&
+                    gr::detail::u32le(std::span(*n13).subspan(11, 4)) == 99u,
+                    "livegm NOTI 13 contains slot 65 strawberry x99");
+
+            // 3. stats sync
+            mark = c.emitted.size();
+            auto r_stats = s.apply_live_gm_sync("stats");
+            require(r_stats.ok && has_noti(mark, 2) && has_noti(mark, 2257), "livegm stats emits 2+2257");
+            const auto n2 = find_last_plain(mark, 2);
+            require(n2 && n2->size() >= 273 && gr::detail::u32le(std::span(*n2).subspan(269, 4)) == 99999u,
+                    "livegm NOTI 2 mode1 carries custom hp_max=99999");
+
+            // 4. quests sync
+            mark = c.emitted.size();
+            auto r_q = s.apply_live_gm_sync("quests");
+            require(r_q.ok && has_noti(mark, 342) && has_noti(mark, 21) && has_noti(mark, 291),
+                    "livegm quests emits 342+21+291");
+
+            // 5. position sync
+            mark = c.emitted.size();
+            auto r_pos = s.apply_live_gm_sync("position");
+            require(r_pos.ok && has_noti(mark, 23) && has_noti(mark, 24) &&
+                    s.position() && s.position()->x == 800 && s.position()->y == 220,
+                    "livegm position emits 23+24 and updates position");
+
+            // Never resend NOTI 2 mode 0 during live sync
+            for (std::size_t i = 0; i < c.emitted.size(); ++i) {
+                if (packet_id(c.emitted[i]) == 2 && i > 10) {
+                    const auto body = server_plain(seed, c.emitted[i]);
+                    require(!body.empty() && body[0] == 1, "livegm must never resend NOTI 2 mode 0");
+                }
+            }
+            s.close();
+        }
+        std::filesystem::remove(gm_db);
+    }
     for(const auto& event:all_journals){require(event.find("local-Test-password9")==std::string::npos&&event.find("plain_hex")==std::string::npos,"journal credential exclusion");}
     std::cout<<"{\"self_test\":true,\"map_hp_checkpoint\":true,\"paired_result_vitals\":true,\"town_reentry\":true,\"final_clock\":true,\"overlap_clock\":true,\"poll_budget\":true,\"fresh_vs_door\":true,\"real_sqlite_auth\":true,\"roster_ownership\":true,\"create_role\":true,\"select_existing_role\":true,\"persistent_coordinate_restore\":true,\"movement_map_bounds\":true,\"tutorial_committed_before_ack\":true,\"motion623_decode_only\":true,\"explicit124_only\":true,\"wrong_password_rejected\":true,\"sequence_replay_rejected\":true,\"checksum_failure_poisoned\":true,\"metadata_forgery_rejected\":true,\"emit_failure_poisoned\":true,\"network_operations\":false,\"target_execution\":false,\"native_client_acceptance\":false}\n";
     return 0;

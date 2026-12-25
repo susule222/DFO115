@@ -957,15 +957,87 @@ void Store::enable_native_state() {
         "seen_level INTEGER NOT NULL DEFAULT 0);"
     );
     {
-        bool has_cera = false;
+        bool has_cera = false, has_mileage = false;
         Statement ti(db_, "PRAGMA table_info(native_character_profile)");
         while (ti.next()) {
-            if (ti.str(1) == "cera") { has_cera = true; break; }
+            const auto col = ti.str(1);
+            if (col == "cera") has_cera = true;
+            else if (col == "mileage") has_mileage = true;
         }
         if (!has_cera) {
             exec(db_, "ALTER TABLE native_character_profile ADD COLUMN cera INTEGER NOT NULL DEFAULT 0;");
         }
+        if (!has_mileage) {
+            exec(db_, "ALTER TABLE native_character_profile ADD COLUMN mileage INTEGER NOT NULL DEFAULT 10000;");
+        }
     }
+    exec(db_,
+        "CREATE TABLE IF NOT EXISTS native_shop_limits("
+        "account_id INTEGER NOT NULL,"
+        "role_id INTEGER NOT NULL,"
+        "scope INTEGER NOT NULL,"
+        "goods_no INTEGER NOT NULL,"
+        "bought_count INTEGER NOT NULL,"
+        "updated_utc_ms INTEGER NOT NULL,"
+        "PRIMARY KEY(account_id,role_id,scope,goods_no));"
+        "CREATE TABLE IF NOT EXISTS native_avatar_inventory("
+        "account_id INTEGER NOT NULL,"
+        "role_id INTEGER NOT NULL,"
+        "slot INTEGER NOT NULL,"
+        "template_id INTEGER NOT NULL,"
+        "option_val INTEGER NOT NULL DEFAULT 0,"
+        "expire_unix INTEGER NOT NULL DEFAULT 0,"
+        "revision INTEGER NOT NULL DEFAULT 1,"
+        "PRIMARY KEY(account_id,role_id,slot));"
+        "CREATE TABLE IF NOT EXISTS native_adventure_profile("
+        "account_id INTEGER PRIMARY KEY,"
+        "club_name TEXT NOT NULL,"
+        "created_date INTEGER NOT NULL,"
+        "club_level INTEGER NOT NULL,"
+        "club_exp INTEGER NOT NULL,"
+        "growth_capsule_exp INTEGER NOT NULL,"
+        "growth_capsule_claimed INTEGER NOT NULL,"
+        "shop0_pts INTEGER NOT NULL,"
+        "shop0_exp INTEGER NOT NULL,"
+        "shop1_pts INTEGER NOT NULL,"
+        "shop1_exp INTEGER NOT NULL,"
+        "shop2_pts INTEGER NOT NULL,"
+        "shop2_exp INTEGER NOT NULL,"
+        "shop3_pts INTEGER NOT NULL,"
+        "shop3_exp INTEGER NOT NULL,"
+        "shop4_pts INTEGER NOT NULL,"
+        "shop4_exp INTEGER NOT NULL,"
+        "honor_rank_id INTEGER NOT NULL,"
+        "emblem_frame INTEGER NOT NULL,"
+        "emblem_type INTEGER NOT NULL,"
+        "main_challenge_id INTEGER NOT NULL,"
+        "main_challenge_extra INTEGER NOT NULL,"
+        "optimal_clears INTEGER NOT NULL,"
+        "consecutive_days INTEGER NOT NULL,"
+        "weekly_config_hex TEXT NOT NULL,"
+        "squad_blob_hex TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS native_adventure_shop_buys("
+        "account_id INTEGER NOT NULL,"
+        "item_id INTEGER NOT NULL,"
+        "bought_count INTEGER NOT NULL,"
+        "PRIMARY KEY(account_id,item_id));"
+        "CREATE TABLE IF NOT EXISTS native_adventure_collection("
+        "account_id INTEGER NOT NULL,"
+        "group_id INTEGER NOT NULL,"
+        "slot_idx INTEGER NOT NULL,"
+        "char_id INTEGER NOT NULL,"
+        "PRIMARY KEY(account_id,group_id,slot_idx));"
+        "CREATE TABLE IF NOT EXISTS native_adventure_achievements("
+        "account_id INTEGER NOT NULL,"
+        "kind INTEGER NOT NULL,"
+        "ach_id INTEGER NOT NULL,"
+        "tier INTEGER NOT NULL,"
+        "value INTEGER NOT NULL,"
+        "f2 INTEGER NOT NULL,"
+        "f3 INTEGER NOT NULL,"
+        "f4 INTEGER NOT NULL,"
+        "PRIMARY KEY(account_id,kind,ach_id));"
+    );
     tx.commit();
 }
 
@@ -2611,22 +2683,26 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
     const std::scoped_lock lock(mu_);
     const auto r = get_role(db_, account, role);
     if (!r) throw std::runtime_error("role ownership mismatch");
-    bool has_cera = false, has_fp_day = false;
+    bool has_cera = false, has_fp_day = false, has_mileage = false;
     {
         Statement ti(db_, "PRAGMA table_info(native_character_profile)");
         while (ti.next()) {
             const auto col = ti.str(1);
             if (col == "cera") has_cera = true;
             else if (col == "fatigue_reset_day") has_fp_day = true;
+            else if (col == "mileage") has_mileage = true;
         }
     }
     if (!has_fp_day) {
         exec(db_, "ALTER TABLE native_character_profile ADD COLUMN fatigue_reset_day INTEGER NOT NULL DEFAULT 0;");
     }
+    if (!has_mileage) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN mileage INTEGER NOT NULL DEFAULT 10000;");
+    }
     const auto today = current_fatigue_day_key();
     Statement q(db_, has_cera
-        ? "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,cera,fatigue_reset_day FROM native_character_profile WHERE role=?"
-        : "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,0,fatigue_reset_day FROM native_character_profile WHERE role=?");
+        ? "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,cera,fatigue_reset_day,mileage FROM native_character_profile WHERE role=?"
+        : "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,0,fatigue_reset_day,mileage FROM native_character_profile WHERE role=?");
     q.number(1, role);
     if (!q.next()) {
         CharacterProfile p;
@@ -2658,7 +2734,8 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
         fp_used,
         fp_max,
         static_cast<std::uint8_t>(q.number(8) ? 1 : 0),
-        fp_day
+        fp_day,
+        static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(11)))
     };
 }
 
@@ -2666,13 +2743,14 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     const std::scoped_lock lock(mu_);
     Transaction tx(db_);
     if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
-    bool has_cera = false, has_fp_day = false;
+    bool has_cera = false, has_fp_day = false, has_mileage = false;
     {
         Statement ti(db_, "PRAGMA table_info(native_character_profile)");
         while (ti.next()) {
             const auto col = ti.str(1);
             if (col == "cera") has_cera = true;
             else if (col == "fatigue_reset_day") has_fp_day = true;
+            else if (col == "mileage") has_mileage = true;
         }
     }
     if (!has_cera) {
@@ -2680,6 +2758,9 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     }
     if (!has_fp_day) {
         exec(db_, "ALTER TABLE native_character_profile ADD COLUMN fatigue_reset_day INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!has_mileage) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN mileage INTEGER NOT NULL DEFAULT 10000;");
     }
     const auto lv = static_cast<std::uint8_t>(std::clamp<int>(p.level, 1, 115));
     const std::uint16_t fp_max = p.fatigue_max == 0 ? std::uint16_t{156} : p.fatigue_max;
@@ -2697,11 +2778,11 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
             prev_level = static_cast<std::uint8_t>(std::clamp<std::int64_t>(prev_q.number(2), 1, 115));
         }
     }
-    Statement q(db_, "INSERT INTO native_character_profile(role,job,grow_type,level,exp,gold,cera,fame,fatigue_used,fatigue_max,active_skill_tree,fatigue_reset_day) "
-                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
+    Statement q(db_, "INSERT INTO native_character_profile(role,job,grow_type,level,exp,gold,cera,fame,fatigue_used,fatigue_max,active_skill_tree,fatigue_reset_day,mileage) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
                      "job=excluded.job,grow_type=excluded.grow_type,level=excluded.level,exp=excluded.exp,"
                      "gold=excluded.gold,cera=excluded.cera,fame=excluded.fame,fatigue_used=excluded.fatigue_used,"
-                     "fatigue_max=excluded.fatigue_max,active_skill_tree=excluded.active_skill_tree,fatigue_reset_day=excluded.fatigue_reset_day");
+                     "fatigue_max=excluded.fatigue_max,active_skill_tree=excluded.active_skill_tree,fatigue_reset_day=excluded.fatigue_reset_day,mileage=excluded.mileage");
     q.number(1, role);
     q.number(2, p.job);
     q.number(3, p.grow_type);
@@ -2714,6 +2795,7 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     q.number(10, fp_max);
     q.number(11, p.active_skill_tree ? 1 : 0);
     q.number(12, fp_day);
+    q.number(13, p.mileage);
     q.write();
 
     // Keep native_skill_profiles and native_skill_trees synchronized with job/grow_type/level changes.
@@ -3867,6 +3949,352 @@ void Store::save_story_digest_level(std::int64_t account, std::int64_t role, std
                      "ON CONFLICT(role) DO UPDATE SET seen_level=MAX(seen_level,excluded.seen_level)");
     q.number(1, role); q.number(2, level); q.write();
     tx.commit();
+}
+
+std::vector<Store::ShopLimitRecord> Store::load_shop_limits(std::int64_t account, std::int64_t role, std::uint32_t scope) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT scope,goods_no,bought_count FROM native_shop_limits WHERE account_id=? AND role_id=? AND scope=? ORDER BY goods_no");
+    q.number(1, account); q.number(2, role); q.number(3, scope);
+    std::vector<ShopLimitRecord> out;
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(0))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(1))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(2)))
+        });
+    }
+    return out;
+}
+
+std::uint32_t Store::get_shop_limit(std::int64_t account, std::int64_t role, std::uint32_t scope, std::uint32_t goods_no) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT bought_count FROM native_shop_limits WHERE account_id=? AND role_id=? AND scope=? AND goods_no=?");
+    q.number(1, account); q.number(2, role); q.number(3, scope); q.number(4, goods_no);
+    if (!q.next()) return 0;
+    return static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(0)));
+}
+
+std::uint32_t Store::increment_shop_limit(std::int64_t account, std::int64_t role, std::uint32_t scope, std::uint32_t goods_no, std::uint32_t delta) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    Statement q(db_, "INSERT INTO native_shop_limits(account_id,role_id,scope,goods_no,bought_count,updated_utc_ms) "
+                     "VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,role_id,scope,goods_no) DO UPDATE SET "
+                     "bought_count=bought_count+excluded.bought_count,updated_utc_ms=excluded.updated_utc_ms");
+    q.number(1, account); q.number(2, role); q.number(3, scope); q.number(4, goods_no);
+    q.number(5, delta); q.number(6, now); q.write();
+    Statement sel(db_, "SELECT bought_count FROM native_shop_limits WHERE account_id=? AND role_id=? AND scope=? AND goods_no=?");
+    sel.number(1, account); sel.number(2, role); sel.number(3, scope); sel.number(4, goods_no);
+    if (!sel.next()) throw std::runtime_error("missing shop limit after upsert");
+    const auto out = static_cast<std::uint32_t>(std::max<std::int64_t>(0, sel.number(0)));
+    tx.commit();
+    return out;
+}
+
+std::vector<Store::AvatarItemRecord> Store::load_avatar_inventory(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement q(db_, "SELECT slot,template_id,option_val,expire_unix,revision FROM native_avatar_inventory WHERE account_id=? AND role_id=? ORDER BY slot");
+    q.number(1, account); q.number(2, role);
+    std::vector<AvatarItemRecord> out;
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(0), 1, 0x7fff)),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(1))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(2))),
+            q.number(3),
+            q.number(4)
+        });
+    }
+    return out;
+}
+
+Store::AvatarItemRecord Store::add_avatar_item(std::int64_t account, std::int64_t role, std::uint32_t template_id,
+                                               std::uint32_t option_val, std::int64_t expire_unix) {
+    if (template_id == 0) throw std::runtime_error("avatar template_id must be nonzero");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    std::vector<bool> used(512, false);
+    {
+        Statement q(db_, "SELECT slot FROM native_avatar_inventory WHERE account_id=? AND role_id=?");
+        q.number(1, account); q.number(2, role);
+        while (q.next()) {
+            const auto s = q.number(0);
+            if (s >= 1 && s < static_cast<std::int64_t>(used.size())) used[static_cast<std::size_t>(s)] = true;
+        }
+    }
+    std::uint16_t free_slot = 0;
+    for (std::uint16_t s = 1; s <= 255; ++s) {
+        if (!used[s]) { free_slot = s; break; }
+    }
+    if (free_slot == 0) throw std::runtime_error("avatar inventory full");
+    Statement ins(db_, "INSERT INTO native_avatar_inventory(account_id,role_id,slot,template_id,option_val,expire_unix,revision) VALUES(?,?,?,?,?,?,1)");
+    ins.number(1, account); ins.number(2, role); ins.number(3, free_slot);
+    ins.number(4, template_id); ins.number(5, option_val); ins.number(6, expire_unix);
+    ins.write();
+    tx.commit();
+    return {free_slot, template_id, option_val, expire_unix, 1};
+}
+
+bool Store::delete_avatar_item(std::int64_t account, std::int64_t role, std::uint16_t slot) {
+    if (slot == 0) return false;
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement del(db_, "DELETE FROM native_avatar_inventory WHERE account_id=? AND role_id=? AND slot=?");
+    del.number(1, account); del.number(2, role); del.number(3, slot);
+    del.write();
+    const bool deleted = sqlite3_changes(db_) > 0;
+    tx.commit();
+    return deleted;
+}
+
+Store::AvatarItemRecord Store::move_avatar_item(std::int64_t account, std::int64_t role, std::uint16_t src_slot, std::uint16_t dst_slot) {
+    if (src_slot == 0 || dst_slot == 0 || src_slot == dst_slot || dst_slot > 0x7fff)
+        throw std::runtime_error("invalid avatar move slot");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    Statement sel(db_, "SELECT template_id,option_val,expire_unix,revision FROM native_avatar_inventory WHERE account_id=? AND role_id=? AND slot=?");
+    sel.number(1, account); sel.number(2, role); sel.number(3, src_slot);
+    if (!sel.next()) throw std::runtime_error("avatar source slot empty");
+    const auto tmpl = static_cast<std::uint32_t>(sel.number(0));
+    const auto opt = static_cast<std::uint32_t>(sel.number(1));
+    const auto exp = sel.number(2);
+    const auto rev = sel.number(3) + 1;
+    Statement dst(db_, "SELECT 1 FROM native_avatar_inventory WHERE account_id=? AND role_id=? AND slot=?");
+    dst.number(1, account); dst.number(2, role); dst.number(3, dst_slot);
+    if (dst.next()) throw std::runtime_error("avatar destination occupied");
+    Statement upd(db_, "UPDATE native_avatar_inventory SET slot=?,revision=? WHERE account_id=? AND role_id=? AND slot=?");
+    upd.number(1, dst_slot); upd.number(2, rev); upd.number(3, account); upd.number(4, role); upd.number(5, src_slot);
+    upd.write();
+    tx.commit();
+    return {dst_slot, tmpl, opt, exp, rev};
+}
+
+Store::AdventureProfileRecord Store::load_adventure_profile(std::int64_t account) {
+    const std::scoped_lock lock(mu_);
+    AdventureProfileRecord rec{};
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_adventure_profile'")) {
+        return rec;
+    }
+    Statement q(db_,
+        "SELECT club_name,created_date,club_level,club_exp,growth_capsule_exp,growth_capsule_claimed,"
+        "shop0_pts,shop0_exp,shop1_pts,shop1_exp,shop2_pts,shop2_exp,shop3_pts,shop3_exp,shop4_pts,shop4_exp,"
+        "honor_rank_id,emblem_frame,emblem_type,main_challenge_id,main_challenge_extra,"
+        "optimal_clears,consecutive_days,weekly_config_hex,squad_blob_hex "
+        "FROM native_adventure_profile WHERE account_id=?");
+    q.number(1, account);
+    if (!q.next()) return rec;
+    rec.club_name = q.str(0);
+    rec.created_date = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(1)));
+    rec.club_level = static_cast<std::uint32_t>(std::max<std::int64_t>(1, q.number(2)));
+    rec.club_exp = static_cast<std::uint64_t>(std::max<std::int64_t>(0, q.number(3)));
+    rec.growth_capsule_exp = static_cast<std::uint64_t>(std::max<std::int64_t>(0, q.number(4)));
+    rec.growth_capsule_claimed = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)));
+    for (int i = 0; i < 5; ++i) {
+        rec.shop_points[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(6 + i * 2)));
+        rec.shop_exps[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(7 + i * 2)));
+    }
+    rec.honor_rank_id = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(16)));
+    rec.emblem_frame = static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(17), 0, 65535));
+    rec.emblem_type = static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(18), 0, 255));
+    rec.main_challenge_id = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(19)));
+    rec.main_challenge_extra = static_cast<std::int16_t>(std::clamp<std::int64_t>(q.number(20), -32768, 32767));
+    rec.optimal_clears = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(21)));
+    rec.consecutive_days = static_cast<std::uint32_t>(std::max<std::int64_t>(1, q.number(22)));
+    rec.weekly_config_hex = q.str(23);
+    rec.squad_blob_hex = q.str(24);
+    return rec;
+}
+
+void Store::save_adventure_profile(std::int64_t account, const AdventureProfileRecord& rec) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_,
+        "INSERT INTO native_adventure_profile("
+        "account_id,club_name,created_date,club_level,club_exp,growth_capsule_exp,growth_capsule_claimed,"
+        "shop0_pts,shop0_exp,shop1_pts,shop1_exp,shop2_pts,shop2_exp,shop3_pts,shop3_exp,shop4_pts,shop4_exp,"
+        "honor_rank_id,emblem_frame,emblem_type,main_challenge_id,main_challenge_extra,"
+        "optimal_clears,consecutive_days,weekly_config_hex,squad_blob_hex) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(account_id) DO UPDATE SET "
+        "club_name=excluded.club_name,created_date=excluded.created_date,club_level=excluded.club_level,"
+        "club_exp=excluded.club_exp,growth_capsule_exp=excluded.growth_capsule_exp,"
+        "growth_capsule_claimed=excluded.growth_capsule_claimed,"
+        "shop0_pts=excluded.shop0_pts,shop0_exp=excluded.shop0_exp,"
+        "shop1_pts=excluded.shop1_pts,shop1_exp=excluded.shop1_exp,"
+        "shop2_pts=excluded.shop2_pts,shop2_exp=excluded.shop2_exp,"
+        "shop3_pts=excluded.shop3_pts,shop3_exp=excluded.shop3_exp,"
+        "shop4_pts=excluded.shop4_pts,shop4_exp=excluded.shop4_exp,"
+        "honor_rank_id=excluded.honor_rank_id,emblem_frame=excluded.emblem_frame,emblem_type=excluded.emblem_type,"
+        "main_challenge_id=excluded.main_challenge_id,main_challenge_extra=excluded.main_challenge_extra,"
+        "optimal_clears=excluded.optimal_clears,consecutive_days=excluded.consecutive_days,"
+        "weekly_config_hex=excluded.weekly_config_hex,squad_blob_hex=excluded.squad_blob_hex");
+    q.number(1, account);
+    q.str(2, rec.club_name);
+    q.number(3, rec.created_date);
+    q.number(4, std::max<std::uint32_t>(1u, rec.club_level));
+    q.number(5, static_cast<std::int64_t>(std::min<std::uint64_t>(rec.club_exp, static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))));
+    q.number(6, static_cast<std::int64_t>(std::min<std::uint64_t>(rec.growth_capsule_exp, static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))));
+    q.number(7, rec.growth_capsule_claimed);
+    for (int i = 0; i < 5; ++i) {
+        q.number(8 + i * 2, rec.shop_points[static_cast<std::size_t>(i)]);
+        q.number(9 + i * 2, rec.shop_exps[static_cast<std::size_t>(i)]);
+    }
+    q.number(18, rec.honor_rank_id);
+    q.number(19, rec.emblem_frame);
+    q.number(20, rec.emblem_type);
+    q.number(21, rec.main_challenge_id);
+    q.number(22, rec.main_challenge_extra);
+    q.number(23, rec.optimal_clears);
+    q.number(24, std::max<std::uint32_t>(1u, rec.consecutive_days));
+    q.str(25, rec.weekly_config_hex);
+    q.str(26, rec.squad_blob_hex);
+    q.write();
+    tx.commit();
+}
+
+bool Store::adventure_club_name_exists(std::string_view name, std::int64_t exclude_account) {
+    if (name.empty()) return false;
+    const std::scoped_lock lock(mu_);
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_adventure_profile'")) {
+        return false;
+    }
+    Statement q(db_, "SELECT 1 FROM native_adventure_profile WHERE club_name!='' AND club_name=? COLLATE NOCASE AND account_id!=? LIMIT 1");
+    q.str(1, name);
+    q.number(2, exclude_account);
+    return q.next();
+}
+
+std::vector<Store::AdventureShopBuyRecord> Store::load_adventure_shop_buys(std::int64_t account) {
+    const std::scoped_lock lock(mu_);
+    std::vector<AdventureShopBuyRecord> out;
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_adventure_shop_buys'")) {
+        return out;
+    }
+    Statement q(db_, "SELECT item_id,bought_count FROM native_adventure_shop_buys WHERE account_id=? ORDER BY item_id");
+    q.number(1, account);
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(0))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(1)))
+        });
+    }
+    return out;
+}
+
+std::uint32_t Store::increment_adventure_shop_buy(std::int64_t account, std::uint32_t item_id, std::uint32_t delta) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_,
+        "INSERT INTO native_adventure_shop_buys(account_id,item_id,bought_count) VALUES(?,?,?) "
+        "ON CONFLICT(account_id,item_id) DO UPDATE SET bought_count=bought_count+excluded.bought_count");
+    q.number(1, account); q.number(2, item_id); q.number(3, delta); q.write();
+    Statement sel(db_, "SELECT bought_count FROM native_adventure_shop_buys WHERE account_id=? AND item_id=?");
+    sel.number(1, account); sel.number(2, item_id);
+    if (!sel.next()) throw std::runtime_error("missing adventure shop buy after upsert");
+    const auto out = static_cast<std::uint32_t>(std::max<std::int64_t>(0, sel.number(0)));
+    tx.commit();
+    return out;
+}
+
+std::vector<Store::AdventureCollectionSlotRecord> Store::load_adventure_collection(std::int64_t account) {
+    const std::scoped_lock lock(mu_);
+    std::vector<AdventureCollectionSlotRecord> out;
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_adventure_collection'")) {
+        return out;
+    }
+    Statement q(db_, "SELECT group_id,slot_idx,char_id FROM native_adventure_collection WHERE account_id=? ORDER BY group_id,slot_idx");
+    q.number(1, account);
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(0), 0, 255)),
+            static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(1), 0, 255)),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(2)))
+        });
+    }
+    return out;
+}
+
+void Store::upsert_adventure_collection_slot(std::int64_t account, std::uint8_t group_id, std::uint8_t slot_idx, std::uint32_t char_id) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_,
+        "INSERT INTO native_adventure_collection(account_id,group_id,slot_idx,char_id) VALUES(?,?,?,?) "
+        "ON CONFLICT(account_id,group_id,slot_idx) DO UPDATE SET char_id=excluded.char_id");
+    q.number(1, account); q.number(2, group_id); q.number(3, slot_idx); q.number(4, char_id); q.write();
+    tx.commit();
+}
+
+void Store::clear_adventure_collection_slot(std::int64_t account, std::uint8_t slot_idx) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_, "DELETE FROM native_adventure_collection WHERE account_id=? AND slot_idx=?");
+    q.number(1, account); q.number(2, slot_idx); q.write();
+    tx.commit();
+}
+
+std::vector<Store::AdventureAchievementRecord> Store::load_adventure_achievements(std::int64_t account) {
+    const std::scoped_lock lock(mu_);
+    std::vector<AdventureAchievementRecord> out;
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_adventure_achievements'")) {
+        return out;
+    }
+    Statement q(db_, "SELECT kind,ach_id,tier,value,f2,f3,f4 FROM native_adventure_achievements WHERE account_id=? ORDER BY kind,ach_id");
+    q.number(1, account);
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(0), 0, 255)),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(1))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(2))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(3))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(4))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(6)))
+        });
+    }
+    return out;
+}
+
+void Store::upsert_adventure_achievement(std::int64_t account, const AdventureAchievementRecord& rec) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_,
+        "INSERT INTO native_adventure_achievements(account_id,kind,ach_id,tier,value,f2,f3,f4) VALUES(?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(account_id,kind,ach_id) DO UPDATE SET "
+        "tier=excluded.tier,value=excluded.value,f2=excluded.f2,f3=excluded.f3,f4=excluded.f4");
+    q.number(1, account); q.number(2, rec.kind); q.number(3, rec.id); q.number(4, rec.tier);
+    q.number(5, rec.value); q.number(6, rec.f2); q.number(7, rec.f3); q.number(8, rec.f4);
+    q.write();
+    tx.commit();
+}
+
+std::vector<Store::AdventureCharSummary> Store::load_account_char_summaries(std::int64_t account) {
+    const std::scoped_lock lock(mu_);
+    std::vector<AdventureCharSummary> out;
+    const bool has_prof = one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_character_profile'") != 0;
+    Statement q(db_, has_prof
+        ? "SELECT c.id,c.name,COALESCE(p.level,c.level),COALESCE(p.job,0),COALESCE(p.grow_type,0),COALESCE(p.fame,0) "
+          "FROM characters c LEFT JOIN native_character_profile p ON p.role=c.id WHERE c.account=? ORDER BY c.id"
+        : "SELECT id,name,level,0,0,0 FROM characters WHERE account=? ORDER BY id");
+    q.number(1, account);
+    while (q.next()) {
+        out.push_back({
+            q.number(0),
+            q.str(1),
+            static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(2), 1, 255)),
+            static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(3), 0, 255)),
+            static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(4), 0, 255)),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)))
+        });
+    }
+    return out;
 }
 
 }

@@ -24,7 +24,7 @@ public sealed class GmDatabaseService
 
     public static string ComputeFileSha256(string path)
     {
-        using var fs = File.OpenRead(path);
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var hash = SHA256.HashData(fs);
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
@@ -36,12 +36,13 @@ public sealed class GmDatabaseService
             DataSource = dbPath,
             Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWrite,
             ForeignKeys = true,
+            DefaultTimeout = 5,
             Pooling = false
         }.ToString();
         var conn = new SqliteConnection(cs);
         conn.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON;";
+        cmd.CommandText = "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;";
         cmd.ExecuteNonQuery();
         return conn;
     }
@@ -1242,23 +1243,41 @@ public sealed class GmDatabaseService
         }
 
         int growType = adv == 0 ? 0 : adv + (awakening * 16);
+        bool hasFatigueDay = TableHasColumn(conn, "native_character_profile", "fatigue_reset_day", tx);
+        long fatigueDay = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 8 * 3600 - 6 * 3600) / 86400;
         using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO native_character_profile(role, job, grow_type, level, exp, gold, cera, fame, fatigue_used, fatigue_max, active_skill_tree)
-                VALUES($r, $job, $gt, $lv, $exp, $gold, $cera, $fame, $fu, $fm, 0)
-                ON CONFLICT(role) DO UPDATE SET
-                    job=excluded.job,
-                    grow_type=excluded.grow_type,
-                    level=excluded.level,
-                    exp=excluded.exp,
-                    gold=excluded.gold,
-                    cera=excluded.cera,
-                    fame=excluded.fame,
-                    fatigue_used=excluded.fatigue_used,
-                    fatigue_max=excluded.fatigue_max
-                """;
+            cmd.CommandText = hasFatigueDay
+                ? """
+                    INSERT INTO native_character_profile(role, job, grow_type, level, exp, gold, cera, fame, fatigue_used, fatigue_max, active_skill_tree, fatigue_reset_day)
+                    VALUES($r, $job, $gt, $lv, $exp, $gold, $cera, $fame, $fu, $fm, 0, $fday)
+                    ON CONFLICT(role) DO UPDATE SET
+                        job=excluded.job,
+                        grow_type=excluded.grow_type,
+                        level=excluded.level,
+                        exp=excluded.exp,
+                        gold=excluded.gold,
+                        cera=excluded.cera,
+                        fame=excluded.fame,
+                        fatigue_used=excluded.fatigue_used,
+                        fatigue_max=excluded.fatigue_max,
+                        fatigue_reset_day=excluded.fatigue_reset_day
+                    """
+                : """
+                    INSERT INTO native_character_profile(role, job, grow_type, level, exp, gold, cera, fame, fatigue_used, fatigue_max, active_skill_tree)
+                    VALUES($r, $job, $gt, $lv, $exp, $gold, $cera, $fame, $fu, $fm, 0)
+                    ON CONFLICT(role) DO UPDATE SET
+                        job=excluded.job,
+                        grow_type=excluded.grow_type,
+                        level=excluded.level,
+                        exp=excluded.exp,
+                        gold=excluded.gold,
+                        cera=excluded.cera,
+                        fame=excluded.fame,
+                        fatigue_used=excluded.fatigue_used,
+                        fatigue_max=excluded.fatigue_max
+                    """;
             cmd.Parameters.AddWithValue("$r", roleId);
             cmd.Parameters.AddWithValue("$job", job);
             cmd.Parameters.AddWithValue("$gt", growType);
@@ -1269,6 +1288,7 @@ public sealed class GmDatabaseService
             cmd.Parameters.AddWithValue("$fame", fame);
             cmd.Parameters.AddWithValue("$fu", fatigueUsed);
             cmd.Parameters.AddWithValue("$fm", fatigueMax);
+            if (hasFatigueDay) cmd.Parameters.AddWithValue("$fday", fatigueDay);
             cmd.ExecuteNonQuery();
         }
 

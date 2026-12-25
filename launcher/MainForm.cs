@@ -583,36 +583,44 @@ public sealed class MainForm : Form
             case "gm.updatePosition":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
-                await Task.Run(() => _gm.UpdatePosition(dbPath, Long(payload, "roleId"), Int(payload, "town", 38), Int(payload, "area", 0), Int(payload, "x", 561), Int(payload, "y", 234)));
-                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var roleId = Long(payload, "roleId");
+                await Task.Run(() => _gm.UpdatePosition(dbPath, roleId, Int(payload, "town", 38), Int(payload, "area", 0), Int(payload, "x", 561), Int(payload, "y", 234)));
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "position");
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.upsertItem":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
-                await Task.Run(() => _gm.UpsertInventoryItem(dbPath, Long(payload, "roleId"), Int(payload, "slot"), Long(payload, "templateId"), Long(payload, "data"), Int(payload, "durability")));
-                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var roleId = Long(payload, "roleId");
+                await Task.Run(() => _gm.UpsertInventoryItem(dbPath, roleId, Int(payload, "slot"), Long(payload, "templateId"), Long(payload, "data"), Int(payload, "durability")));
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.deleteItem":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
-                await Task.Run(() => _gm.DeleteInventoryItem(dbPath, Long(payload, "roleId"), Int(payload, "slot")));
-                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var roleId = Long(payload, "roleId");
+                await Task.Run(() => _gm.DeleteInventoryItem(dbPath, roleId, Int(payload, "slot")));
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.grantAuto":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                var roleId = Long(payload, "roleId");
                 int? explicitSlot = payload.TryGetProperty("explicitSlot", out var es) && es.ValueKind == JsonValueKind.Number && es.TryGetInt32(out var esv) && esv > 0
                     ? esv : null;
                 var assigned = await Task.Run(() => _gm.GrantItemAutoSlot(
                     dbPath,
-                    Long(payload, "roleId"),
+                    roleId,
                     Long(payload, "templateId"),
                     Long(payload, "data"),
                     Int(payload, "durability"),
                     explicitSlot,
                     Int(payload, "rangeMin", 9),
                     Int(payload, "rangeMax", 48)));
-                return new { assignedSlot = assigned, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
+                return new { assignedSlot = assigned, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.batchGrant":
             {
@@ -622,7 +630,8 @@ public sealed class MainForm : Form
                     ? JsonSerializer.Deserialize<List<GrantItemRequest>>(arr.GetRawText(), JsonDefaults.Options) ?? []
                     : [];
                 var slots = await Task.Run(() => _gm.BatchGrantItems(dbPath, roleId, items));
-                return new { assignedSlots = slots, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
+                return new { assignedSlots = slots, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
 
             // Item Catalog (PVF cached in SQLite)
@@ -699,8 +708,10 @@ public sealed class MainForm : Form
             case "gm.toggleCoat10400":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
-                await Task.Run(() => _gm.ToggleCoat10400(dbPath, Long(payload, "roleId"), Int(payload, "bagSlot", 9), Bool(payload, "equip", true)));
-                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var roleId = Long(payload, "roleId");
+                await Task.Run(() => _gm.ToggleCoat10400(dbPath, roleId, Int(payload, "bagSlot", 9), Bool(payload, "equip", true)));
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.setOption198":
             {
@@ -717,17 +728,20 @@ public sealed class MainForm : Form
             case "gm.updateVitals":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
-                await Task.Run(() => _gm.UpdateVitals(dbPath, Long(payload, "roleId"), Long(payload, "hp"), Long(payload, "hpMax"), Long(payload, "mp"), Long(payload, "mpMax")));
-                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var roleId = Long(payload, "roleId");
+                await Task.Run(() => _gm.UpdateVitals(dbPath, roleId, Long(payload, "hp"), Long(payload, "hpMax"), Long(payload, "mp"), Long(payload, "mpMax")));
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "stats");
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.updateProfile":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                var roleId = Long(payload, "roleId");
                 int? spVal = payload.TryGetProperty("sp", out var spEl) && spEl.ValueKind == JsonValueKind.Number && spEl.TryGetInt32(out var spn) ? spn : null;
                 int? tpVal = payload.TryGetProperty("tp", out var tpEl) && tpEl.ValueKind == JsonValueKind.Number && tpEl.TryGetInt32(out var tpn) ? tpn : null;
                 await Task.Run(() => _gm.UpdateCharacterProfile(
                     dbPath,
-                    Long(payload, "roleId"),
+                    roleId,
                     Int(payload, "job"),
                     Int(payload, "adv"),
                     Int(payload, "awakening"),
@@ -740,39 +754,54 @@ public sealed class MainForm : Form
                     Int(payload, "fatigueMax", 156),
                     spVal,
                     tpVal));
-                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "profile");
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.updateStats":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                var roleId = Long(payload, "roleId");
                 var statsObj = payload.TryGetProperty("stats", out var stEl)
                     ? JsonSerializer.Deserialize<GmCharacterStats>(stEl.GetRawText(), JsonDefaults.Options) ?? new GmCharacterStats()
                     : new GmCharacterStats();
                 bool syncVitals = Bool(payload, "syncVitals", true);
-                await Task.Run(() => _gm.UpdateCharacterStats(dbPath, Long(payload, "roleId"), statsObj, syncVitals));
-                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                await Task.Run(() => _gm.UpdateCharacterStats(dbPath, roleId, statsObj, syncVitals));
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "stats");
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.setQuest":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                var roleId = Long(payload, "roleId");
                 await Task.Run(() => _gm.SetQuestStatus(
                     dbPath,
-                    Long(payload, "roleId"),
+                    roleId,
                     Int(payload, "questId"),
                     Str(payload, "status", "completed"),
                     Long(payload, "progress", 1),
                     Bool(payload, "grantRewards", false)));
-                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "quests");
+                return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
             case "gm.completeAllQuests":
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                var roleId = Long(payload, "roleId");
                 int count = await Task.Run(() => _gm.CompleteAllQuests(
                     dbPath,
-                    Long(payload, "roleId"),
+                    roleId,
                     Bool(payload, "includeCatalog", true),
                     Bool(payload, "grantRewards", false)));
-                return new { completedCount = count, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "quests");
+                return new { completedCount = count, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
+            }
+            case "gm.liveSync":
+            {
+                var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                var roleId = Long(payload, "roleId");
+                var scope = Str(payload, "scope", "all");
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, scope);
+                return new { liveSync, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)) };
             }
             case "gm.completeAllTutorials":
             {

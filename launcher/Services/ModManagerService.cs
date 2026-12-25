@@ -19,7 +19,7 @@ public sealed class ModManagerService
 
     private static string ComputeSha256(string path)
     {
-        using var fs = File.OpenRead(path);
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         return Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
     }
 
