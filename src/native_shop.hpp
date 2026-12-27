@@ -371,11 +371,12 @@ inline Bytes encode_cera_buy_refused(std::uint16_t error_code) {
 }
 
 // NOTI 53 (0x35, handler 0x1453ef620): sync CERA balance (global 0x14f20e6a0, CostType 4)
-inline Bytes encode_noti53_cera_balance(std::uint32_t cera, bool silent = true, std::uint32_t shop_type = 0) {
+// Third u32 sets CashShopWindow+0x31b4c via 0x1447dad00 (0 = privilege blocked, 1 = allowed).
+inline Bytes encode_noti53_cera_balance(std::uint32_t cera, bool silent = true, std::uint32_t account_privilege = 1u) {
     Bytes out;
     out.push_back(silent ? 1 : 0);
     detail::put32(out, cera);
-    detail::put32(out, shop_type);
+    detail::put32(out, account_privilege);
     return out;
 }
 
@@ -743,6 +744,23 @@ inline std::optional<PackageOpen510Request> decode_package_open_510(std::span<co
         r.choices.push_back({iid, opt});
     }
     return r;
+}
+
+// Binary-verified 115US Character Slot Expansion items (Script.pvf):
+// Direct Cash Shop [etc] kits expand immediately on CMD 64 purchase without entering bag.
+inline bool is_direct_char_slot_kit(std::uint32_t item_id) {
+    return item_id == 2660239u || item_id == 590701111u;
+}
+// Usable tickets (event [booster] tickets + legacy direct kits already in bag).
+inline bool is_usable_char_slot_ticket(std::uint32_t item_id) {
+    return is_direct_char_slot_kit(item_id) ||
+           item_id == 50023686u || item_id == 50024322u || item_id == 50007066u;
+}
+
+// NOTI 66 (0x42, handler 0x1453b75f0 -> subtype 8 @ 0x1453b7df1):
+// Updates g_total_slots (0x14e896800) and g_purchased_slots = total - 23 (0x14e896810).
+inline Bytes encode_noti66_char_slot_limit(std::uint8_t total_slots) {
+    return Bytes{0x08, 0x00, total_slots};
 }
 
 } // namespace dfo115::native_shop

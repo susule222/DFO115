@@ -93,6 +93,7 @@ struct ItemDef {
     std::uint32_t stack_limit{1};
     std::uint16_t durability{0};
     Category category{Category::Unknown};
+    std::uint32_t fame{0};
 };
 
 class Catalog {
@@ -162,8 +163,18 @@ public:
             const auto col_id = sv.substr(0, t1);
             const auto col_cat = sv.substr(t1 + 1, t2 - t1 - 1);
             const auto col_dur = sv.substr(t2 + 1, t3 - t2 - 1);
-            const auto col_stk = sv.substr(t3 + 1);
-            std::uint32_t id = 0, dur = 0, stk = 0;
+            const auto t4 = sv.find('\t', t3 + 1);
+            const auto col_stk = (t4 == std::string_view::npos)
+                ? sv.substr(t3 + 1)
+                : sv.substr(t3 + 1, t4 - t3 - 1);
+            std::uint32_t id = 0, dur = 0, stk = 0, fame = 0;
+            if (t4 != std::string_view::npos) {
+                const auto t5 = sv.find('\t', t4 + 1);
+                const auto col_fame = (t5 == std::string_view::npos)
+                    ? sv.substr(t4 + 1)
+                    : sv.substr(t4 + 1, t5 - t4 - 1);
+                if (!parse_u32(col_fame, fame)) fame = 0;
+            }
             if (!parse_u32(col_id, id) || id == 0) continue;
             if (col_cat.size() != 1) continue;
             const auto cat = category_from_code(col_cat[0]);
@@ -173,7 +184,7 @@ public:
             if (dur > 65535u) dur = 65535u;
             if (!parsed.empty() && id <= prev_id) is_sorted = false;
             prev_id = id;
-            parsed.push_back(ItemDef{id, stk, static_cast<std::uint16_t>(dur), cat});
+            parsed.push_back(ItemDef{id, stk, static_cast<std::uint16_t>(dur), cat, fame});
         }
         if (parsed.empty()) return false;
         items_ = std::move(parsed);

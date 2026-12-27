@@ -128,6 +128,57 @@ int main() {
         const auto n2m1 = dfo115::native_stats::actor_addition({1, {1, 1}, 0, {}, 221u});
         require(n2m1.size() == 509 && n2m1[24] == 221 && n2m1[25] == 0 && n2m1[26] == 0 && n2m1[27] == 0, "noti 2 mode 1 fame");
 
+        // 7b. Zero-durability equipment fame, PVF catalog fame, worn avatars, and GM reconcile
+        require(dfo115::native_fame::item_fame(20002u, 0u, 0u, nullptr) == 120u, "zero-dur accessory fallback nonzero");
+        {
+            dfo115::native_item::Catalog fcat;
+            const auto ftsv = std::filesystem::temp_directory_path() / "dfo115_systems_selftest_items_fame.tsv";
+            {
+                std::ofstream out(ftsv);
+                out << "20002\tE\t0\t1\t77\n"
+                    << "10400\tE\t60\t1\t15\n"
+                    << "501550010\tX\t0\t1\t420\n"
+                    << "1000\tC\t0\t1000\n";
+            }
+            require(fcat.load_from_file(ftsv), "load 4/5-col item catalog");
+            std::filesystem::remove(ftsv, ec);
+            require(fcat.find(20002u)->fame == 77u && fcat.find(1000u)->fame == 0u, "5-col optional fame");
+            const std::vector<dfo::Store::AvatarItemRecord> avs{{0, 501550010u, 0, 0, 1}};
+            const auto fb_pvf = dfo115::native_fame::calculate(
+                15, {}, {{19, 20002u, 0, 0, 1}, {14, 10400u, 0, 60, 1}}, 0, 0, false, 0, avs, &fcat);
+            require(fb_pvf.equipment == 92u && fb_pvf.avatars == 420u &&
+                    fb_pvf.total() == 475u + 92u + 420u, "pvf fame + avatar fame");
+
+            // Reconcile preserves GM override across equip/unequip and keeps max_fame monotonic
+            dfo::Store::CharacterProfile p{};
+            p.level = 15;
+            p.fame = 42000u;
+            auto r1 = dfo115::native_fame::reconcile(p, 500u);
+            require(r1.cur_fame == 42000u && r1.max_fame == 42000u &&
+                    r1.fame_bonus == 41500 && r1.fame_base_calc == 500, "reconcile anchors GM fame");
+            p.fame = r1.cur_fame; p.max_fame = r1.max_fame;
+            p.fame_bonus = r1.fame_bonus; p.fame_base_calc = r1.fame_base_calc;
+            auto r2 = dfo115::native_fame::reconcile(p, 680u); // equip +180
+            require(r2.cur_fame == 42180u && r2.max_fame == 42180u && r2.fame_bonus == 41500, "reconcile tracks equip +180");
+            p.fame = r2.cur_fame; p.max_fame = r2.max_fame;
+            p.fame_bonus = r2.fame_bonus; p.fame_base_calc = r2.fame_base_calc;
+            auto r3 = dfo115::native_fame::reconcile(p, 500u); // unequip -180
+            require(r3.cur_fame == 42000u && r3.max_fame == 42180u && r3.fame_bonus == 41500, "reconcile keeps max_fame monotonic");
+            p.fame = 0u; // GM clears back to auto
+            auto r4 = dfo115::native_fame::reconcile(p, 500u);
+            require(r4.cur_fame == 500u && r4.fame_bonus == 0 && r4.max_fame == 42180u, "reconcile resets on GM fame=0");
+
+            // Store persistence of max_fame / fame_bonus / fame_base_calc
+            auto sp = store.load_character_profile(acc, rid);
+            sp.fame = 42000u; sp.max_fame = 42180u; sp.fame_bonus = 41500; sp.fame_base_calc = 500;
+            store.save_character_profile(acc, rid, sp);
+            const auto sp2 = store.load_character_profile(acc, rid);
+            require(sp2.fame == 42000u && sp2.max_fame == 42180u &&
+                    sp2.fame_bonus == 41500 && sp2.fame_base_calc == 500, "store persists fame tracking cols");
+            const auto sums = store.load_account_char_summaries(acc);
+            require(!sums.empty() && sums[0].fame == 42000u && sums[0].max_fame == 42180u, "summary exposes max_fame");
+        }
+
         // 8. Events & Claims
         store.save_event_state(acc, rid, 115, "{\"active\":true}");
         require(store.load_events(acc, rid).size() == 1, "event state");
@@ -225,6 +276,23 @@ int main() {
         require(d20002 && d20002->category == dfo115::native_item::Category::Equipment, "20002 is equipment");
         require(d22002 && d22002->category == dfo115::native_item::Category::Equipment, "22002 is equipment");
         require(d24002 && d24002->category == dfo115::native_item::Category::Equipment, "24002 is equipment");
+        if (loaded_real_items) {
+            const auto* d26001 = icat.find(26001u);
+            const auto* d26518 = icat.find(26518u);
+            const auto* d63226 = icat.find(63226u);
+            const auto* d63500 = icat.find(63500u);
+            const auto* d_aura = icat.find(101590229u);
+            const auto* d_wpnav = icat.find(101600001u);
+            const auto* d_av = icat.find(501550010u);
+            require(d10400->fame == 1u && d20002->fame == 3u, "real PVF [fame value] populated");
+            require(d26001 && d26001->fame == 315u, "real PVF title table[1]=315");
+            require(d26518 && d26518->fame == 601u, "real PVF title add+table[4]=601");
+            require(d63226 && d63226->fame == 810u, "real PVF creature add+table[7]=810");
+            require(d63500 && d63500->fame == 21u, "real PVF artifact table[1]=21");
+            require(d_aura && d_aura->fame == 140u, "real PVF aurora avatar table[1]=140");
+            require(d_wpnav && d_wpnav->fame == 72u, "real PVF weapon avatar table[1]=72");
+            require(d_av && d_av->fame == 46u, "real PVF advanced avatar grade=2 -> 46");
+        }
 
         const auto rid2 = store.create_role(acc, "CatSlayer");
         // Put misclassified accessories in consumable slots 66..68, consumable in 65 and quickslot 1.

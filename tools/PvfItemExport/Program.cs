@@ -165,50 +165,43 @@ try
         "[title name]", "[aurora]", "[support weapon]"
     };
 
-    var results = new SortedDictionary<uint, (char Cat, ushort Dur, uint Stack, string Source, string RawType)>();
+    var results = new SortedDictionary<uint, (char Cat, ushort Dur, uint Stack, uint Fame, string Source, string RawType)>();
     var eqTypeCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
     var eqDefaultTypes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
     var stkTypeCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
     var stkDefaultTypes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    var fameSourceCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-    int avatarFastPathVerified = 0;
-    bool avatarFastPathSafe = true;
-    int avatarFastPathUsed = 0;
-    int eqMissing = 0, stkMissing = 0;
-    var checkIds = new HashSet<uint> { 1000, 10400, 20002, 22002, 24002 };
-
-    // First verify avatar fast-path on first 200 /avatar/ entries
-    int avatarSampleChecked = 0;
-    foreach (var (id, path) in eqMap.OrderBy(kv => kv.Key))
+    // Load etc/famevalueinfo.etc [info] lookup tables
+    var fameTables = new Dictionary<string, Dictionary<int, uint>>(StringComparer.OrdinalIgnoreCase);
+    var fameEtcTxt = ReadScript("etc/famevalueinfo.etc");
+    if (!string.IsNullOrEmpty(fameEtcTxt))
     {
-        if (avatarSampleChecked >= 200) break;
-        if (!IsAvatarPath(path)) continue;
-        var txt = ReadScript(path);
-        if (txt == null) continue;
-        avatarSampleChecked++;
-        var et = ExtractTagValue(txt, "[equipment type]") ?? "";
-        if (!et.Contains("avatar", StringComparison.OrdinalIgnoreCase))
+        foreach (Match blk in Regex.Matches(fameEtcTxt, @"\[info\](.*?)\[/info\]", RegexOptions.Singleline | RegexOptions.IgnoreCase))
         {
-            avatarFastPathSafe = false;
-            Console.WriteLine($"[AVATAR-SAMPLE-MISMATCH] id={id} path={path} type={et}");
-            break;
+            var body = blk.Groups[1].Value;
+            var tm = Regex.Match(body, @"\[type\]\s*`([^`]+)`", RegexOptions.IgnoreCase);
+            var tbl = Regex.Match(body, @"\[table\](.*?)\[/table\]", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            if (!tm.Success || !tbl.Success) continue;
+            var dict = new Dictionary<int, uint>();
+            var nums = Regex.Matches(tbl.Groups[1].Value, @"-?\d+");
+            for (int ni = 0; ni + 1 < nums.Count; ni += 2)
+            {
+                if (int.TryParse(nums[ni].Value, out var k) && int.TryParse(nums[ni + 1].Value, out var v) && v > 0)
+                    dict[k] = (uint)v;
+            }
+            if (dict.Count > 0)
+                fameTables[tm.Groups[1].Value.Trim()] = dict;
         }
-        avatarFastPathVerified++;
     }
-    Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] Avatar fast-path check: checked={avatarSampleChecked} verified={avatarFastPathVerified} safe={avatarFastPathSafe}");
+    Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] Loaded famevalueinfo.etc tables: {string.Join(", ", fameTables.Select(kv => $"{kv.Key}({kv.Value.Count})"))}");
 
+    int eqMissing = 0, stkMissing = 0;
     int eqDone = 0;
     foreach (var (id, path) in eqMap)
     {
         eqDone++;
         if (id == 0) continue;
-        if (avatarFastPathSafe && !checkIds.Contains(id) && IsAvatarPath(path))
-        {
-            avatarFastPathUsed++;
-            results[id] = ('X', 0, 1, path, "[avatar:fast]");
-            eqTypeCounts["[avatar:fast]"] = eqTypeCounts.GetValueOrDefault("[avatar:fast]") + 1;
-            continue;
-        }
 
         var txt = ReadScript(path);
         if (txt == null)
@@ -231,11 +224,16 @@ try
             if (!explicitEqTypes.Contains(eqType))
                 eqDefaultTypes[eqType] = eqDefaultTypes.GetValueOrDefault(eqType) + 1;
         }
-        results[id] = (cat, cat == 'E' ? dur : (ushort)0, 1u, path, eqType);
+
+        var (fame, fameSrc) = ComputeEquipmentFame(txt, eqType, fameTables);
+        if (fame > 0)
+            fameSourceCounts[fameSrc] = fameSourceCounts.GetValueOrDefault(fameSrc) + 1;
+
+        results[id] = (cat, cat == 'E' ? dur : (ushort)0, 1u, fame, path, eqType);
         if (eqDone % 50000 == 0)
-            Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] equipment progress: {eqDone}/{eqMap.Count} (fast={avatarFastPathUsed})");
+            Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] equipment progress: {eqDone}/{eqMap.Count}");
     }
-    Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] Equipment done: total={eqMap.Count} fast={avatarFastPathUsed} missing={eqMissing}");
+    Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] Equipment done: total={eqMap.Count} missing={eqMissing}");
 
     int stkDone = 0;
     foreach (var (id, path) in stkMap)
@@ -243,7 +241,7 @@ try
         stkDone++;
         if (id == 0)
         {
-            results[id] = ('X', 0, 1u, path, "[currency:gold]");
+            results[id] = ('X', 0, 1u, 0u, path, "[currency:gold]");
             stkTypeCounts["[currency:gold]"] = stkTypeCounts.GetValueOrDefault("[currency:gold]") + 1;
             continue;
         }
@@ -298,7 +296,7 @@ try
         if (limit == 0) limit = defaultLimit;
         if (results.ContainsKey(id))
             Console.WriteLine($"[ID-COLLISION] id={id} eq={results[id].RawType} stk={stkType}");
-        results[id] = (cat, 0, limit, path, stkType);
+        results[id] = (cat, 0, limit, 0u, path, stkType);
         if (stkDone % 50000 == 0)
             Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] stackable progress: {stkDone}/{stkMap.Count}");
     }
@@ -331,11 +329,20 @@ try
             Console.WriteLine($"  {kv.Key}: {kv.Value}");
     }
 
+    Console.WriteLine("=== Fame source summary ===");
+    int totalNonzeroFame = 0;
+    foreach (var kv in fameSourceCounts.OrderByDescending(x => x.Value))
+    {
+        totalNonzeroFame += kv.Value;
+        Console.WriteLine($"  {kv.Key}: {kv.Value}");
+    }
+    Console.WriteLine($"  TOTAL nonzero fame: {totalNonzeroFame}");
+
     Console.WriteLine("=== Key verification items ===");
-    foreach (var id in new uint[] { 1000, 10400, 20002, 22002, 24002 })
+    foreach (var id in new uint[] { 1000, 10400, 20002, 22002, 24002, 26001, 26518, 63000, 63226, 63500, 101590229, 101600001, 501550010, 515540507 })
     {
         if (results.TryGetValue(id, out var info))
-            Console.WriteLine($"  {id}: cat={info.Cat} dur={info.Dur} stack={info.Stack} type={info.RawType} path={info.Source}");
+            Console.WriteLine($"  {id}: cat={info.Cat} dur={info.Dur} stack={info.Stack} fame={info.Fame} type={info.RawType} path={info.Source}");
         else
             Console.WriteLine($"  {id}: MISSING!");
     }
@@ -381,7 +388,7 @@ try
     using (var w = new StreamWriter(outTsv, false, new UTF8Encoding(false)))
     {
         foreach (var (id, info) in results)
-            w.WriteLine($"{id}\t{info.Cat}\t{info.Dur}\t{info.Stack}");
+            w.WriteLine($"{id}\t{info.Cat}\t{info.Dur}\t{info.Stack}\t{info.Fame}");
     }
     Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] EXPORTED: items={results.Count} -> {outTsv}");
     return 0;
@@ -393,10 +400,71 @@ finally
             if (k != null) CryptographicOperations.ZeroMemory(k);
 }
 
-static bool IsAvatarPath(string path)
+static (uint Fame, string Source) ComputeEquipmentFame(
+    string txt,
+    string eqType,
+    Dictionary<string, Dictionary<int, uint>> fameTables)
 {
-    return path.Contains("/avatar/", StringComparison.OrdinalIgnoreCase) ||
-           path.StartsWith("equipment/avatar/", StringComparison.OrdinalIgnoreCase);
+    var mFv = Regex.Match(txt, @"\[fame\s+value\]\s*(-?\d+)", RegexOptions.IgnoreCase);
+    if (mFv.Success && int.TryParse(mFv.Groups[1].Value, out var fv) && fv > 0)
+        return ((uint)fv, "[fame value]");
+
+    var mAdd = Regex.Match(txt, @"\[add\s+fame\s+value\]\s*(-?\d+)", RegexOptions.IgnoreCase);
+    var mFt = Regex.Match(txt, @"\[fame\s+table\]\s*`([^`]+)`\s*(-?\d+)", RegexOptions.IgnoreCase);
+    if (mFt.Success)
+    {
+        var tblName = mFt.Groups[1].Value.Trim();
+        if (fameTables.TryGetValue(tblName, out var tbl))
+        {
+            int key = 0;
+            bool hasKey = false;
+            if (mAdd.Success && int.TryParse(mAdd.Groups[1].Value, out var addKey))
+            {
+                key = addKey;
+                hasKey = true;
+            }
+            else if (int.TryParse(mFt.Groups[2].Value, out var idxKey))
+            {
+                key = idxKey;
+                hasKey = true;
+            }
+            if (hasKey && tbl.TryGetValue(key, out var tv) && tv > 0)
+                return (tv, mAdd.Success ? $"[add+table:{tblName}]" : $"[table:{tblName}]");
+        }
+    }
+
+    // Standard avatars without explicit [fame value] or [fame table]
+    if (eqType.Contains("avatar", StringComparison.OrdinalIgnoreCase) &&
+        !eqType.Equals("[weapon avatar]", StringComparison.OrdinalIgnoreCase) &&
+        !eqType.Equals("[aurora avatar]", StringComparison.OrdinalIgnoreCase))
+    {
+        var mRarity = Regex.Match(txt, @"\[rarity\]\s*(\d+)", RegexOptions.IgnoreCase);
+        if (mRarity.Success && int.TryParse(mRarity.Groups[1].Value, out var rarity))
+        {
+            uint rf = rarity switch
+            {
+                0 => 0u,
+                1 => 46u,
+                2 => 88u,
+                _ => 100u
+            };
+            if (rf > 0) return (rf, $"[avatar:rarity={rarity}]");
+        }
+        var mGrade = Regex.Match(txt, @"\[grade\]\s*(\d+)", RegexOptions.IgnoreCase);
+        if (mGrade.Success && int.TryParse(mGrade.Groups[1].Value, out var grade))
+        {
+            uint gf = grade switch
+            {
+                <= 1 => 0u,
+                2 => 46u,
+                3 => 88u,
+                _ => 100u
+            };
+            if (gf > 0) return (gf, $"[avatar:grade={grade}]");
+        }
+    }
+
+    return (0u, "");
 }
 
 static Dictionary<uint, string> ParseLst(string text, string defaultPrefix, Dictionary<string, object> byPath)

@@ -264,6 +264,13 @@ public sealed class GmDatabaseService
             alter.CommandText = "ALTER TABLE native_character_profile ADD COLUMN cera INTEGER NOT NULL DEFAULT 0;";
             alter.ExecuteNonQuery();
         }
+        if (!TableHasColumn(conn, "native_character_profile", "max_fame", tx))
+        {
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = "ALTER TABLE native_character_profile ADD COLUMN max_fame INTEGER NOT NULL DEFAULT 0;";
+            alter.ExecuteNonQuery();
+        }
     }
 
     public GmDatabaseSnapshot InspectDatabase(string dbPath)
@@ -1244,40 +1251,31 @@ public sealed class GmDatabaseService
 
         int growType = adv == 0 ? 0 : adv + (awakening * 16);
         bool hasFatigueDay = TableHasColumn(conn, "native_character_profile", "fatigue_reset_day", tx);
+        bool hasMaxFame = TableHasColumn(conn, "native_character_profile", "max_fame", tx);
         long fatigueDay = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 8 * 3600 - 6 * 3600) / 86400;
         using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = hasFatigueDay
-                ? """
-                    INSERT INTO native_character_profile(role, job, grow_type, level, exp, gold, cera, fame, fatigue_used, fatigue_max, active_skill_tree, fatigue_reset_day)
-                    VALUES($r, $job, $gt, $lv, $exp, $gold, $cera, $fame, $fu, $fm, 0, $fday)
-                    ON CONFLICT(role) DO UPDATE SET
-                        job=excluded.job,
-                        grow_type=excluded.grow_type,
-                        level=excluded.level,
-                        exp=excluded.exp,
-                        gold=excluded.gold,
-                        cera=excluded.cera,
-                        fame=excluded.fame,
-                        fatigue_used=excluded.fatigue_used,
-                        fatigue_max=excluded.fatigue_max,
-                        fatigue_reset_day=excluded.fatigue_reset_day
-                    """
-                : """
-                    INSERT INTO native_character_profile(role, job, grow_type, level, exp, gold, cera, fame, fatigue_used, fatigue_max, active_skill_tree)
-                    VALUES($r, $job, $gt, $lv, $exp, $gold, $cera, $fame, $fu, $fm, 0)
-                    ON CONFLICT(role) DO UPDATE SET
-                        job=excluded.job,
-                        grow_type=excluded.grow_type,
-                        level=excluded.level,
-                        exp=excluded.exp,
-                        gold=excluded.gold,
-                        cera=excluded.cera,
-                        fame=excluded.fame,
-                        fatigue_used=excluded.fatigue_used,
-                        fatigue_max=excluded.fatigue_max
-                    """;
+            string maxFameCol = hasMaxFame ? ", max_fame" : "";
+            string maxFameVal = hasMaxFame ? ", $fame" : "";
+            string maxFameUpd = hasMaxFame ? ",\n                        max_fame=MAX(COALESCE(native_character_profile.max_fame, 0), excluded.fame)" : "";
+            string fdayCol = hasFatigueDay ? ", fatigue_reset_day" : "";
+            string fdayVal = hasFatigueDay ? ", $fday" : "";
+            string fdayUpd = hasFatigueDay ? ",\n                        fatigue_reset_day=excluded.fatigue_reset_day" : "";
+            cmd.CommandText = $"""
+                INSERT INTO native_character_profile(role, job, grow_type, level, exp, gold, cera, fame, fatigue_used, fatigue_max, active_skill_tree{fdayCol}{maxFameCol})
+                VALUES($r, $job, $gt, $lv, $exp, $gold, $cera, $fame, $fu, $fm, 0{fdayVal}{maxFameVal})
+                ON CONFLICT(role) DO UPDATE SET
+                    job=excluded.job,
+                    grow_type=excluded.grow_type,
+                    level=excluded.level,
+                    exp=excluded.exp,
+                    gold=excluded.gold,
+                    cera=excluded.cera,
+                    fame=excluded.fame,
+                    fatigue_used=excluded.fatigue_used,
+                    fatigue_max=excluded.fatigue_max{fdayUpd}{maxFameUpd}
+                """;
             cmd.Parameters.AddWithValue("$r", roleId);
             cmd.Parameters.AddWithValue("$job", job);
             cmd.Parameters.AddWithValue("$gt", growType);

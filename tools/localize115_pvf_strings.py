@@ -30,6 +30,7 @@ from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import localize115_dstr as dstr_mod
+from cera_shop_zh_catalog import CERA_EXACT_VALUES, translate_cera_dynamic
 
 WORK = Path(r"C:\Users\Li_P\.gemini\antigravity\brain\4559503f-450a-47a2-b180-6374ecd5dafa\scratch\pvf_sync")
 US_DIR = WORK / "us"
@@ -637,6 +638,8 @@ def translate_xui_files() -> Tuple[int, int]:
 
 
 def main() -> None:
+    for _ck, _cv in CERA_EXACT_VALUES.items():
+        CURATED_EXACT_VALUES.setdefault(_ck, _cv)
     dstr_cn = load_dstr_cn()
     stats = {"tables": [], "total_l1": 0, "total_l2": 0, "total_l2_5": 0, "total_l3": 0, "total_l4_dstr": 0, "total_regex": 0, "total_changed": 0}
     screenshot_hits: List[dict] = []
@@ -726,6 +729,20 @@ def main() -> None:
                                 new_val = cand
                                 src_tag = "rx"
                                 break
+
+                # Cera Shop & Adventure Shop deterministic template translator
+                if new_val is None:
+                    cand = translate_cera_dynamic(vs)
+                    if (
+                        cand
+                        and CJK_RE.search(cand)
+                        and fmt_sig(cand) == fmt_sig(val)
+                        and tag_sig(cand) == tag_sig(val)
+                        and "\n" not in cand
+                        and "\r" not in cand
+                    ):
+                        new_val = cand
+                        src_tag = "rx"
 
                 # L4 dstr.dat sync for dnf.uv.str
                 if new_val is None and base_name == "dnf" and key in dstr_cn:

@@ -108,6 +108,14 @@ public static class SelfTestRunner
                    pRole.Profile.Sp == 15000 && pRole.Profile.Tp == 60 &&
                    profSnap.IntegrityCheck == "ok",
                 "UpdateCharacterProfile persists Lv.115, job/adv/awakening, gold, cera, sp/tp cleanly");
+            using (var mfConn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={workDb};Mode=ReadOnly"))
+            {
+                mfConn.Open();
+                using var mfCmd = mfConn.CreateCommand();
+                mfCmd.CommandText = "SELECT max_fame FROM native_character_profile WHERE role=1";
+                var mfVal = Convert.ToInt64(mfCmd.ExecuteScalar() ?? 0);
+                Assert(mfVal == 52000, "UpdateCharacterProfile persists max_fame=52000");
+            }
 
             gm.UpdateCharacterStats(workDb, 1, new GmCharacterStats
             {

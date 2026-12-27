@@ -615,10 +615,22 @@ std::optional<std::int64_t> Store::authenticate(std::string_view name, std::stri
     return difference == 0 ? id : std::nullopt;
 }
 
+static std::int64_t account_char_slot_limit_locked(sqlite3* db, std::int64_t account) {
+    if (!one(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_account_char_slots'")) {
+        return 16;
+    }
+    Statement lq(db, "SELECT slot_limit FROM native_account_char_slots WHERE account_id=?");
+    lq.number(1, account);
+    if (!lq.next()) return 23;
+    return std::clamp<std::int64_t>(lq.number(0), 23, 100);
+}
+
 std::vector<LocalRole> Store::roles(std::int64_t account) {
     const std::scoped_lock lock(mu_);
-    Statement q(db_, "SELECT id,name,level,x,y FROM characters WHERE account=? ORDER BY id LIMIT 16");
+    const auto limit = account_char_slot_limit_locked(db_, account);
+    Statement q(db_, "SELECT id,name,level,x,y FROM characters WHERE account=? ORDER BY id LIMIT ?");
     q.number(1, account);
+    q.number(2, limit);
     std::vector<LocalRole> result;
     while (q.next()) result.push_back(read_role(q));
     return result;
@@ -627,9 +639,10 @@ std::vector<LocalRole> Store::roles(std::int64_t account) {
 std::int64_t Store::create_role(std::int64_t account, std::string_view name) {
     const std::scoped_lock lock(mu_);
     Transaction tx(db_);
+    const auto limit = account_char_slot_limit_locked(db_, account);
     Statement count(db_, "SELECT count(*) FROM characters WHERE account=?");
     count.number(1, account);
-    if (!count.next() || count.number(0) >= 16) throw Conflict{};
+    if (!count.next() || count.number(0) >= limit) throw Conflict{};
     Statement q(db_, "INSERT INTO characters(account,name) VALUES(?,?)");
     q.number(1, account);
     q.str(2, name);
@@ -807,6 +820,9 @@ void Store::enable_native_state() {
         "gold INTEGER NOT NULL DEFAULT 100000,"
         "cera INTEGER NOT NULL DEFAULT 0,"
         "fame INTEGER NOT NULL DEFAULT 0,"
+        "max_fame INTEGER NOT NULL DEFAULT 0,"
+        "fame_bonus INTEGER NOT NULL DEFAULT 0,"
+        "fame_base_calc INTEGER NOT NULL DEFAULT -1,"
         "fatigue_used INTEGER NOT NULL DEFAULT 0,"
         "fatigue_max INTEGER NOT NULL DEFAULT 156,"
         "active_skill_tree INTEGER NOT NULL DEFAULT 0,"
@@ -1049,6 +1065,9 @@ void Store::enable_native_state() {
         "f3 INTEGER NOT NULL,"
         "f4 INTEGER NOT NULL,"
         "PRIMARY KEY(account_id,kind,ach_id));"
+        "CREATE TABLE IF NOT EXISTS native_account_char_slots("
+        "account_id INTEGER PRIMARY KEY,"
+        "slot_limit INTEGER NOT NULL);"
     );
     tx.commit();
 }
@@ -2696,6 +2715,7 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
     const auto r = get_role(db_, account, role);
     if (!r) throw std::runtime_error("role ownership mismatch");
     bool has_cera = false, has_fp_day = false, has_mileage = false;
+    bool has_max_fame = false, has_fame_bonus = false, has_fame_base_calc = false;
     {
         Statement ti(db_, "PRAGMA table_info(native_character_profile)");
         while (ti.next()) {
@@ -2703,6 +2723,9 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
             if (col == "cera") has_cera = true;
             else if (col == "fatigue_reset_day") has_fp_day = true;
             else if (col == "mileage") has_mileage = true;
+            else if (col == "max_fame") has_max_fame = true;
+            else if (col == "fame_bonus") has_fame_bonus = true;
+            else if (col == "fame_base_calc") has_fame_base_calc = true;
         }
     }
     if (!has_fp_day) {
@@ -2711,10 +2734,19 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
     if (!has_mileage) {
         exec(db_, "ALTER TABLE native_character_profile ADD COLUMN mileage INTEGER NOT NULL DEFAULT 10000;");
     }
+    if (!has_max_fame) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN max_fame INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!has_fame_bonus) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN fame_bonus INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!has_fame_base_calc) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN fame_base_calc INTEGER NOT NULL DEFAULT -1;");
+    }
     const auto today = current_fatigue_day_key();
     Statement q(db_, has_cera
-        ? "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,cera,fatigue_reset_day,mileage FROM native_character_profile WHERE role=?"
-        : "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,0,fatigue_reset_day,mileage FROM native_character_profile WHERE role=?");
+        ? "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,cera,fatigue_reset_day,mileage,max_fame,fame_bonus,fame_base_calc FROM native_character_profile WHERE role=?"
+        : "SELECT job,grow_type,level,exp,gold,fame,fatigue_used,fatigue_max,active_skill_tree,0,fatigue_reset_day,mileage,max_fame,fame_bonus,fame_base_calc FROM native_character_profile WHERE role=?");
     q.number(1, role);
     if (!q.next()) {
         CharacterProfile p;
@@ -2735,6 +2767,8 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
         upd.number(3, role);
         upd.write();
     }
+    const auto fame_val = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)));
+    const auto max_fame_val = std::max(fame_val, static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(12))));
     return {
         static_cast<std::uint8_t>(q.number(0)),
         static_cast<std::uint8_t>(q.number(1)),
@@ -2742,12 +2776,15 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
         static_cast<std::uint64_t>(std::max<std::int64_t>(0, q.number(3))),
         static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(4))),
         static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(9))),
-        static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5))),
+        fame_val,
         fp_used,
         fp_max,
         static_cast<std::uint8_t>(q.number(8) ? 1 : 0),
         fp_day,
-        static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(11)))
+        static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(11))),
+        max_fame_val,
+        q.number(13),
+        q.number(14)
     };
 }
 
@@ -2756,6 +2793,7 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     Transaction tx(db_);
     if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
     bool has_cera = false, has_fp_day = false, has_mileage = false;
+    bool has_max_fame = false, has_fame_bonus = false, has_fame_base_calc = false;
     {
         Statement ti(db_, "PRAGMA table_info(native_character_profile)");
         while (ti.next()) {
@@ -2763,6 +2801,9 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
             if (col == "cera") has_cera = true;
             else if (col == "fatigue_reset_day") has_fp_day = true;
             else if (col == "mileage") has_mileage = true;
+            else if (col == "max_fame") has_max_fame = true;
+            else if (col == "fame_bonus") has_fame_bonus = true;
+            else if (col == "fame_base_calc") has_fame_base_calc = true;
         }
     }
     if (!has_cera) {
@@ -2774,10 +2815,20 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     if (!has_mileage) {
         exec(db_, "ALTER TABLE native_character_profile ADD COLUMN mileage INTEGER NOT NULL DEFAULT 10000;");
     }
+    if (!has_max_fame) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN max_fame INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!has_fame_bonus) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN fame_bonus INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!has_fame_base_calc) {
+        exec(db_, "ALTER TABLE native_character_profile ADD COLUMN fame_base_calc INTEGER NOT NULL DEFAULT -1;");
+    }
     const auto lv = static_cast<std::uint8_t>(std::clamp<int>(p.level, 1, 115));
     const std::uint16_t fp_max = p.fatigue_max == 0 ? std::uint16_t{156} : p.fatigue_max;
     const std::uint16_t fp_used = std::min<std::uint16_t>(p.fatigue_used, fp_max);
     const std::int64_t fp_day = p.fatigue_reset_day > 0 ? p.fatigue_reset_day : current_fatigue_day_key();
+    const auto max_fame_val = std::max(p.fame, p.max_fame);
     bool had_prev = false;
     std::uint8_t prev_job = 0, prev_grow_type = 0, prev_level = 1;
     {
@@ -2790,11 +2841,12 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
             prev_level = static_cast<std::uint8_t>(std::clamp<std::int64_t>(prev_q.number(2), 1, 115));
         }
     }
-    Statement q(db_, "INSERT INTO native_character_profile(role,job,grow_type,level,exp,gold,cera,fame,fatigue_used,fatigue_max,active_skill_tree,fatigue_reset_day,mileage) "
-                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
+    Statement q(db_, "INSERT INTO native_character_profile(role,job,grow_type,level,exp,gold,cera,fame,fatigue_used,fatigue_max,active_skill_tree,fatigue_reset_day,mileage,max_fame,fame_bonus,fame_base_calc) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
                      "job=excluded.job,grow_type=excluded.grow_type,level=excluded.level,exp=excluded.exp,"
                      "gold=excluded.gold,cera=excluded.cera,fame=excluded.fame,fatigue_used=excluded.fatigue_used,"
-                     "fatigue_max=excluded.fatigue_max,active_skill_tree=excluded.active_skill_tree,fatigue_reset_day=excluded.fatigue_reset_day,mileage=excluded.mileage");
+                     "fatigue_max=excluded.fatigue_max,active_skill_tree=excluded.active_skill_tree,fatigue_reset_day=excluded.fatigue_reset_day,mileage=excluded.mileage,"
+                     "max_fame=excluded.max_fame,fame_bonus=excluded.fame_bonus,fame_base_calc=excluded.fame_base_calc");
     q.number(1, role);
     q.number(2, p.job);
     q.number(3, p.grow_type);
@@ -2808,6 +2860,9 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     q.number(11, p.active_skill_tree ? 1 : 0);
     q.number(12, fp_day);
     q.number(13, p.mileage);
+    q.number(14, max_fame_val);
+    q.number(15, p.fame_bonus);
+    q.number(16, p.fame_base_calc);
     q.write();
 
     // Keep native_skill_profiles and native_skill_trees synchronized with job/grow_type/level changes.
@@ -4711,20 +4766,31 @@ Store::AccountAchievementMetrics Store::load_account_achievement_metrics(std::in
     const std::scoped_lock lock(mu_);
     AccountAchievementMetrics m{};
     const bool has_prof = one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_character_profile'") != 0;
+    bool has_max_fame = false;
+    if (has_prof) {
+        Statement ti(db_, "PRAGMA table_info(native_character_profile)");
+        while (ti.next()) if (ti.str(1) == "max_fame") has_max_fame = true;
+    }
     {
         Statement q(db_, has_prof
-            ? "SELECT c.id,c.name,COALESCE(p.level,c.level),COALESCE(p.job,0),COALESCE(p.grow_type,0),COALESCE(p.fame,0) "
-              "FROM characters c LEFT JOIN native_character_profile p ON p.role=c.id WHERE c.account=? ORDER BY c.id"
-            : "SELECT id,name,level,0,0,0 FROM characters WHERE account=? ORDER BY id");
+            ? (has_max_fame
+                ? "SELECT c.id,c.name,COALESCE(p.level,c.level),COALESCE(p.job,0),COALESCE(p.grow_type,0),COALESCE(p.fame,0),COALESCE(p.max_fame,0) "
+                  "FROM characters c LEFT JOIN native_character_profile p ON p.role=c.id WHERE c.account=? ORDER BY c.id"
+                : "SELECT c.id,c.name,COALESCE(p.level,c.level),COALESCE(p.job,0),COALESCE(p.grow_type,0),COALESCE(p.fame,0),COALESCE(p.fame,0) "
+                  "FROM characters c LEFT JOIN native_character_profile p ON p.role=c.id WHERE c.account=? ORDER BY c.id")
+            : "SELECT id,name,level,0,0,0,0 FROM characters WHERE account=? ORDER BY id");
         q.number(1, account);
         while (q.next()) {
+            const auto fv = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)));
+            const auto mfv = std::max(fv, static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(6))));
             m.chars.push_back({
                 q.number(0),
                 q.str(1),
                 static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(2), 1, 255)),
                 static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(3), 0, 255)),
                 static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(4), 0, 255)),
-                static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)))
+                fv,
+                mfv
             });
         }
     }
@@ -4803,22 +4869,84 @@ std::vector<Store::AdventureCharSummary> Store::load_account_char_summaries(std:
     const std::scoped_lock lock(mu_);
     std::vector<AdventureCharSummary> out;
     const bool has_prof = one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_character_profile'") != 0;
+    bool has_max_fame = false;
+    if (has_prof) {
+        Statement ti(db_, "PRAGMA table_info(native_character_profile)");
+        while (ti.next()) if (ti.str(1) == "max_fame") has_max_fame = true;
+    }
     Statement q(db_, has_prof
-        ? "SELECT c.id,c.name,COALESCE(p.level,c.level),COALESCE(p.job,0),COALESCE(p.grow_type,0),COALESCE(p.fame,0) "
-          "FROM characters c LEFT JOIN native_character_profile p ON p.role=c.id WHERE c.account=? ORDER BY c.id"
-        : "SELECT id,name,level,0,0,0 FROM characters WHERE account=? ORDER BY id");
+        ? (has_max_fame
+            ? "SELECT c.id,c.name,COALESCE(p.level,c.level),COALESCE(p.job,0),COALESCE(p.grow_type,0),COALESCE(p.fame,0),COALESCE(p.max_fame,0) "
+              "FROM characters c LEFT JOIN native_character_profile p ON p.role=c.id WHERE c.account=? ORDER BY c.id"
+            : "SELECT c.id,c.name,COALESCE(p.level,c.level),COALESCE(p.job,0),COALESCE(p.grow_type,0),COALESCE(p.fame,0),COALESCE(p.fame,0) "
+              "FROM characters c LEFT JOIN native_character_profile p ON p.role=c.id WHERE c.account=? ORDER BY c.id")
+        : "SELECT id,name,level,0,0,0,0 FROM characters WHERE account=? ORDER BY id");
     q.number(1, account);
     while (q.next()) {
+        const auto fv = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)));
+        const auto mfv = std::max(fv, static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(6))));
         out.push_back({
             q.number(0),
             q.str(1),
             static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(2), 1, 255)),
             static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(3), 0, 255)),
             static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(4), 0, 255)),
-            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)))
+            fv,
+            mfv
         });
     }
     return out;
+}
+
+std::uint16_t Store::load_account_char_slot_limit(std::int64_t account, std::uint16_t default_limit) {
+    const std::scoped_lock lock(mu_);
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_account_char_slots'")) {
+        return default_limit;
+    }
+    Statement q(db_, "SELECT slot_limit FROM native_account_char_slots WHERE account_id=?");
+    q.number(1, account);
+    if (!q.next()) return default_limit;
+    const auto raw = q.number(0);
+    return static_cast<std::uint16_t>(std::clamp<std::int64_t>(raw, default_limit, 100));
+}
+
+std::uint16_t Store::save_account_char_slot_limit(std::int64_t account, std::uint16_t slot_limit) {
+    const auto clamped = static_cast<std::uint16_t>(std::clamp<int>(slot_limit, 23, 100));
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement q(db_,
+        "INSERT INTO native_account_char_slots(account_id,slot_limit) VALUES(?,?) "
+        "ON CONFLICT(account_id) DO UPDATE SET slot_limit=excluded.slot_limit");
+    q.number(1, account);
+    q.number(2, clamped);
+    q.write();
+    tx.commit();
+    return clamped;
+}
+
+std::optional<std::uint16_t> Store::expand_account_char_slot_limit(
+    std::int64_t account, std::uint16_t delta, std::uint16_t base_limit, std::uint16_t max_limit) {
+    if (delta == 0) return std::nullopt;
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    std::uint16_t cur = base_limit;
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_account_char_slots'")) {
+        Statement qr(db_, "SELECT slot_limit FROM native_account_char_slots WHERE account_id=?");
+        qr.number(1, account);
+        if (qr.next()) {
+            cur = static_cast<std::uint16_t>(std::clamp<std::int64_t>(qr.number(0), base_limit, max_limit));
+        }
+    }
+    if (static_cast<std::uint32_t>(cur) + delta > max_limit) return std::nullopt;
+    const auto next = static_cast<std::uint16_t>(cur + delta);
+    Statement qw(db_,
+        "INSERT INTO native_account_char_slots(account_id,slot_limit) VALUES(?,?) "
+        "ON CONFLICT(account_id) DO UPDATE SET slot_limit=excluded.slot_limit");
+    qw.number(1, account);
+    qw.number(2, next);
+    qw.write();
+    tx.commit();
+    return next;
 }
 
 }

@@ -19,6 +19,9 @@ using Bytes = std::vector<byte>;
 inline constexpr bool native_115_layout_verified = false;
 inline constexpr bool male_slayer_only = true;
 inline constexpr std::uint16_t capacity = 16;
+inline constexpr std::uint16_t base_capacity_115 = 23;
+inline constexpr std::uint16_t max_purchasable_slots_115 = 77;
+inline constexpr std::uint16_t max_capacity_115 = 100;
 inline constexpr std::size_t row_fixed_bytes = 111; // Includes slot and name length.
 struct Row {
     std::uint16_t slot;
@@ -67,10 +70,12 @@ inline void padding(std::span<const byte> tail, std::size_t alignment) {
 }
 }
 
-inline Bytes roster(std::span<const Row> rows) {
-    if (rows.size() > capacity) throw std::runtime_error("candidate roster capacity exceeded");
+inline Bytes roster(std::span<const Row> rows, std::uint16_t slot_capacity = capacity) {
+    if (slot_capacity < 1 || slot_capacity > max_capacity_115)
+        throw std::runtime_error("candidate roster slot capacity out of bounds");
+    if (rows.size() > slot_capacity) throw std::runtime_error("candidate roster capacity exceeded");
     Bytes out{2, 1, 1}; // mode2, server1, channel1
-    detail::u16(out, capacity); detail::u16(out, 0); detail::u16(out, 0);
+    detail::u16(out, slot_capacity); detail::u16(out, 0); detail::u16(out, 0);
     detail::u32(out, 0); detail::u16(out, static_cast<std::uint16_t>(rows.size()));
     for (std::size_t index = 0; index < rows.size(); ++index) {
         const auto& row = rows[index];
@@ -88,7 +93,8 @@ inline Bytes roster(std::span<const Row> rows) {
         detail::u32(out, 0); out.push_back(1); // source default status bit
         detail::zero(out, 8 + 28); detail::u32(out, 0); detail::u16(out, 0);
         detail::zero(out, 3);
-        for (unsigned i = 0; i < 4; ++i) detail::u32(out, 0);
+        detail::u32(out, row.fame); // Verified 2.38.8.22 0x1457313a7 -> [char_info + 0x6b4] (cur_fame)
+        for (unsigned i = 1; i < 4; ++i) detail::u32(out, 0);
         detail::u16(out, 156); detail::u16(out, 0); detail::u32(out, 0);
     }
     out.insert(out.end(), {1, 0}); // page1, no event
@@ -141,8 +147,8 @@ inline CreateRequest create_request(std::span<const byte> plain) {
     return result;
 }
 
-inline Bytes create_success(std::uint16_t slot, std::string_view name) {
-    if (slot >= capacity) throw std::runtime_error("candidate creation slot outside capacity");
+inline Bytes create_success(std::uint16_t slot, std::string_view name, std::uint16_t slot_capacity = capacity) {
+    if (slot >= slot_capacity) throw std::runtime_error("candidate creation slot outside capacity");
     Bytes out{1}; detail::u16(out, slot); detail::name(out, name); return out;
 }
 }

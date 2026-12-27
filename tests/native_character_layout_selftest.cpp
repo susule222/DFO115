@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
         require(nc::observed_basic_options(nc::create_request(observed)),"actual115 ordinary create options rejected");
         observed[5+10+8]=0;require(!nc::observed_basic_options(nc::create_request(observed)),"unobserved creation profile accepted");
         require(nc::roster({}) == expected_empty, "empty roster exact vector");
-        const std::array<nc::Row, 2> rows{{{0,"Abc123"},{1,"Second"}}};
+        const std::array<nc::Row, 2> rows{{{0,"Abc123",1,0,0,12345u},{1,"Second",1,0,0,0u}}};
         const auto wire = nc::roster(rows);
         require(wire.size() == 25 + 2 * (111 + 6), "2.38 fixed row width");
         require(wire[13] == 2 && wire[14] == 0, "roster count");
@@ -39,6 +39,12 @@ int main(int argc, char** argv) {
             require(wire[after_name + 1] == 0 && wire[after_name + 2] == 0 && wire[after_name + 3] == 1,
                     "male Slayer base level");
             require(wire[after_name + 6] == 0, "empty equipment");
+            const auto fame_off = start + 111 + 6 - 24;
+            const auto fame_val = static_cast<std::uint32_t>(wire[fame_off]) |
+                                  (static_cast<std::uint32_t>(wire[fame_off + 1]) << 8) |
+                                  (static_cast<std::uint32_t>(wire[fame_off + 2]) << 16) |
+                                  (static_cast<std::uint32_t>(wire[fame_off + 3]) << 24);
+            require(fame_val == rows[i].fame, "2.38 roster fame at [char_info+0x6b4]");
             require(wire[start + 111 + 6 - 8] == 156 && wire[start + 111 + 6 - 7] == 0,
                     "2.38 fatigue offset");
         }

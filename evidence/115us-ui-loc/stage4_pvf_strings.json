@@ -82,11 +82,11 @@
       "l1": 0,
       "l2": 0,
       "l2_5": 0,
-      "l3": 5,
+      "l3": 6,
       "l4": 1511,
       "rx": 0,
-      "changed": 1516,
-      "rem_en": 3175
+      "changed": 1517,
+      "rem_en": 3174
     },
     {
       "table": "string/dungeon.uv.str",
@@ -117,31 +117,31 @@
       "l2_5": 5,
       "l3": 0,
       "l4": 0,
-      "rx": 24,
-      "changed": 20649,
-      "rem_en": 192476
+      "rx": 32,
+      "changed": 20657,
+      "rem_en": 192468
     },
     {
       "table": "string/etc.uv.str",
       "l1": 116,
       "l2": 23,
       "l2_5": 0,
-      "l3": 2,
+      "l3": 14,
       "l4": 0,
-      "rx": 15,
-      "changed": 156,
-      "rem_en": 4823
+      "rx": 100,
+      "changed": 253,
+      "rem_en": 4726
     },
     {
       "table": "string/event.uv.str",
       "l1": 344,
       "l2": 173,
       "l2_5": 0,
-      "l3": 0,
+      "l3": 1,
       "l4": 0,
       "rx": 0,
-      "changed": 517,
-      "rem_en": 8139
+      "changed": 518,
+      "rem_en": 8138
     },
     {
       "table": "string/itemshop.uv.str",
@@ -150,9 +150,9 @@
       "l2_5": 0,
       "l3": 21,
       "l4": 0,
-      "rx": 0,
-      "changed": 23,
-      "rem_en": 312
+      "rx": 1,
+      "changed": 24,
+      "rem_en": 311
     },
     {
       "table": "string/map.uv.str",
@@ -267,24 +267,24 @@
     {
       "table": "string/stackable.uv.str",
       "l1": 1213,
-      "l2": 19115,
-      "l2_5": 1028,
-      "l3": 2272,
+      "l2": 18831,
+      "l2_5": 940,
+      "l3": 3246,
       "l4": 0,
-      "rx": 709,
-      "changed": 24337,
-      "rem_en": 112405
+      "rx": 5280,
+      "changed": 29510,
+      "rem_en": 107232
     },
     {
       "table": "string/ui.uv.str",
       "l1": 256,
       "l2": 209,
       "l2_5": 0,
-      "l3": 12,
+      "l3": 17,
       "l4": 0,
       "rx": 0,
-      "changed": 477,
-      "rem_en": 5194
+      "changed": 482,
+      "rem_en": 5189
     },
     {
       "table": "string/worldmap.uv.str",
@@ -299,12 +299,12 @@
     }
   ],
   "total_l1": 3423,
-  "total_l2": 39638,
-  "total_l2_5": 1033,
-  "total_l3": 2325,
+  "total_l2": 39354,
+  "total_l2_5": 945,
+  "total_l3": 3318,
   "total_l4_dstr": 1511,
-  "total_regex": 772,
-  "total_changed": 48702,
+  "total_regex": 5437,
+  "total_changed": 53988,
   "xui_files_changed": 0,
   "xui_attrs_changed": 0,
   "screenshot_samples": [
@@ -512,6 +512,69 @@
       "after": "绑定安全令牌(OTP)"
     },
     {
+      "table": "string/dnf.uv.str",
+      "key": "508000406",
+      "src": "l3",
+      "before": "Unstable Rift Contract",
+      "after": "不稳定裂缝契约"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "equipmentpartset_271",
+      "src": "rx",
+      "before": "Valhalla Package",
+      "after": "英灵殿礼包"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_500330018",
+      "src": "rx",
+      "before": "The Awakened Ones",
+      "after": "觉醒之人礼包"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_500330021",
+      "src": "rx",
+      "before": "The Awakened Ones (Prime)",
+      "after": "觉醒之人礼包 [机械元首]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_500330050",
+      "src": "rx",
+      "before": "NINJA",
+      "after": "忍者礼包"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_500330053",
+      "src": "rx",
+      "before": "NINJA (Prime)",
+      "after": "忍者礼包 [机械元首]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "equipmentpartset_200_gldf",
+      "src": "rx",
+      "before": "Elemental Heroes Package",
+      "after": "元素英雄礼包"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "crdic_500990644",
+      "src": "rx",
+      "before": "Cutie Beauty Bunny Package",
+      "after": "甜心兔女郎礼包"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "crdic_500990772",
+      "src": "rx",
+      "before": "Cutie Beauty Bunny Package",
+      "after": "甜心兔女郎礼包"
+    },
+    {
       "table": "string/equipment.uv.str",
       "key": "name_500991394",
       "src": "rx",
@@ -681,192 +744,129 @@
     },
     {
       "table": "string/etc.uv.str",
-      "key": "gldf_hc_2026MileageShopS3_2",
+      "key": "hc_MileageShop_327",
       "src": "l3",
-      "before": "Super Megaphone (Account-Bound)",
-      "after": "超级服务器喇叭（账号绑定）"
+      "before": "[M] Rare Avatar Option Change Cube",
+      "after": "[积分] 稀有装扮属性变更魔方"
     },
     {
       "table": "string/etc.uv.str",
-      "key": "sm_m_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Slayer (M) Black Ink Remanence",
-      "after": "鬼剑士（男）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "sm_f_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Slayer (F) Black Ink Remanence",
-      "after": "鬼剑士（女）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "ft_m_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Fighter (M) Black Ink Remanence",
-      "after": "格斗家（男）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "ft_f_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Fighter (F) Black Ink Remanence",
-      "after": "格斗家（女）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "gn_m_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Gunner (M) Black Ink Remanence",
-      "after": "神枪手（男）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "gn_f_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Gunner (F) Black Ink Remanence",
-      "after": "神枪手（女）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "mg_f_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Mage (F) Black Ink Remanence",
-      "after": "魔法师（女）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "mg_m_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Mage (M) Black Ink Remanence",
-      "after": "魔法师（男）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "pr_m_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Priest (M) Black Ink Remanence",
-      "after": "圣职者（男）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "pr_f_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Priest (F) Black Ink Remanence",
-      "after": "圣职者（女）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "th_f_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Thief (F) Black Ink Remanence",
-      "after": "暗夜使者（女）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "kn_f_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Knight (F) Black Ink Remanence",
-      "after": "守护者（女）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "dl_m_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Demonic Lancer (M) Black Ink Remanence",
-      "after": "魔枪士（男）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "gb_m_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Agent (M) Black Ink Remanence",
-      "after": "枪剑士（男）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "ac_f_dmarket_2026_blackink",
-      "src": "rx",
-      "before": "Archer (F) Black Ink Remanence",
-      "after": "弓箭手（女）水墨余韵"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "dmarket_2026_blackink",
+      "key": "hc_MileageShop_335",
       "src": "l3",
-      "before": "Black Ink Remanence",
-      "after": "水墨余韵"
+      "before": "[M] Pure Golden Extinguisher",
+      "after": "[积分] 纯净的黄金增幅书（清除）"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_23_waterbomb_02",
+      "table": "string/etc.uv.str",
+      "key": "hc_MileageShop_390",
       "src": "l3",
-      "before": "Component Exchange",
-      "after": "材料兑换"
+      "before": "[M] Radiant Harmonious Crystal Pouch",
+      "after": "[积分] 灿烂的协调结晶体礼袋"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_24_2wu_02",
+      "table": "string/etc.uv.str",
+      "key": "hc_MileageShop_393",
       "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
+      "before": "[M] Condensed Leiern Core Pouch",
+      "after": "[积分] 浓缩炉岩核礼袋"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_24_seon_02",
+      "table": "string/etc.uv.str",
+      "key": "hc_MileageShop_418",
       "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
+      "before": "[M] Mystical Armor Upgrade Ticket",
+      "after": "[积分] 神秘防具升级券"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_24_SNK_02",
+      "table": "string/etc.uv.str",
+      "key": "hc_MileageShop_420",
       "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
+      "before": "[M] Endkeeper of Order Ticket",
+      "after": "[积分] 深渊：最终调律者入场券"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_24_Summer_02",
-      "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
+      "table": "string/etc.uv.str",
+      "key": "selectcharacterbg_event_name_5000",
+      "src": "rx",
+      "before": "Legend of Olympus",
+      "after": "奥林匹斯传说礼包"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_24_phantom_02",
-      "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
+      "table": "string/etc.uv.str",
+      "key": "selectcharacterbg_event_name_5001",
+      "src": "rx",
+      "before": "Gothic Lolita",
+      "after": "哥特萝莉礼包"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_24_FateZero_02",
-      "src": "l3",
-      "before": "Content Exchange",
-      "after": "内容兑换"
+      "table": "string/etc.uv.str",
+      "key": "sm_m_dmarket_2019_2nd_a",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Omniblade]",
+      "after": "二次觉醒之人礼包 [剑神]"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_25_KnightsTemplar_02",
-      "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
+      "table": "string/etc.uv.str",
+      "key": "sm_m_dmarket_2019_2nd_b",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Dark Lord]",
+      "after": "二次觉醒之人礼包 [黑暗君主]"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_25BunnyBunnyArad_02",
-      "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
+      "table": "string/etc.uv.str",
+      "key": "sm_m_dmarket_2019_2nd_c",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Blood Evil]",
+      "after": "二次觉醒之人礼包 [帝血弑天]"
     },
     {
-      "table": "string/itemshop.uv.str",
-      "key": "tab_name_25_SAO_02",
-      "src": "l3",
-      "before": "Contents Exchange",
-      "after": "内容兑换"
+      "table": "string/etc.uv.str",
+      "key": "sm_m_dmarket_2019_2nd_d",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Indra]",
+      "after": "二次觉醒之人礼包 [天帝]"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "gn_m_dmarket_2019_2nd_a",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Prime]",
+      "after": "二次觉醒之人礼包 [机械元首]"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "gn_m_dmarket_2019_2nd_b",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Marshal]",
+      "after": "二次觉醒之人礼包 [元帅]"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "gn_m_dmarket_2019_2nd_c",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Raven]",
+      "after": "二次觉醒之人礼包 [掠天之翼]"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "gn_m_dmarket_2019_2nd_d",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Destroyer]",
+      "after": "二次觉醒之人礼包 [毁灭者]"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "pr_m_dmarket_2019_2nd_a",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Draconid]",
+      "after": "二次觉醒之人礼包 [龙骑士]"
+    },
+    {
+      "table": "string/etc.uv.str",
+      "key": "pr_m_dmarket_2019_2nd_b",
+      "src": "rx",
+      "before": "Awakened Ones the 2nd [Immortal]",
+      "after": "二次觉醒之人礼包 [永生者]"
     }
   ]
 }

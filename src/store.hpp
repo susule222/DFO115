@@ -326,6 +326,9 @@ public:
         std::uint8_t active_skill_tree{};
         std::int64_t fatigue_reset_day{0};
         std::uint32_t mileage{10000};
+        std::uint32_t max_fame{};
+        std::int64_t fame_bonus{0};
+        std::int64_t fame_base_calc{-1};
     };
     struct ShopLimitRecord {
         std::uint32_t scope{};
@@ -383,6 +386,7 @@ public:
         std::uint8_t job{};
         std::uint8_t grow_type{};
         std::uint32_t fame{};
+        std::uint32_t max_fame{};
     };
     struct CharacterStats {
         bool enabled{};
@@ -499,6 +503,13 @@ public:
     // Returns nullopt if never saved (caller may auto-populate active side quests).
     std::optional<std::vector<std::uint32_t>> load_quest_alarms(std::int64_t account, std::int64_t role);
     void save_quest_alarms(std::int64_t account, std::int64_t role, const std::vector<std::uint32_t>& ids);
+
+    // Account-level character slot capacity (115US base 23, max 100 = 23 + 77 purchasable).
+    std::uint16_t load_account_char_slot_limit(std::int64_t account, std::uint16_t default_limit = 23u);
+    std::uint16_t save_account_char_slot_limit(std::int64_t account, std::uint16_t slot_limit);
+    std::optional<std::uint16_t> expand_account_char_slot_limit(
+        std::int64_t account, std::uint16_t delta,
+        std::uint16_t base_limit = 23u, std::uint16_t max_limit = 100u);
 
     // Generalized inventory / equipment helpers (preserving legacy coat10400/move APIs above)
     struct InventoryGrantPolicy {

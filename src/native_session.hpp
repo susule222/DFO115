@@ -378,8 +378,13 @@ private:
         if(!selected_||!store_.role(account,*selected_))throw std::runtime_error("native selected role ownership missing");
         return *selected_;
     }
+    std::uint16_t account_char_slot_limit(std::int64_t account) const {
+        if (!scenario_.full_systems_enabled) return native_character::capacity;
+        return store_.load_account_char_slot_limit(account, native_character::base_capacity_115);
+    }
     std::vector<native_character::Row> rows(const std::vector<dfo::LocalRole>& roles) const {
-        if(roles.size()>native_character::capacity)throw std::runtime_error("native roster capacity exceeded");
+        const auto slot_cap = account_char_slot_limit(verified_account());
+        if(roles.size()>slot_cap)throw std::runtime_error("native roster capacity exceeded");
         std::vector<native_character::Row> out;
         for(const auto& role:roles){
             if(!scenario_.full_systems_enabled&&role.level!=1)throw std::runtime_error("native roster only supports level1");
@@ -394,13 +399,14 @@ private:
         return out;
     }
     void send_roster(std::int64_t account){
+        const auto slot_cap = account_char_slot_limit(account);
         const auto role_rows=rows(store_.roles(account));
-        send(2,native_character::roster(role_rows),0);
+        send(2,native_character::roster(role_rows, slot_cap),0);
         if(scenario_.full_systems_enabled){
             const auto adv=store_.load_adventure_profile(account);
             send(1363,native_adventure::encode_noti1363_club_name(adv.club_name),0);
         }
-        record("roster_sent","\"account_id\":"+std::to_string(account)+",\"role_count\":"+std::to_string(role_rows.size()));
+        record("roster_sent","\"account_id\":"+std::to_string(account)+",\"role_count\":"+std::to_string(role_rows.size())+",\"slot_limit\":"+std::to_string(slot_cap));
     }
     static Bytes full_actor_addition(std::int64_t role,std::uint64_t xp,const native_stats::Stats& base,std::uint32_t fame=0){
         if(role<=0||role>=65535)
@@ -564,24 +570,8 @@ private:
                     }
                 }
             }
-            const auto now_unix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-            const auto buffs=store_.load_buffs(account,role.id,now_unix);
-            const auto guild=store_.load_character_guild(account,role.id);
-            const auto gcontents=guild?store_.load_guild_contents(guild->id):std::vector<dfo::Store::GuildContentRecord>{};
-            if(guild){state.guild_id=guild->id;state.guild_name=guild->name;}
-            const auto expert=store_.load_expert_job(account,role.id);
-            state.expert_job=expert.job;
-            const auto& trees=*skill_trees;
-            const auto worn_tmp=store_.load_equipment_any(account,role.id);
-            const auto fb=native_fame::calculate(level,{},worn_tmp,trees[full_prof.active_skill_tree].skills.size(),buffs.size(),guild.has_value(),gcontents.size());
-            state.fame=std::max(full_prof.fame,fb.total());
-            if(state.fame!=full_prof.fame){
-                auto upd=full_prof;upd.fame=state.fame;store_.save_character_profile(account,role.id,upd);
-            }
-            record("fame_computed","\"character_id\":"+std::to_string(role.id)+",\"total\":"+std::to_string(fb.total())+
-                   ",\"level_fame\":"+std::to_string(fb.base_level)+",\"equip_fame\":"+std::to_string(fb.equipment)+
-                   ",\"skill_fame\":"+std::to_string(fb.skills)+",\"buff_fame\":"+std::to_string(fb.buffs)+
-                   ",\"guild_fame\":"+std::to_string(fb.guild));
+            const auto famed_prof=recalculate_and_apply_fame(account,role.id,false);
+            state.fame=famed_prof.fame;
         }
         // Fully encode before mutation/success output. Fresh position is committed
         // before SELECT success; any emit failure poisons the session for close.
@@ -690,13 +680,14 @@ private:
         if(!native_character::observed_basic_options(request))throw std::runtime_error("nonbaseline character options unsupported");
         auto roles=store_.roles(account);
         auto existing=std::find_if(roles.begin(),roles.end(),[&](const auto& role){return role.name==request.name;});
+        const auto slot_cap = account_char_slot_limit(account);
         if(existing==roles.end()){
-            if(roles.size()>=native_character::capacity||store_.role_name_exists(request.name))
+            if(roles.size()>=slot_cap||store_.role_name_exists(request.name))
                 throw std::runtime_error("native character capacity or name conflict");
             // Validate both serializers before committing the new name.
             const auto slot=static_cast<std::uint16_t>(roles.size());
-            (void)native_character::create_success(slot,request.name);
-            auto preview=rows(roles);preview.push_back({slot,request.name});(void)native_character::roster(preview);
+            (void)native_character::create_success(slot,request.name,slot_cap);
+            auto preview=rows(roles);preview.push_back({slot,request.name});(void)native_character::roster(preview,slot_cap);
             const auto id=scenario_.observe_slayer_prologue ? store_.create_native_prologue_role(account,request.name,native_prologue::slayer_route) : store_.create_role(account,request.name);
             record("character_committed","\"account_id\":"+std::to_string(account)+",\"character_id\":"+std::to_string(id)+",\"name\":"+quoted(request.name)+R"(,"profession":0,"level":1)");
             roles=store_.roles(account);
@@ -705,8 +696,8 @@ private:
         if(existing==roles.end())throw std::runtime_error("created character missing from owned roster");
         const auto slot=static_cast<std::uint16_t>(std::distance(roles.begin(),existing));
         const auto role_rows=rows(roles);
-        const auto ack=native_login::response(seed_,5,native_character::create_success(slot,request.name));
-        const auto roster=native_login::response(seed_,2,native_character::roster(role_rows),0);
+        const auto ack=native_login::response(seed_,5,native_character::create_success(slot,request.name,slot_cap));
+        const auto roster=native_login::response(seed_,2,native_character::roster(role_rows,slot_cap),0);
         emit_(ack);emit_(roster);record("create_ack_and_roster_sent","\"slot\":"+std::to_string(slot));
         sync_account_achievements(account, 0, false);
     }
@@ -1896,8 +1887,9 @@ public:
             send(473, native_buff::encode_various_buff_add(wire), 0);
         }
         send(345, native_misc::encode_titlebook_quests(store_.load_titlebook(account, role_id)), 0);
-        if (role_id > 0 && role_id < 65535 && prof.fame > 0) {
-            send(2257, native_fame::encode_fame_update(static_cast<std::uint16_t>(role_id), prof.fame, prof.fame), 0);
+        if (role_id > 0 && role_id < 65535 && (prof.fame > 0 || prof.max_fame > 0)) {
+            const auto mf = std::max(prof.fame, prof.max_fame);
+            send(2257, native_fame::encode_fame_update(static_cast<std::uint16_t>(role_id), prof.fame, mf), 0);
         }
         if (scenario_.emit_events_on_entry) {
             send(108, native_events::encode_active_events(native_events::default_active_events()), 0);
@@ -1908,6 +1900,7 @@ public:
         emit_shop_balances_and_limits(account, role_id, true);
         send(183, native_misc::encode_auction_hall_state_noti183(2), 0);
         send(99, native_misc::encode_new_mail_noti99(0), 0);
+        send(66, native_shop::encode_noti66_char_slot_limit(static_cast<std::uint8_t>(account_char_slot_limit(account))), 0);
         sync_account_achievements(account, role_id, false);
         emit_adventure_sync(account, role_id);
         send_dungeon_permissions();
@@ -2031,31 +2024,69 @@ public:
                ",\"town\":" + std::to_string(town) + ",\"area\":" + std::to_string(area) +
                ",\"x\":" + std::to_string(x) + ",\"y\":" + std::to_string(y));
     }
-    void refresh_fame(std::int64_t account, std::int64_t role_id) {
+    dfo::Store::CharacterProfile recalculate_and_apply_fame(
+        std::int64_t account, std::int64_t role_id, bool emit_updates,
+        bool force_noti2257 = false, bool* out_changed = nullptr) {
         const auto prof = store_.load_character_profile(account, role_id);
-        const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
         const auto buffs = store_.load_buffs(account, role_id, now_unix);
         const auto guild = store_.load_character_guild(account, role_id);
         const auto gcontents = guild ? store_.load_guild_contents(guild->id) : std::vector<dfo::Store::GuildContentRecord>{};
         const auto trees = store_.load_skill_trees(account, role_id, prof.level);
+        const auto worn_avatars = scenario_.full_systems_enabled
+            ? store_.load_worn_avatars(account, role_id)
+            : std::vector<dfo::Store::AvatarItemRecord>{};
+        const auto* icat = scenario_.item_catalog.get();
         const auto fb = scenario_.full_systems_enabled
             ? native_fame::calculate(prof.level, {}, store_.load_equipment_any(account, role_id),
                                      trees[prof.active_skill_tree].skills.size(), buffs.size(),
-                                     guild.has_value(), gcontents.size())
+                                     guild.has_value(), gcontents.size(), worn_avatars, icat)
             : native_fame::calculate(prof.level, store_.equipment(account, role_id), {},
                                      trees[prof.active_skill_tree].skills.size(), buffs.size(),
-                                     guild.has_value(), gcontents.size());
+                                     guild.has_value(), gcontents.size(), worn_avatars, icat);
+        const auto rec = native_fame::reconcile(prof, fb.total());
         const auto old_fame = prof.fame;
+        const auto old_max_fame = std::max(prof.fame, prof.max_fame);
         auto upd = prof;
-        upd.fame = fb.total();
-        store_.save_character_profile(account, role_id, upd);
-        if (role_id > 0 && role_id < 65535) {
-            send(2257, native_fame::encode_fame_update(static_cast<std::uint16_t>(role_id), fb.total(), fb.total()), 0);
+        upd.fame = rec.cur_fame;
+        upd.max_fame = rec.max_fame;
+        upd.fame_bonus = rec.fame_bonus;
+        upd.fame_base_calc = rec.fame_base_calc;
+        const bool state_changed = (upd.fame != old_fame) || (upd.max_fame != prof.max_fame) ||
+                                   (upd.fame_bonus != prof.fame_bonus) || (upd.fame_base_calc != prof.fame_base_calc);
+        const bool wire_changed = (upd.fame != old_fame) || (upd.max_fame != old_max_fame);
+        if (out_changed) *out_changed = wire_changed;
+        if (state_changed) {
+            store_.save_character_profile(account, role_id, upd);
         }
-        record("fame_updated", "\"character_id\":" + std::to_string(role_id) + ",\"fame\":" + std::to_string(fb.total()));
-        if (upd.fame != old_fame) {
+        record(emit_updates ? "fame_updated" : "fame_computed",
+               "\"character_id\":" + std::to_string(role_id) +
+               ",\"total\":" + std::to_string(fb.total()) +
+               ",\"fame\":" + std::to_string(upd.fame) +
+               ",\"max_fame\":" + std::to_string(upd.max_fame) +
+               ",\"fame_bonus\":" + std::to_string(upd.fame_bonus) +
+               ",\"level_fame\":" + std::to_string(fb.base_level) +
+               ",\"equip_fame\":" + std::to_string(fb.equipment) +
+               ",\"avatar_fame\":" + std::to_string(fb.avatars) +
+               ",\"skill_fame\":" + std::to_string(fb.skills) +
+               ",\"buff_fame\":" + std::to_string(fb.buffs) +
+               ",\"guild_fame\":" + std::to_string(fb.guild));
+        if (emit_updates && (force_noti2257 || wire_changed) && role_id > 0 && role_id < 65535) {
+            const auto actor = static_cast<std::uint16_t>(role_id);
+            send(2257, native_fame::encode_fame_update(actor, upd.fame, upd.max_fame), 0);
+        }
+        if (emit_updates && wire_changed) {
             sync_account_achievements(account, role_id, true);
+            if (scenario_.full_systems_enabled && role_id > 0 && role_id < 65535) {
+                const auto ov = build_adventure_overview(account, role_id, static_cast<std::uint16_t>(role_id));
+                send(1331, native_adventure::encode_noti1331_overview(ov, 2u), 0);
+            }
         }
+        return upd;
+    }
+    void refresh_fame(std::int64_t account, std::int64_t role_id) {
+        (void)recalculate_and_apply_fame(account, role_id, true, false);
     }
     std::optional<dfo::Store::InventoryGrantPolicy> make_item_grant_policy(
         std::uint32_t template_id, std::uint16_t fallback_durability = 0) const {
@@ -2133,7 +2164,7 @@ public:
     }
     void emit_shop_balances_and_limits(std::int64_t account, std::int64_t role_id, bool silent = true) {
         const auto prof = store_.load_character_profile(account, role_id);
-        send(53, native_shop::encode_noti53_cera_balance(prof.cera, silent, 0u), 0);
+        send(53, native_shop::encode_noti53_cera_balance(prof.cera, silent, 1u), 0);
         send(413, native_shop::encode_noti413_mileage_balance(prof.mileage, 0u), 0);
         send(693, native_shop::encode_noti693_buy_limits(0u, collect_shop_limits(account, role_id)), 0);
     }
@@ -2446,7 +2477,7 @@ public:
             } else if (def.cond_type == "achieve_honor") {
                 for (const auto& c : metrics.chars) {
                     if (def.cond_param0 < 0 || static_cast<std::int32_t>(c.job) == def.cond_param0) {
-                        val = std::max<std::uint32_t>(val, c.fame);
+                        val = std::max<std::uint32_t>(val, std::max(c.fame, c.max_fame));
                     }
                 }
             } else if (def.cond_type == "create_character") {
@@ -2686,10 +2717,18 @@ public:
         send(37, native_dungeon::encode_experience_noti37(prof.level, prof.exp, trees[0].sp, trees[1].sp, trees[0].tp, trees[1].tp), 0);
         if (xp_delta > 0) award_adventure_progress(account, role_id, xp_delta, 0u, false);
         if (prof.level > old_lv) {
+            bool fame_changed = false;
+            const auto famed_prof = recalculate_and_apply_fame(account, role_id, false, false, &fame_changed);
             const auto base = build_character_base_stats(account, role_id, prof.level);
-            send(2, full_actor_addition(role_id, prof.exp, base, prof.fame), 0);
+            send(2, full_actor_addition(role_id, famed_prof.exp, base, famed_prof.fame), 0);
             send(19, encode_skill_trees(prof.level, trees), 0);
-            refresh_fame(account, role_id);
+            if (fame_changed && role_id > 0 && role_id < 65535) {
+                const auto actor = static_cast<std::uint16_t>(role_id);
+                send(2257, native_fame::encode_fame_update(actor, famed_prof.fame, famed_prof.max_fame), 0);
+                if (scenario_.full_systems_enabled) {
+                    send(1331, native_adventure::encode_noti1331_overview(build_adventure_overview(account, role_id, actor), 2u), 0);
+                }
+            }
             send_quest_lists(account, role_id);
             sync_account_achievements(account, role_id, true);
             record("character_leveled_up", "\"from\":" + std::to_string(old_lv) +
@@ -3256,6 +3295,7 @@ public:
             store_.save_character_profile(account, role_id, prof);
             send(260, native_buff::encode_skill_tree_switch_ack(*tree), 1);
             send(19, encode_skill_trees(prof.level, store_.load_skill_trees(account, role_id, prof.level)), 0);
+            refresh_fame(account, role_id);
             record("skill_tree_switched", "\"tree\":" + std::to_string(*tree));
             return true;
         }
@@ -3532,6 +3572,22 @@ public:
             const auto req = native_events::decode_use_stackable_action(payload);
             if (!req) { send(507, native_events::encode_event_refusal(1), 1); return true; }
             try {
+                const auto inv = store_.native_inventory(account, role_id);
+                const auto it = std::find_if(inv.begin(), inv.end(), [&](const auto& row) { return row.slot == static_cast<int>(req->slot); });
+                if (it != inv.end() && native_shop::is_usable_char_slot_ticket(it->template_id)) {
+                    const auto new_limit = store_.expand_account_char_slot_limit(
+                        account, 1u, native_character::base_capacity_115, native_character::max_capacity_115);
+                    if (!new_limit) {
+                        send(507, native_events::encode_event_refusal(1), 1);
+                        return true;
+                    }
+                    store_.consume_inventory_item(account, role_id, req->slot, 1u);
+                    send(507, native_events::encode_use_stackable_action_success(*req), 1);
+                    emit_inventory_refresh(account, role_id);
+                    send(66, native_shop::encode_noti66_char_slot_limit(static_cast<std::uint8_t>(*new_limit)), 0);
+                    record("character_slot_expanded", "\"source\":\"cmd507\",\"item_id\":" + std::to_string(it->template_id) + ",\"new_limit\":" + std::to_string(*new_limit));
+                    return true;
+                }
                 store_.consume_inventory_item(account, role_id, req->slot, 1);
                 const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
                 store_.upsert_buff(account, role_id, {8000u + (req->action_type & 0xffu), req->action_type, 1, 1, now_unix + 1800, "item"});
@@ -3539,6 +3595,7 @@ public:
                 send(473, native_buff::encode_various_buff_add(add), 0);
                 send(507, native_events::encode_use_stackable_action_success(*req), 1);
                 emit_inventory_refresh(account, role_id);
+                refresh_fame(account, role_id);
                 return true;
             } catch (...) {
                 send(507, native_events::encode_event_refusal(1), 1);
@@ -3626,6 +3683,7 @@ public:
             std::uint32_t total_bonus_mileage = 0;
             std::unordered_map<std::uint32_t, std::uint32_t> batch_limit_used;
             std::size_t need_avatar_slots = 0, need_bag_slots = 0;
+            std::uint32_t planned_char_slot_expansions = 0;
             for (const auto& it : req->items) {
                 const std::uint8_t shop_kind = req->is_mileage ? 1u : 0u;
                 const auto* prod = scat.find_cash_product(shop_kind, it.goods_no);
@@ -3669,9 +3727,23 @@ public:
                     pb.gold_cost = static_cast<std::uint64_t>(prod->gold_price) * q;
                     total_gold += pb.gold_cost;
                 }
-                if (is_avatar_template(prod->item_id, prod->is_avatar)) need_avatar_slots += q;
-                else need_bag_slots += 1;
+                if (native_shop::is_direct_char_slot_kit(prod->item_id)) {
+                    const auto add_slots = static_cast<std::uint64_t>(std::max<std::uint32_t>(1u, prod->count)) * q;
+                    planned_char_slot_expansions += static_cast<std::uint32_t>(std::min<std::uint64_t>(100ull, add_slots));
+                } else if (is_avatar_template(prod->item_id, prod->is_avatar)) {
+                    need_avatar_slots += q;
+                } else {
+                    need_bag_slots += 1;
+                }
                 planned.push_back(pb);
+            }
+            if (planned_char_slot_expansions > 0) {
+                const auto cur_slots = account_char_slot_limit(account);
+                if (static_cast<std::uint32_t>(cur_slots) + planned_char_slot_expansions > native_character::max_capacity_115) {
+                    send(64, native_shop::encode_cera_buy_refused(14u), 1);
+                    record("cashshop_buy_rejected", "\"reason\":\"char_slot_limit_reached\",\"current\":" + std::to_string(cur_slots) + ",\"add\":" + std::to_string(planned_char_slot_expansions));
+                    return true;
+                }
             }
             auto prof = store_.load_character_profile(account, role_id);
             if (prof.cera < total_cera) {
@@ -3709,25 +3781,41 @@ public:
 
             std::vector<native_inventory::OrdinaryItem> updated_normal;
             std::vector<native_inventory::OrdinaryItem> updated_avatars;
+            std::uint16_t expanded_char_slots_to = 0;
             bool touched_limits = false;
             const std::uint32_t batch_total = static_cast<std::uint32_t>(planned.size());
             for (std::uint32_t i = 0; i < batch_total; ++i) {
                 const auto& pb = planned[i];
                 const std::uint64_t grant_qty = static_cast<std::uint64_t>(pb.prod->count) * pb.qty;
                 const std::uint32_t safe_qty = grant_qty > 999999ull ? 999999u : static_cast<std::uint32_t>(grant_qty);
-                bool got_avatar = false;
-                try {
-                    const auto rows = grant_shop_item(account, role_id, pb.prod->item_id, safe_qty, pb.prod->is_avatar, got_avatar);
-                    if (got_avatar) updated_avatars.insert(updated_avatars.end(), rows.begin(), rows.end());
-                    else updated_normal.insert(updated_normal.end(), rows.begin(), rows.end());
-                } catch (...) {
-                    // Refund already deducted currencies on unexpected storage fault
-                    prof.cera = static_cast<std::uint32_t>(prof.cera + total_cera);
-                    prof.gold = static_cast<std::uint32_t>(prof.gold + total_gold);
-                    prof.mileage = old_mileage;
-                    store_.save_character_profile(account, role_id, prof);
-                    send(64, native_shop::encode_cera_buy_refused(10u), 1);
-                    return true;
+                if (native_shop::is_direct_char_slot_kit(pb.prod->item_id)) {
+                    const auto delta = static_cast<std::uint16_t>(std::min<std::uint64_t>(100ull, std::max<std::uint64_t>(1ull, grant_qty)));
+                    const auto new_limit = store_.expand_account_char_slot_limit(
+                        account, delta, native_character::base_capacity_115, native_character::max_capacity_115);
+                    if (!new_limit) {
+                        prof.cera = static_cast<std::uint32_t>(prof.cera + total_cera);
+                        prof.gold = static_cast<std::uint32_t>(prof.gold + total_gold);
+                        prof.mileage = old_mileage;
+                        store_.save_character_profile(account, role_id, prof);
+                        send(64, native_shop::encode_cera_buy_refused(14u), 1);
+                        return true;
+                    }
+                    expanded_char_slots_to = *new_limit;
+                } else {
+                    bool got_avatar = false;
+                    try {
+                        const auto rows = grant_shop_item(account, role_id, pb.prod->item_id, safe_qty, pb.prod->is_avatar, got_avatar);
+                        if (got_avatar) updated_avatars.insert(updated_avatars.end(), rows.begin(), rows.end());
+                        else updated_normal.insert(updated_normal.end(), rows.begin(), rows.end());
+                    } catch (...) {
+                        // Refund already deducted currencies on unexpected storage fault
+                        prof.cera = static_cast<std::uint32_t>(prof.cera + total_cera);
+                        prof.gold = static_cast<std::uint32_t>(prof.gold + total_gold);
+                        prof.mileage = old_mileage;
+                        store_.save_character_profile(account, role_id, prof);
+                        send(64, native_shop::encode_cera_buy_refused(10u), 1);
+                        return true;
+                    }
                 }
                 if (pb.prod->limit_count > 0) {
                     store_.increment_shop_limit(account, role_id, pb.prod->kind, pb.prod->goods_no, pb.qty);
@@ -3737,10 +3825,14 @@ public:
                     pb.use_mileage ? 1u : 0u, pb.prod->goods_no, i + 1u, batch_total,
                     pb.unit_price, pb.qty, pb.use_mileage ? 5u : (pb.gold_cost > 0 ? 0u : 4u)), 1);
             }
+            if (expanded_char_slots_to > 0) {
+                send(66, native_shop::encode_noti66_char_slot_limit(static_cast<std::uint8_t>(expanded_char_slots_to)), 0);
+                record("character_slot_expanded", "\"source\":\"cmd64\",\"new_limit\":" + std::to_string(expanded_char_slots_to));
+            }
             if (!updated_normal.empty()) send(14, native_shop::encode_noti14_items(0u, updated_normal), 0);
             if (!updated_avatars.empty()) emit_avatar_bag(account, role_id);
             if (total_gold > 0) send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
-            send(53, native_shop::encode_noti53_cera_balance(prof.cera, true, 0u), 0);
+            send(53, native_shop::encode_noti53_cera_balance(prof.cera, true, 1u), 0);
             send(413, native_shop::encode_noti413_mileage_balance(prof.mileage, 0u), 0);
             if (total_bonus_mileage > 0) send(524, native_shop::encode_noti524_mileage_gain(old_mileage, prof.mileage, 0u), 0);
             if (touched_limits) send(693, native_shop::encode_noti693_buy_limits(0u, collect_shop_limits(account, role_id)), 0);
@@ -3891,6 +3983,25 @@ public:
                 send(160, native_shop::encode_booster_open_160_refused(1u), 1);
                 return true;
             }
+            if (native_shop::is_usable_char_slot_ticket(req->item_id)) {
+                const auto new_limit = store_.expand_account_char_slot_limit(
+                    account, 1u, native_character::base_capacity_115, native_character::max_capacity_115);
+                if (!new_limit) {
+                    send(160, native_shop::encode_booster_open_160_refused(2u), 1);
+                    return true;
+                }
+                try {
+                    store_.consume_inventory_item(account, role_id, req->slot, 1u);
+                } catch (...) {
+                    send(160, native_shop::encode_booster_open_160_refused(1u), 1);
+                    return true;
+                }
+                send(160, native_shop::encode_booster_open_160_ack(req->slot, req->item_id, 1u, {}), 1);
+                emit_inventory_refresh(account, role_id);
+                send(66, native_shop::encode_noti66_char_slot_limit(static_cast<std::uint8_t>(*new_limit)), 0);
+                record("character_slot_expanded", "\"source\":\"cmd160\",\"item_id\":" + std::to_string(req->item_id) + ",\"new_limit\":" + std::to_string(*new_limit));
+                return true;
+            }
             const auto* bdef = effective_shop_catalog().find_booster(req->item_id);
             if (!bdef || bdef->rewards.empty()) {
                 send(160, native_shop::encode_booster_open_160_refused(2u), 1);
@@ -3937,6 +4048,20 @@ public:
             const auto inv = store_.native_inventory(account, role_id);
             auto it = std::find_if(inv.begin(), inv.end(), [&](const auto& row) { return row.slot == static_cast<int>(req->slot); });
             if (it == inv.end()) return true;
+            if (native_shop::is_usable_char_slot_ticket(it->template_id)) {
+                const auto new_limit = store_.expand_account_char_slot_limit(
+                    account, 1u, native_character::base_capacity_115, native_character::max_capacity_115);
+                if (!new_limit) return true;
+                try {
+                    store_.consume_inventory_item(account, role_id, req->slot, 1u);
+                } catch (...) {
+                    return true;
+                }
+                emit_inventory_refresh(account, role_id);
+                send(66, native_shop::encode_noti66_char_slot_limit(static_cast<std::uint8_t>(*new_limit)), 0);
+                record("character_slot_expanded", "\"source\":\"cmd510\",\"item_id\":" + std::to_string(it->template_id) + ",\"new_limit\":" + std::to_string(*new_limit));
+                return true;
+            }
             const auto* bdef = effective_shop_catalog().find_booster(it->template_id);
             if (!bdef || bdef->rewards.empty()) return true;
             try {
@@ -4112,10 +4237,18 @@ public:
                 const auto trees = store_.load_skill_trees(account, role_id, prof.level);
                 send(37, native_dungeon::encode_experience_noti37(prof.level, prof.exp, trees[0].sp, trees[1].sp, trees[0].tp, trees[1].tp), 0);
                 if (prof.level > old_lv) {
+                    bool fame_changed = false;
+                    const auto famed_prof = recalculate_and_apply_fame(account, role_id, false, false, &fame_changed);
                     const auto base = build_character_base_stats(account, role_id, prof.level);
-                    send(2, full_actor_addition(role_id, prof.exp, base, prof.fame), 0);
+                    send(2, full_actor_addition(role_id, famed_prof.exp, base, famed_prof.fame), 0);
                     send(19, encode_skill_trees(prof.level, trees), 0);
-                    refresh_fame(account, role_id);
+                    if (fame_changed && role_id > 0 && role_id < 65535) {
+                        const auto actor = static_cast<std::uint16_t>(role_id);
+                        send(2257, native_fame::encode_fame_update(actor, famed_prof.fame, famed_prof.max_fame), 0);
+                        if (scenario_.full_systems_enabled) {
+                            send(1331, native_adventure::encode_noti1331_overview(build_adventure_overview(account, role_id, actor), 2u), 0);
+                        }
+                    }
                     send_quest_lists(account, role_id);
                     sync_account_achievements(account, role_id, true);
                 }
@@ -4494,18 +4627,10 @@ public:
             const auto account = verified_account();
             const auto role_id = owned_selected();
             res.role_id = role_id;
-            const auto prof = store_.load_character_profile(account, role_id);
+            const auto prof = recalculate_and_apply_fame(account, role_id, false);
             const auto trees = store_.load_skill_trees(account, role_id, prof.level);
-            const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            const auto buffs = store_.load_buffs(account, role_id, now_unix);
-            const auto guild = store_.load_character_guild(account, role_id);
-            const auto gcontents = guild ? store_.load_guild_contents(guild->id) : std::vector<dfo::Store::GuildContentRecord>{};
-            const auto fb = native_fame::calculate(
-                prof.level, {}, store_.load_equipment_any(account, role_id),
-                trees[prof.active_skill_tree].skills.size(),
-                buffs.size(), guild.has_value(), gcontents.size());
-            const auto eff_fame = std::max(prof.fame, fb.total());
+            const auto eff_fame = prof.fame;
+            const auto eff_max_fame = std::max(prof.fame, prof.max_fame);
             const bool is_all = (scope.empty() || scope == "all");
 
             if (is_all || scope == "items") {
@@ -4529,7 +4654,7 @@ public:
                     send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
                     res.pushed.push_back("noti14_gold");
                 }
-                send(53, native_shop::encode_noti53_cera_balance(prof.cera, true, 0u), 0);
+                send(53, native_shop::encode_noti53_cera_balance(prof.cera, true, 1u), 0);
                 res.pushed.push_back("noti53_cera");
                 send(413, native_shop::encode_noti413_mileage_balance(prof.mileage, 0u), 0);
                 res.pushed.push_back("noti413_mileage");
@@ -4542,7 +4667,7 @@ public:
                 res.pushed.push_back("noti19_skills");
                 if (role_id > 0 && role_id < 65535) {
                     send(2257, native_fame::encode_fame_update(
-                        static_cast<std::uint16_t>(role_id), eff_fame, eff_fame), 0);
+                        static_cast<std::uint16_t>(role_id), eff_fame, eff_max_fame), 0);
                     res.pushed.push_back("noti2257_fame");
                 }
                 send_quest_lists(account, role_id);
@@ -4554,7 +4679,7 @@ public:
                 res.pushed.push_back("noti2_stats");
                 if (role_id > 0 && role_id < 65535) {
                     send(2257, native_fame::encode_fame_update(
-                        static_cast<std::uint16_t>(role_id), eff_fame, eff_fame), 0);
+                        static_cast<std::uint16_t>(role_id), eff_fame, eff_max_fame), 0);
                     res.pushed.push_back("noti2257_fame");
                 }
             }

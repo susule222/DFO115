@@ -122,8 +122,8 @@ void test_wire_codecs() {
     }
     // 5. NOTI 53, NOTI 413, NOTI 693, ACK 2122
     {
-        const auto n53 = shop::encode_noti53_cera_balance(5000, true, 0);
-        require(n53.size() == 9 && n53[0] == 1 && get32(n53, 1) == 5000u, "noti53");
+        const auto n53 = shop::encode_noti53_cera_balance(5000, true);
+        require(n53.size() == 9 && n53[0] == 1 && get32(n53, 1) == 5000u && get32(n53, 5) == 1u, "noti53");
         const auto n413 = shop::encode_noti413_mileage_balance(1234, 0);
         require(n413.size() == 9 && n413[0] == 0 && get32(n413, 1) == 1234u && get32(n413, 5) == 1234u, "noti413");
         const auto n693 = shop::encode_noti693_buy_limits(0, {{3003022u, 1u}});
@@ -161,6 +161,10 @@ void test_real_catalog_files() {
     require(mil && mil->mileage_price == 350u, "Mileage item 3600135 = 350 M");
     const auto* box = cat.find_cash_product(0, 3000254u);
     require(box && box->cera_price == 7900u && box->bonus_mileage == 790u, "Mystical Arcane Box x100");
+    const auto* slot_kit = cat.find_cash_product(0, 3000152u);
+    require(slot_kit && slot_kit->item_id == 2660239u && slot_kit->cera_price == 290u, "Character Slot Expansion Kit 3000152");
+    const auto* neo_prem = cat.find_cash_product(0, 3500032u);
+    require(neo_prem && neo_prem->item_id == 590714300u && neo_prem->cera_price == 1560u, "Neo Premium Contract Plus 30d");
 }
 
 void test_session_end_to_end() {
@@ -185,6 +189,8 @@ void test_session_end_to_end() {
     scat->add_cash_product_for_test({0, 3400250u, 590713426u, 1, 0, 2000000, 0, 0, false, 0, 1, "package"});
     scat->add_cash_product_for_test({1, 3600135u, 590723580u, 1, 0, 0, 350, 0, false, 0, 0, "mileage:item"});
     scat->add_cash_product_for_test({0, 9999001u, 1000u, 1, 50000, 0, 0, 0, false, 0, 0, "item"});
+    scat->add_cash_product_for_test({0, 3000152u, 2660239u, 1, 290, 0, 0, 0, false, 0, 0, "item mod or ext"});
+    scat->add_cash_product_for_test({0, 3500032u, 590714300u, 1, 1560, 0, 0, 0, false, 0, 0, "item period or contract"});
     scat->add_npc_price_for_test(1000u, {200u, 50u, 'S'});
     scat->add_booster_for_test({590713836u, "pkg", 0, {{1000u, 3u}}});
 
@@ -205,14 +211,28 @@ void test_session_end_to_end() {
     s.start();
     { Bytes p; put_str(p, "shopuser"); p.push_back(0); send_cmd(1554, p); }
     { Bytes p; put_str(p, "shopuser"); put_str(p, "Local-Pass-123!"); p.resize(p.size() + 28); send_cmd(1, p); }
+    cap.clear();
+    send_cmd(8, Bytes{255, 255, 2, 0, 0, 0, 0, 0});
+    {
+        require(cap.find_last(2, 0) != nullptr, "roster NOTI 2");
+        const auto rp = pkt_plain(seed, *cap.find_last(2, 0));
+        require(rp.size() >= 15u && get16(rp, 3) == 23u, "fresh 115US account roster base capacity is 23");
+    }
+    cap.clear();
     { Bytes p; put32(p, 0); send_cmd(4, p); }
     require(s.entry_sent(), "entered town");
     s.complete_entry();
+    {
+        require(cap.find_last(66, 0) != nullptr, "entry noti66 char slot sync");
+        const auto n66 = pkt_plain(seed, *cap.find_last(66, 0));
+        require(n66.size() >= 3u && n66[0] == 0x08 && n66[1] == 0x00 && n66[2] == 23u, "entry noti66 reports 23 slots");
+    }
 
     // Verify entry pushed NOTI 53 (CERA), NOTI 413 (Mileage), NOTI 13 space=1 (Avatar bag)
     require(cap.find_last(53, 0) != nullptr, "entry noti53");
     require(cap.find_last(413, 0) != nullptr, "entry noti413");
     require(get32(pkt_plain(seed, *cap.find_last(53, 0)), 1) == 10000u, "entry cera 10000");
+    require(get32(pkt_plain(seed, *cap.find_last(53, 0)), 5) == 1u, "entry cera shop privilege allowed");
     require(get32(pkt_plain(seed, *cap.find_last(413, 0)), 1) == 1000u, "entry mileage 1000");
 
     // 1. CMD 63 + CMD 2036 + CMD 200 + CMD 252 + CMD 2122
@@ -239,6 +259,20 @@ void test_session_end_to_end() {
     prof = store.load_character_profile(acc, role_id);
     require(prof.cera == 9670u && prof.mileage == 1009u, "cera deducted & mileage earned");
 
+    // 2b. Buy Neo Premium Contract Plus 30d (3500032 = 1560 CERA) and verify privilege stays 1
+    cap.clear();
+    send_cmd(64, build_cmd64_std(0, {{3500032u, 1u}}));
+    require(cap.find_last(64, 1) && pkt_plain(seed, *cap.find_last(64, 1))[0] == 1, "buy neo premium contract ok");
+    require(cap.find_last(53, 0) && get32(pkt_plain(seed, *cap.find_last(53, 0)), 5) == 1u, "post-buy privilege stays 1");
+    require(store.load_character_profile(acc, role_id).cera == 8110u, "contract 1560 cera deducted");
+    {
+        bool found_contract = false;
+        for (const auto& it : store.native_inventory(acc, role_id)) {
+            if (it.template_id == 590714300u) found_contract = true;
+        }
+        require(found_contract, "contract item delivered to inventory");
+    }
+
     // 3. Open bought booster box (CMD 160) -> grants 3x item 1000
     {
         const auto inv = store.native_inventory(acc, role_id);
@@ -256,11 +290,11 @@ void test_session_end_to_end() {
         require(cap.find_last(160, 1) && pkt_plain(seed, *cap.find_last(160, 1))[0] == 1, "booster open ok");
     }
 
-    // 4. Buy Mileage item (3600135 = 350 Mileage)
+    // 4. Buy Mileage item (3600135 = 350 Mileage); 1009 + 46 (from 1560 CERA contract) - 350 = 705
     cap.clear();
     send_cmd(64, build_cmd64_std(1, {{3600135u, 1u}}));
     require(cap.find_last(64, 1) && pkt_plain(seed, *cap.find_last(64, 1))[0] == 1, "buy mileage item ok");
-    require(store.load_character_profile(acc, role_id).mileage == 659u, "mileage deducted");
+    require(store.load_character_profile(acc, role_id).mileage == 705u, "mileage deducted");
 
     // 5. Buy Avatar (3107733 = 120 CERA) -> goes to space=1 avatar inventory
     cap.clear();
@@ -320,6 +354,99 @@ void test_session_end_to_end() {
         send_cmd(310, bb);
         require(cap.find_last(310, 1) && pkt_plain(seed, *cap.find_last(310, 1))[0] == 1, "npc buyback ok");
         require(store.load_character_profile(acc, role_id).gold == g0 - 1000u, "npc buyback gold deducted");
+    }
+
+    // 9. Character Slot Expansion via Cash Shop (goods 3000152 / item 2660239),
+    //    Booster Ticket (item 50024322 / CMD 160), roster reload > 16 chars, and cap=100 refusal.
+    {
+        const auto cera0 = store.load_character_profile(acc, role_id).cera;
+        cap.clear();
+        send_cmd(64, build_cmd64_quick11(3000152u, true));
+        require(cap.find_last(64, 1) && pkt_plain(seed, *cap.find_last(64, 1))[0] == 1, "buy char slot kit ok");
+        require(store.load_character_profile(acc, role_id).cera == cera0 - 290u, "char slot kit cera deducted");
+        require(store.load_account_char_slot_limit(acc) == 24u, "slot limit expanded to 24");
+        {
+            const auto inv = store.native_inventory(acc, role_id);
+            const bool has_kit = std::any_of(inv.begin(), inv.end(), [](const auto& it) { return it.template_id == 2660239u; });
+            require(!has_kit, "direct char slot kit does not enter bag");
+        }
+        require(cap.find_last(66, 0) != nullptr, "noti66 emitted after cmd64");
+        {
+            const auto n66 = pkt_plain(seed, *cap.find_last(66, 0));
+            require(n66.size() >= 3u && n66[0] == 0x08 && n66[1] == 0x00 && n66[2] == 24u, "noti66 reports 24 slots");
+        }
+
+        // Open event booster ticket 50024322 via CMD 160 -> expands 24 -> 25
+        const auto tkt = store.add_inventory_item(acc, role_id, 50024322u, 1u, 0u);
+        cap.clear();
+        {
+            Bytes p;
+            put16(p, static_cast<std::uint16_t>(tkt.slot));
+            put32(p, 50024322u);
+            p.push_back(1); p.push_back(0); p.push_back(0); p.push_back(0);
+            send_cmd(160, p);
+        }
+        require(cap.find_last(160, 1) && pkt_plain(seed, *cap.find_last(160, 1))[0] == 1, "booster slot ticket ok");
+        require(store.load_account_char_slot_limit(acc) == 25u, "slot limit expanded to 25");
+        require(cap.find_last(66, 0) != nullptr && pkt_plain(seed, *cap.find_last(66, 0))[2] == 25u, "noti66 reports 25 slots");
+
+        // Cap at 100: CMD 64 refused with code 14 & no CERA deducted; CMD 160 refused & ticket kept.
+        store.save_account_char_slot_limit(acc, 100u);
+        const auto cera_cap = store.load_character_profile(acc, role_id).cera;
+        cap.clear();
+        send_cmd(64, build_cmd64_quick11(3000152u, true));
+        require(cap.find_last(64, 1) && pkt_plain(seed, *cap.find_last(64, 1))[0] == 0 &&
+                get16(pkt_plain(seed, *cap.find_last(64, 1)), 1) == 14u, "cap=100 cmd64 refused with 14");
+        require(store.load_character_profile(acc, role_id).cera == cera_cap, "cap=100 does not deduct cera");
+
+        const auto tkt2 = store.add_inventory_item(acc, role_id, 50024322u, 1u, 0u);
+        cap.clear();
+        {
+            Bytes p;
+            put16(p, static_cast<std::uint16_t>(tkt2.slot));
+            put32(p, 50024322u);
+            p.push_back(1); p.push_back(0); p.push_back(0); p.push_back(0);
+            send_cmd(160, p);
+        }
+        require(cap.find_last(160, 1) && pkt_plain(seed, *cap.find_last(160, 1))[0] == 0, "cap=100 booster ticket refused");
+        {
+            const auto inv = store.native_inventory(acc, role_id);
+            const bool kept = std::any_of(inv.begin(), inv.end(), [&](const auto& it) { return it.slot == tkt2.slot && it.template_id == 50024322u; });
+            require(kept, "cap=100 does not consume ticket");
+        }
+
+        // Verify fresh session roster & character creation above legacy 16-slot limit (24 total).
+        store.save_account_char_slot_limit(acc, 24u);
+        for (int i = 2; i <= 23; ++i) {
+            store.create_role(acc, "Extra" + std::to_string(i));
+        }
+        Captured cap2;
+        const auto seed2 = dfo115::game_preface::new_seed();
+        ns::NativeSession s2(store, seed2, [&](auto f) { cap2.frames.emplace_back(f.begin(), f.end()); },
+                             [&](auto l) { cap2.logs.emplace_back(l); }, scen);
+        std::uint16_t seq2 = 0;
+        s2.start();
+        { Bytes p; put_str(p, "shopuser"); p.push_back(0); require(s2.receive(make_req(seed2, 1554, seq2++, p)), "s2 precheck"); }
+        { Bytes p; put_str(p, "shopuser"); put_str(p, "Local-Pass-123!"); p.resize(p.size() + 28); require(s2.receive(make_req(seed2, 1, seq2++, p)), "s2 login"); }
+        cap2.clear();
+        require(s2.receive(make_req(seed2, 8, seq2++, Bytes{255, 255, 2, 0, 0, 0, 0, 0})), "s2 roster");
+        {
+            const auto rp = pkt_plain(seed2, *cap2.find_last(2, 0));
+            require(get16(rp, 3) == 24u && get16(rp, 13) == 23u, "s2 roster shows 23/24 chars");
+        }
+        // Create 24th character (slot 23) via CMD 5
+        {
+            Bytes cr{0};
+            put_str(cr, "Slot24Hero");
+            const byte opts[]{0, 0, 0, 0, 0, 0, 255, 0, 1, 0, 0, 0};
+            cr.insert(cr.end(), std::begin(opts), std::end(opts));
+            cap2.clear();
+            require(s2.receive(make_req(seed2, 5, seq2++, cr)), "create 24th character");
+            require(cap2.find_last(5, 1) && pkt_plain(seed2, *cap2.find_last(5, 1))[0] == 1 &&
+                    get16(pkt_plain(seed2, *cap2.find_last(5, 1)), 1) == 23u, "24th character created at slot 23");
+            require(store.roles(acc).size() == 24u, "24 characters persisted");
+        }
+        s2.close();
     }
 
     s.close();

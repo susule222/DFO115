@@ -2001,6 +2001,75 @@ int wmain(int argc,wchar_t** argv){try{
                     s.position() && s.position()->x == 800 && s.position()->y == 220,
                     "livegm position emits 23+24 and updates position");
 
+            // 6. Fame regression: GM fame=42000 survives CMD 19 equip/unequip,
+            //    max_fame stays monotonic, CMD 260/507 trigger updates, and
+            //    unchanged 3->3 swap does NOT emit redundant NOTI 2257.
+            {
+                std::uint16_t seq = 3;
+                {
+                    dfo::Store ext(gm_db);
+                    ext.enable_native_state();
+                    ext.put_native_inventory(gm_acc, gm_role, 9, 10400u, 0u, 60u);
+                    ext.put_native_inventory(gm_acc, gm_role, 66, 1000u, 2u, 0u);
+                }
+                auto make_cmd19 = [](byte ss, std::uint16_t sl, std::uint32_t stpl, std::uint32_t cnt,
+                                     byte ds, std::uint16_t dl, std::uint32_t dtpl) {
+                    ns::Bytes b;
+                    b.push_back(ss);
+                    b.push_back(static_cast<byte>(sl)); b.push_back(static_cast<byte>(sl >> 8));
+                    for (unsigned i = 0; i < 4; ++i) b.push_back(static_cast<byte>(stpl >> (8 * i)));
+                    for (unsigned i = 0; i < 4; ++i) b.push_back(static_cast<byte>(cnt >> (8 * i)));
+                    b.push_back(ds);
+                    b.push_back(static_cast<byte>(dl)); b.push_back(static_cast<byte>(dl >> 8));
+                    for (unsigned i = 0; i < 4; ++i) b.push_back(static_cast<byte>(dtpl >> (8 * i)));
+                    b.insert(b.end(), 4, 0);
+                    b.insert(b.end(), 4, 0xff);
+                    b.insert(b.end(), 3, 0);
+                    return b;
+                };
+
+                // Equip coat 10400 (0:9 -> 3:14) -> fame rises to 42180, max_fame=42180
+                mark = c.emitted.size();
+                require(s.receive(request(seed, 19, seq++, make_cmd19(0, 9, 10400u, 1u, 3, 14, 0u))), "fame cmd19 equip");
+                const auto eq_n2257 = find_last_plain(mark, 2257);
+                require(eq_n2257 && eq_n2257->size() >= 10, "fame noti2257 on equip");
+                const auto eq_cur = gr::detail::u32le(std::span(*eq_n2257).subspan(2, 4));
+                const auto eq_max = gr::detail::u32le(std::span(*eq_n2257).subspan(6, 4));
+                require(eq_cur == 42180u && eq_max == 42180u, "GM fame 42000 preserved + 180 coat");
+
+                // Unequip coat 10400 (3:14 -> 0:9) -> cur drops to 42000, max stays 42180
+                mark = c.emitted.size();
+                require(s.receive(request(seed, 19, seq++, make_cmd19(3, 14, 10400u, 1u, 0, 9, 0u))), "fame cmd19 unequip");
+                const auto un_n2257 = find_last_plain(mark, 2257);
+                require(un_n2257 && un_n2257->size() >= 10, "fame noti2257 on unequip");
+                const auto un_cur = gr::detail::u32le(std::span(*un_n2257).subspan(2, 4));
+                const auto un_max = gr::detail::u32le(std::span(*un_n2257).subspan(6, 4));
+                require(un_cur == 42000u && un_max == 42180u, "GM fame stays 42000 and max_fame stays 42180");
+
+                // Unchanged 3->3 swap must NOT emit redundant NOTI 2257
+                mark = c.emitted.size();
+                require(s.receive(request(seed, 19, seq++, make_cmd19(3, 14, 0u, 1u, 3, 15, 0u))), "fame cmd19 noop swap");
+                require(!has_noti(mark, 2257), "no redundant NOTI 2257 on unchanged 3->3 swap");
+
+                // CMD 507 buff consumable adds buff (+50 fame) -> emits NOTI 2257
+                mark = c.emitted.size();
+                ns::Bytes b507(12, 0);
+                b507[0] = 66; b507[1] = 0; // slot 66
+                b507[2] = 0;               // list = 0
+                b507[3] = 1;               // action_type = 1
+                require(s.receive(request(seed, 507, seq++, b507)), "fame cmd507 buff item");
+                const auto bf_n2257 = find_last_plain(mark, 2257);
+                require(bf_n2257 && bf_n2257->size() >= 10 &&
+                        gr::detail::u32le(std::span(*bf_n2257).subspan(2, 4)) == 42050u,
+                        "CMD 507 triggers NOTI 2257 +50 buff fame");
+
+                // CMD 260 skill tree switch runs cleanly (0 -> 1)
+                mark = c.emitted.size();
+                ns::Bytes sw{1};
+                require(s.receive(request(seed, 260, seq++, sw)), "fame cmd260 switch tree");
+                require(has_noti(mark, 19), "CMD 260 sends NOTI 19");
+            }
+
             // Never resend NOTI 2 mode 0 during live sync
             for (std::size_t i = 0; i < c.emitted.size(); ++i) {
                 if (packet_id(c.emitted[i]) == 2 && i > 10) {
