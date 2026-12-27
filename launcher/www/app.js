@@ -20,7 +20,7 @@
 
     // Catalog
     catalogStatus: null,
-    cat: { keyword: "", category: "verified", subCategory: "", job: "all", rarity: -1, minLevel: 0, maxLevel: 0, sortBy: "default", page: 1, pageSize: 24, total: 0, items: [] },
+    cat: { keyword: "", category: "verified", slot: "", itemType: "", job: "all", rarity: -1, minLevel: 0, maxLevel: 0, sortBy: "default", page: 1, pageSize: 24, total: 0, items: [] },
 
     // MOD filters
     modFilterCat: "all",
@@ -1322,7 +1322,8 @@
     const res = await rpc("catalog.query", {
       keyword: c.keyword,
       category: c.category,
-      subCategory: c.subCategory,
+      slot: c.slot,
+      itemType: c.itemType,
       job: c.job,
       rarity: c.rarity,
       minLevel: c.minLevel,
@@ -1339,10 +1340,35 @@
       state.itemMeta[it.id] = { id: it.id, name: it.name, rarity: it.rarity, iconPath: it.iconPath, iconFrame: it.iconFrame, category: it.category, minLevel: it.minLevel };
     });
 
-    const subSel = document.getElementById("catSubSelect");
-    const prev = c.subCategory;
-    subSel.innerHTML = `<option value="">全部子部位</option>` + (res.subCategories || []).map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
-    subSel.value = (res.subCategories || []).includes(prev) ? prev : "";
+    const slotSel = document.getElementById("catSlotSelect");
+    const slots = res.slots || [];
+    const prevSlot = c.slot;
+    if (slots.length === 0) {
+      slotSel.innerHTML = `<option value="">无部位</option>`;
+      slotSel.value = "";
+      slotSel.disabled = true;
+      c.slot = "";
+    } else {
+      slotSel.disabled = false;
+      slotSel.innerHTML = `<option value="">全部部位</option>` + slots.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+      c.slot = slots.includes(prevSlot) ? prevSlot : "";
+      slotSel.value = c.slot;
+    }
+
+    const typeSel = document.getElementById("catTypeSelect");
+    const types = res.itemTypes || [];
+    const prevType = c.itemType;
+    if (types.length === 0) {
+      typeSel.innerHTML = `<option value="">无类型</option>`;
+      typeSel.value = "";
+      typeSel.disabled = true;
+      c.itemType = "";
+    } else {
+      typeSel.disabled = false;
+      typeSel.innerHTML = `<option value="">全部类型</option>` + types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+      c.itemType = types.includes(prevType) ? prevType : "";
+      typeSel.value = c.itemType;
+    }
 
     const totalPages = Math.max(1, Math.ceil(c.total / c.pageSize));
     document.getElementById("catCountLabel").textContent = `${c.total.toLocaleString()} 条`;
@@ -1363,6 +1389,9 @@
       const rarTxt = RARITY_LABELS[rar] || "普通";
       const ic = it.iconPath ? iconUrl(it.iconPath, it.iconFrame || 0) : "";
       const fallbackTag = (CAT_LABELS[it.category] || "物").slice(0, 2);
+      const slotTypeTag = (it.itemSlot && it.itemType && it.itemSlot !== it.itemType)
+        ? (it.category === "weapon" ? it.itemType : `${it.itemSlot}·${it.itemType}`)
+        : (it.itemType || it.itemSlot || "");
       return `
       <div class="item-card rar-${rar}" data-item-id="${it.id}">
         <div class="item-card-top">
@@ -1374,6 +1403,7 @@
             <div class="item-card-meta">
               <span>#${it.id}</span>
               ${it.minLevel > 0 ? `<span>Lv.${it.minLevel}</span>` : ""}
+              ${slotTypeTag ? `<span class="item-tag-pill" title="${esc(slotTypeTag)}">${esc(slotTypeTag)}</span>` : ""}
               <span class="badge ${it.verified ? "ok" : "info"}">${it.verified ? "已核实" : esc(rarTxt)}</span>
             </div>
           </div>
@@ -1449,15 +1479,19 @@
     if (!chip) return;
     document.querySelectorAll("#catCategoryChips .f-chip").forEach((c) => c.classList.toggle("active", c === chip));
     state.cat.category = chip.dataset.cat;
-    state.cat.subCategory = "";
+    state.cat.slot = "";
+    state.cat.itemType = "";
     state.cat.page = 1;
     queryCatalog();
   });
   document.getElementById("catJobSelect").addEventListener("change", (e) => {
-    state.cat.job = e.target.value; state.cat.subCategory = ""; state.cat.page = 1; queryCatalog();
+    state.cat.job = e.target.value; state.cat.slot = ""; state.cat.itemType = ""; state.cat.page = 1; queryCatalog();
   });
-  document.getElementById("catSubSelect").addEventListener("change", (e) => {
-    state.cat.subCategory = e.target.value; state.cat.page = 1; queryCatalog();
+  document.getElementById("catSlotSelect").addEventListener("change", (e) => {
+    state.cat.slot = e.target.value; state.cat.itemType = ""; state.cat.page = 1; queryCatalog();
+  });
+  document.getElementById("catTypeSelect").addEventListener("change", (e) => {
+    state.cat.itemType = e.target.value; state.cat.page = 1; queryCatalog();
   });
   document.getElementById("btnCatPrev").addEventListener("click", () => { if (state.cat.page > 1) { state.cat.page--; queryCatalog(); } });
   document.getElementById("btnCatNext").addEventListener("click", () => { state.cat.page++; queryCatalog(); });

@@ -377,8 +377,9 @@ int wmain(int argc,wchar_t** argv){
    const bool adv_lv=acatalog->load_levels(resolve_native(L"adventure_levels_115us.tsv"));
    const bool adv_sh=acatalog->load_shop(resolve_native(L"adventure_shop_115us.tsv"));
    const bool adv_ac=acatalog->load_achievements(resolve_native(L"adventure_achievements_115us.tsv"));
+   const bool adv_rp=acatalog->load_reputations(resolve_native(L"adventure_reputations_115us.tsv"));
    scenario.adventure_catalog=acatalog;
-   std::cout<<"[NATIVE] {\"event\":\"adventure_catalog_loaded\",\"levels\":"<<acatalog->level_count()<<",\"shop\":"<<acatalog->shop_count()<<",\"achievements\":"<<acatalog->achievement_count()<<",\"from_tsv\":"<<((adv_lv||adv_sh||adv_ac)?"true":"false")<<"}"<<std::endl;
+   std::cout<<"[NATIVE] {\"event\":\"adventure_catalog_loaded\",\"levels\":"<<acatalog->level_count()<<",\"shop\":"<<acatalog->shop_count()<<",\"achievements\":"<<acatalog->achievement_count()<<",\"reputations\":"<<acatalog->reputation_count()<<",\"from_tsv\":"<<((adv_lv||adv_sh||adv_ac||adv_rp)?"true":"false")<<"}"<<std::endl;
   }
   const auto channels=parse_channels(script,game_port());
   const auto dir_bytes=directory(channels);

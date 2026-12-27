@@ -495,6 +495,10 @@ public:
     void update_quest_progress(std::int64_t account, std::int64_t role, std::uint16_t quest_id, std::uint32_t progress);
     void abandon_quest(std::int64_t account, std::int64_t role, std::uint16_t quest_id);
     void complete_quest(std::int64_t account, std::int64_t role, std::uint16_t quest_id);
+    // Right-side quest tracker pinned IDs (0..4, synced via ACK 4 +206 & CMD 498).
+    // Returns nullopt if never saved (caller may auto-populate active side quests).
+    std::optional<std::vector<std::uint32_t>> load_quest_alarms(std::int64_t account, std::int64_t role);
+    void save_quest_alarms(std::int64_t account, std::int64_t role, const std::vector<std::uint32_t>& ids);
 
     // Generalized inventory / equipment helpers (preserving legacy coat10400/move APIs above)
     struct InventoryGrantPolicy {
@@ -520,6 +524,20 @@ public:
         std::uint16_t src_slot, std::uint16_t dst_slot);
     void equip_any_item(std::int64_t account, std::int64_t role, std::uint16_t bag_slot, std::uint16_t equip_slot);
     void unequip_any_item(std::int64_t account, std::int64_t role, std::uint16_t equip_slot, std::uint16_t bag_slot);
+
+    struct EquipmentExchangeResult {
+        enum class Action { Equipped, Unequipped, Swapped };
+        Action action{Action::Equipped};
+        std::uint32_t worn_template_after{};
+        std::uint32_t bag_template_after{};
+    };
+    std::vector<NativeInventoryItem> load_equipment_any(std::int64_t account, std::int64_t role);
+    EquipmentExchangeResult exchange_equipment_any(std::int64_t account, std::int64_t role,
+        std::uint16_t bag_slot, std::uint16_t equip_slot);
+    void swap_worn_equipment_any(std::int64_t account, std::int64_t role,
+        std::uint16_t slot_a, std::uint16_t slot_b);
+    void swap_any_inventory_slots(std::int64_t account, std::int64_t role,
+        std::uint16_t slot_a, std::uint16_t slot_b);
 
     ExpertJobState load_expert_job(std::int64_t account, std::int64_t role);
     void save_expert_job(std::int64_t account, std::int64_t role, const ExpertJobState& state);
@@ -578,6 +596,13 @@ public:
                                      std::uint32_t option_val = 0, std::int64_t expire_unix = 0);
     bool delete_avatar_item(std::int64_t account, std::int64_t role, std::uint16_t slot);
     AvatarItemRecord move_avatar_item(std::int64_t account, std::int64_t role, std::uint16_t src_slot, std::uint16_t dst_slot);
+    std::vector<AvatarItemRecord> load_worn_avatars(std::int64_t account, std::int64_t role);
+    EquipmentExchangeResult exchange_worn_avatar(std::int64_t account, std::int64_t role,
+        std::uint16_t bag_slot, std::uint16_t worn_slot);
+    void swap_avatar_bag_slots(std::int64_t account, std::int64_t role,
+        std::uint16_t slot_a, std::uint16_t slot_b);
+    void swap_worn_avatars(std::int64_t account, std::int64_t role,
+        std::uint16_t slot_a, std::uint16_t slot_b);
 
     // Account-level Explorer Club / Adventure Club persistence
     AdventureProfileRecord load_adventure_profile(std::int64_t account);
@@ -590,6 +615,18 @@ public:
     void clear_adventure_collection_slot(std::int64_t account, std::uint8_t slot_idx);
     std::vector<AdventureAchievementRecord> load_adventure_achievements(std::int64_t account);
     void upsert_adventure_achievement(std::int64_t account, const AdventureAchievementRecord& rec);
+    void upsert_adventure_achievements(std::int64_t account, const std::vector<AdventureAchievementRecord>& recs);
+    struct AccountAchievementMetrics {
+        std::vector<AdventureCharSummary> chars;
+        std::vector<std::uint16_t> completed_quest_ids;
+        std::uint32_t total_completed_quests{};
+        std::unordered_map<std::uint8_t, std::uint32_t> max_expert_job_level;
+        std::uint32_t expert_job_master_count{};
+        std::vector<std::uint32_t> owned_title_ids;
+        std::uint32_t ranked_accounts{};
+        std::uint32_t higher_ranked_accounts{};
+    };
+    AccountAchievementMetrics load_account_achievement_metrics(std::int64_t account);
     std::vector<AdventureCharSummary> load_account_char_summaries(std::int64_t account);
 
     ReplaySlots replay_slots(std::int64_t account,std::int64_t role);

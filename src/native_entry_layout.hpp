@@ -10,6 +10,7 @@
 // The table does NOT identify all initial flag values of the historical live
 // acceptance. Thus this is NOT a byte-identical replay of that accepted run.
 // Male Slayer, level 1, no equipment, no stats/skills/inventory/town semantics.
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -40,6 +41,7 @@ struct State {
     std::uint16_t fatigue_used=0;
     std::uint16_t fatigue_max=156;
     std::vector<std::pair<std::uint16_t, std::uint32_t>> active_quests{};
+    std::array<std::uint32_t, 4> alarm_quests{};
     std::vector<unsigned> completed_tutorials{};
     std::uint32_t guild_id=0;
     std::string guild_name{};
@@ -94,7 +96,7 @@ inline Bytes select_success(const State& s) {
         detail::u16(p, s.active_quests[i].first);
         detail::u32(p, s.active_quests[i].second);
     }
-    for (unsigned i = 0; i < 4; ++i) detail::u32(p, 0); // +206 unknown quest fields
+    for (unsigned i = 0; i < 4; ++i) detail::u32(p, s.alarm_quests[i]); // +206 right-side quest tracker alarms (0x1450480c0)
     detail::u32(p, 0); // +222 WorldKind unknown: do NOT substitute town ID.
     if (s.completed_tutorials.size() > 101)
         throw std::runtime_error("entry candidate completed_tutorials exceeds limit");

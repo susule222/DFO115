@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <span>
 #include <stdexcept>
+#include <vector>
 namespace dfo115::native_equipment {
 using byte = std::uint8_t;
 using Request = native_inventory_move::Request;
@@ -50,4 +51,116 @@ inline std::array<byte, 184> clear_coat14_update() {
     return b;
 }
 // No currentHP/currentMP notification is encoded without native parser proof.
+
+// --- Generalized 115US 2.38.8.22 encoders (full_systems_enabled only) ---
+struct WornRecordItem {
+    std::uint16_t slot{};
+    std::uint32_t template_id{};
+    std::uint32_t data{};
+    std::uint16_t durability{};
+    bool is_avatar{false};
+};
+
+inline std::array<byte, 12> encode_general_success_ack(const Request& r) {
+    std::array<byte, 12> b{};
+    b[0] = 1;
+    b[1] = r.source_space;
+    b[2] = static_cast<byte>(r.source_slot);
+    b[3] = static_cast<byte>(r.source_slot >> 8);
+    for (unsigned i = 0; i < 4; ++i) b[4 + i] = static_cast<byte>(r.count >> (8 * i));
+    b[8] = r.destination_space;
+    b[9] = static_cast<byte>(r.destination_slot);
+    b[10] = static_cast<byte>(r.destination_slot >> 8);
+    b[11] = 0;
+    return b;
+}
+
+// Verified ACK 19 failure branch @ 0x145375f6c..0x145375fb0:
+// u8(0), u8 src_space, u8 dst_space, u32 err_code, u8(0).
+inline std::array<byte, 8> encode_general_failure_ack(byte src_space, byte dst_space,
+                                                      std::uint32_t err_code = 1u) {
+    std::array<byte, 8> b{};
+    b[0] = 0;
+    b[1] = src_space;
+    b[2] = dst_space;
+    for (unsigned i = 0; i < 4; ++i) b[3 + i] = static_cast<byte>(err_code >> (8 * i));
+    b[7] = 0;
+    return b;
+}
+
+// Verified NOTI 14 space=3 @ 0x1453da1f0..0x1453da582.
+// Note: slot 0 IS valid (Hat Avatar), so build the 181B row directly.
+inline std::vector<byte> encode_noti14_worn_items(std::span<const WornRecordItem> items) {
+    std::vector<byte> out;
+    std::size_t valid_count = 0;
+    for (const auto& it : items) {
+        if (it.slot <= 49 && it.template_id != 0) ++valid_count;
+    }
+    if (valid_count > 0xffffu) throw std::runtime_error("worn item count overflow");
+    out.push_back(3); // space = 3 (worn)
+    out.push_back(static_cast<byte>(valid_count));
+    out.push_back(static_cast<byte>(valid_count >> 8));
+    for (const auto& it : items) {
+        if (it.slot > 49 || it.template_id == 0) continue;
+        std::array<byte, 181> row{};
+        row[0] = static_cast<byte>(it.slot);
+        row[1] = static_cast<byte>(it.slot >> 8);
+        for (unsigned i = 0; i < 4; ++i) row[2 + i] = static_cast<byte>(it.template_id >> (8 * i));
+        for (unsigned i = 0; i < 4; ++i) row[6 + i] = static_cast<byte>(it.data >> (8 * i));
+        row[11] = static_cast<byte>(it.durability);
+        row[12] = static_cast<byte>(it.durability >> 8);
+        out.insert(out.end(), row.begin(), row.end());
+        if (it.is_avatar) out.insert(out.end(), 12, 0); // Tr1(u32) + Tr2(u32) + IsAvatarItem(u32)
+    }
+    return out;
+}
+
+// Verified NOTI 328 (0x148) @ 0x1453c0790 -> 0x1453b1d30 (worn appearance incl. avatar slots 0..11).
+inline std::vector<byte> encode_noti328_worn_appearance(std::uint16_t actor_id,
+                                                        std::span<const WornRecordItem> items) {
+    auto put16 = [](std::vector<byte>& buf, std::uint16_t v) {
+        buf.push_back(static_cast<byte>(v));
+        buf.push_back(static_cast<byte>(v >> 8));
+    };
+    auto put32 = [](std::vector<byte>& buf, std::uint32_t v) {
+        for (unsigned i = 0; i < 4; ++i) buf.push_back(static_cast<byte>(v >> (8 * i)));
+    };
+    std::vector<const WornRecordItem*> valid;
+    for (const auto& it : items) {
+        if (it.slot <= 47 && it.slot != 26 && it.template_id != 0 && valid.size() < 48) {
+            valid.push_back(&it);
+        }
+    }
+    std::vector<byte> out;
+    put16(out, actor_id);
+    // Iteration 0: page 0
+    out.push_back(0);
+    out.push_back(static_cast<byte>(valid.size()));
+    for (const auto* it : valid) {
+        out.push_back(static_cast<byte>(it->slot)); // 0x1453b1e5f
+        put32(out, it->template_id);                // 0x1453b1e69
+        put32(out, it->data);                       // 0x1453b1e72
+        out.push_back(0);                           // 0x1453b1e81 upgrade
+        put16(out, it->durability);                 // 0x1453b1e8b
+        out.insert(out.end(), 2, 0);                // 0x1453b1f13, 0x1453b1f22
+        out.insert(out.end(), 10, 0);               // 0x1453b1f68 x10
+        put32(out, 0);                              // 0x1453b1f7b clone_id
+        put32(out, 0);                              // 0x1453b1f8a aura_extra
+        put32(out, 0);                              // 0x1453b1fb2
+        out.push_back(0);                           // 0x1453b1fc1
+        out.push_back(0);                           // 0x1453b1fd0
+        put16(out, 0);                              // 0x1453b1fda
+        if (it->is_avatar) {
+            out.insert(out.end(), 8, 0);            // 0x1453b1ff0 Tr1 + 0x1453b200e Tr2
+        }
+        // Verified trailing fields 0x1453b2096..0x1453b245f = 86 zero bytes
+        out.insert(out.end(), 86, 0);
+    }
+    // Post-loop trailer (0x1453b3416..0x1453b34b3): u32(0) + u8(0) + 8 zero bytes
+    out.insert(out.end(), 13, 0);
+    // Iterations 1 & 2: skip pages
+    out.push_back(0xff);
+    out.push_back(0xff);
+    return out;
+}
 }

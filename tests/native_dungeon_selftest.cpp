@@ -837,6 +837,85 @@ int main() {
             }
         }
 
+        // Verify Right-Side Quest Tracker Alarms (ACK 4 +206 & CMD 498)
+        if (have_qtsv) {
+            // Codec unit checks
+            require(!dfo115::native_quest::decode_quest_alarms_498({}).has_value(), "CMD 498 empty rejected");
+            require(!dfo115::native_quest::decode_quest_alarms_498(Bytes{5, 0, 0, 0, 0}).has_value(), "CMD 498 count>4 rejected");
+            Bytes enc498{2}; u32(enc498, 2109u); u32(enc498, 2109u); enc498.resize(16, 0);
+            const auto dec = dfo115::native_quest::decode_quest_alarms_498(enc498);
+            require(dec && dec->size() == 1 && (*dec)[0] == 2109u, "CMD 498 dedup + trailing zero pad");
+
+            // Re-login helper -> checks ACK 4 alarm_quests[0] at +206 + overflow*6
+            auto verify_ack4_alarm = [&](std::uint32_t slot, std::uint32_t expected0) {
+                std::vector<Bytes> sx;
+                std::vector<std::string> evx;
+                ns::NativeSession s(store, seed,
+                    [&](std::span<const byte> f) { sx.emplace_back(f.begin(), f.end()); },
+                    [&](std::string_view ev) { evx.emplace_back(ev); },
+                    sc);
+                std::uint16_t sq = 0;
+                s.start();
+                require(s.receive(make_req(seed, 1554, sq++, precheck("dgn_tester"))), "alarm precheck");
+                require(s.receive(make_req(seed, 1, sq++, login("dgn_tester", "local-Test-password9"))), "alarm login");
+                const auto mk = sx.size();
+                require(s.receive(make_req(seed, 4, sq++, select_slot(slot))), "alarm select");
+                const auto a4 = find_pkt_plain(seed, sx, mk, 1, 4);
+                require(a4.size() >= 222, "ACK 4 includes alarm_quests");
+                const auto overflow = gr::detail::u32le(std::span<const byte>(a4).subspan(202, 4));
+                const std::size_t alarm_off = 206u + static_cast<std::size_t>(overflow) * 6u;
+                require(a4.size() >= alarm_off + 16u, "ACK 4 alarm_quests extent");
+                require(gr::detail::u32le(std::span<const byte>(a4).subspan(alarm_off, 4)) == expected0,
+                        "ACK 4 alarm_quests[0] matches persisted tracker");
+            };
+
+            // Legacy role with active non-epic quest 2109 and NO saved native_quest_alarms row
+            const auto role2 = store.create_role(acc, "AlarmLegacy");
+            store.accept_quest(acc, role2, 2109u, 1u);
+            require(!store.load_quest_alarms(acc, role2).has_value(), "legacy role has no saved alarm row");
+            verify_ack4_alarm(1u, 2109u);
+
+            // Fresh entered session s3 for role 0 (`session` returned to char select via CMD 7)
+            std::vector<Bytes> sent3;
+            std::vector<std::string> ev3;
+            ns::NativeSession s3(store, seed,
+                [&](std::span<const byte> f) { sent3.emplace_back(f.begin(), f.end()); },
+                [&](std::string_view ev) { ev3.emplace_back(ev); },
+                sc);
+            std::uint16_t seq3 = 0;
+            s3.start();
+            require(s3.receive(make_req(seed, 1554, seq3++, precheck("dgn_tester"))), "s3 precheck");
+            require(s3.receive(make_req(seed, 1, seq3++, login("dgn_tester", "local-Test-password9"))), "s3 login");
+            require(s3.receive(make_req(seed, 4, seq3++, select_slot(0))), "s3 select");
+            require(s3.complete_entry(), "s3 complete_entry");
+
+            // Accept side quest 2109 -> auto-pinned in native_quest_alarms
+            Bytes q2109{31, 0}; u16(q2109, 2109u); q2109.resize(16, 0);
+            require(s3.receive(make_req(seed, 31, seq3++, q2109)), "CMD 31 accept 2109");
+            const auto alarms_after_accept = store.load_quest_alarms(acc, role_id);
+            require(alarms_after_accept && std::find(alarms_after_accept->begin(), alarms_after_accept->end(), 2109u) != alarms_after_accept->end(),
+                    "accept non-epic 2109 auto-pins to right-side tracker");
+            verify_ack4_alarm(0u, 2109u);
+
+            // CMD 498 explicit clear (count=0) persists empty row -> ACK 4 emits 0
+            Bytes clear498(16, 0);
+            require(s3.receive(make_req(seed, 498, seq3++, clear498)), "CMD 498 clear");
+            const auto alarms_cleared = store.load_quest_alarms(acc, role_id);
+            require(alarms_cleared && alarms_cleared->empty(), "CMD 498 empty saved as explicit empty");
+            verify_ack4_alarm(0u, 0u);
+
+            // CMD 498 re-pin 2109 -> CMD 32 abandon removes it
+            Bytes pin498{1}; u32(pin498, 2109u); pin498.resize(16, 0);
+            require(s3.receive(make_req(seed, 498, seq3++, pin498)), "CMD 498 re-pin 2109");
+            const auto alarms_repinned = store.load_quest_alarms(acc, role_id);
+            require(alarms_repinned && alarms_repinned->size() == 1 && (*alarms_repinned)[0] == 2109u,
+                    "CMD 498 re-pin persisted");
+            Bytes ab2109{32, 0}; u16(ab2109, 2109u); ab2109.resize(16, 0);
+            require(s3.receive(make_req(seed, 32, seq3++, ab2109)), "CMD 32 abandon 2109");
+            const auto alarms_after_abandon = store.load_quest_alarms(acc, role_id);
+            require(alarms_after_abandon && alarms_after_abandon->empty(), "CMD 32 removes abandoned quest from alarms");
+        }
+
         std::cout << "native_dungeon_selftest OK (dungeons=" << cat->dungeon_count()
                   << ", maps=" << cat->map_count() << ")\n";
         return 0;

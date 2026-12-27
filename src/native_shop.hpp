@@ -448,6 +448,8 @@ inline Bytes encode_ack2122_shop_url(std::string_view url = "") {
 }
 
 // NOTI 13 space=1 (handler 0x1453c65dd): avatar inventory snapshot
+// Verified 115US 2.38.8.22: each space=1 record is 181B + 12B avatar trailer
+// (u32 Trailer1 @ 0x1453c71bc, u32 Trailer2 @ 0x1453c71da, u32 extra @ 0x1453c71fb).
 inline Bytes encode_noti13_avatar_bag(std::span<const native_inventory::OrdinaryItem> items,
                                       std::uint16_t expanded_slots = 0) {
     Bytes out;
@@ -455,24 +457,27 @@ inline Bytes encode_noti13_avatar_bag(std::span<const native_inventory::Ordinary
     detail::put16(out, expanded_slots);
     const std::size_t n = std::min<std::size_t>(items.size(), 256);
     detail::put16(out, static_cast<std::uint16_t>(n));
-    out.reserve(5 + n * native_inventory::ordinary_record_size);
+    out.reserve(5 + n * (native_inventory::ordinary_record_size + 12));
     for (std::size_t i = 0; i < n; ++i) {
         const auto row = native_inventory::ordinary_record(items[i]);
         out.insert(out.end(), row.begin(), row.end());
+        out.insert(out.end(), 12, 0);
     }
     return out;
 }
 
-// NOTI 14 (handler 0x1453da1f0): incremental item update for space 0 or 1
+// NOTI 14 (handler 0x1453da1f0): incremental item update for space 0, 1, or 0x21
 inline Bytes encode_noti14_items(std::uint8_t space, std::span<const native_inventory::OrdinaryItem> items) {
     Bytes out;
     out.push_back(space);
     const std::size_t n = std::min<std::size_t>(items.size(), 256);
     detail::put16(out, static_cast<std::uint16_t>(n));
-    out.reserve(3 + n * native_inventory::ordinary_record_size);
+    const bool has_avatar_trailer = (space == 1 || space == 0x21);
+    out.reserve(3 + n * (native_inventory::ordinary_record_size + (has_avatar_trailer ? 12 : 0)));
     for (std::size_t i = 0; i < n; ++i) {
         const auto row = native_inventory::ordinary_record(items[i]);
         out.insert(out.end(), row.begin(), row.end());
+        if (has_avatar_trailer) out.insert(out.end(), 12, 0);
     }
     return out;
 }

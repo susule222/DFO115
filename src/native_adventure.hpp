@@ -127,12 +127,41 @@ struct ShopItem {
 struct AchievementDef {
     std::uint32_t id{};
     std::uint32_t category_id{1};
-    std::uint32_t tier{1};
+    std::uint32_t tier{2};
     std::uint32_t target_value{1};
     std::uint32_t reward_points{10};
     std::uint32_t reward_item_id{};
     std::uint32_t reward_item_count{};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> reward_items;
+    std::string cond_type;
+    std::int32_t cond_param0{-1};
+    std::vector<std::uint32_t> cond_targets;
+
+    bool matches_target(std::uint32_t v) const {
+        if (cond_targets.empty()) return true;
+        return std::find(cond_targets.begin(), cond_targets.end(), v) != cond_targets.end();
+    }
 };
+
+struct ReputationDef {
+    std::uint32_t id{};
+    std::vector<std::uint32_t> req_reps;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> req_achs;
+    std::uint32_t req_cat_id{};
+    std::uint32_t req_cat_points{};
+};
+
+inline float compute_achievement_rank_pct(std::uint32_t total_points,
+                                          std::uint32_t higher_accounts,
+                                          std::uint32_t ranked_accounts) {
+    if (total_points == 0) return 0.0f;
+    if (ranked_accounts <= 1u) {
+        return std::clamp(100.0f - static_cast<float>(total_points) * 0.01f, 0.1f, 99.9f);
+    }
+    return std::clamp(
+        100.0f * static_cast<float>(higher_accounts + 1u) / static_cast<float>(ranked_accounts),
+        0.1f, 100.0f);
+}
 
 class Catalog {
 public:
@@ -193,21 +222,115 @@ public:
         std::unordered_map<std::uint32_t, std::size_t> idx;
         std::string line;
         while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            // Strip UTF-8 BOM if present on the first data line
+            if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+                static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+                line.erase(0, 3);
+            }
             if (line.empty() || line[0] == '#') continue;
             std::istringstream ss(line);
             std::string kind;
             AchievementDef d{};
             if (!(ss >> kind >> d.id >> d.category_id >> d.tier >> d.target_value >> d.reward_points)) continue;
             ss >> d.reward_item_id >> d.reward_item_count;
+            std::string reward_items_tok, cond_type_tok, cond_param_tok, cond_targets_tok;
+            if (ss >> reward_items_tok && reward_items_tok != "-") {
+                std::istringstream rs(reward_items_tok);
+                std::string pair_str;
+                while (std::getline(rs, pair_str, ',')) {
+                    const auto colon = pair_str.find(':');
+                    if (colon == std::string::npos) continue;
+                    try {
+                        const auto iid = static_cast<std::uint32_t>(std::stoul(pair_str.substr(0, colon)));
+                        const auto cnt = static_cast<std::uint32_t>(std::stoul(pair_str.substr(colon + 1)));
+                        if (iid > 0 && cnt > 0) d.reward_items.emplace_back(iid, cnt);
+                    } catch (...) {}
+                }
+            }
+            if (d.reward_items.empty() && d.reward_item_id > 0 && d.reward_item_count > 0) {
+                d.reward_items.emplace_back(d.reward_item_id, d.reward_item_count);
+            }
+            if (ss >> cond_type_tok && cond_type_tok != "-") {
+                d.cond_type = cond_type_tok;
+            }
+            if (ss >> cond_param_tok && cond_param_tok != "-") {
+                try { d.cond_param0 = static_cast<std::int32_t>(std::stol(cond_param_tok)); } catch (...) {}
+            }
+            if (ss >> cond_targets_tok && cond_targets_tok != "-") {
+                std::istringstream ts(cond_targets_tok);
+                std::string tok;
+                while (std::getline(ts, tok, ',')) {
+                    if (tok.empty()) continue;
+                    try { d.cond_targets.push_back(static_cast<std::uint32_t>(std::stoul(tok))); } catch (...) {}
+                }
+            }
             if (d.id == 0) continue;
+            d.tier = std::max<std::uint32_t>(2u, d.tier);
+            d.target_value = std::max<std::uint32_t>(1u, d.target_value);
             if (!idx.contains(d.id)) {
                 idx.emplace(d.id, list.size());
-                list.push_back(d);
+                list.push_back(std::move(d));
             }
         }
         if (list.empty()) return false;
         achievements_ = std::move(list);
         ach_index_ = std::move(idx);
+        return true;
+    }
+
+    bool load_reputations(const std::filesystem::path& path) {
+        std::ifstream f(path);
+        if (!f) return false;
+        std::vector<ReputationDef> list;
+        std::unordered_map<std::uint32_t, std::size_t> idx;
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+                static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+                line.erase(0, 3);
+            }
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream ss(line);
+            ReputationDef r{};
+            std::string req_reps_tok, req_achs_tok;
+            if (!(ss >> r.id >> req_reps_tok >> req_achs_tok >> r.req_cat_id >> r.req_cat_points)) continue;
+            if (r.id == 0) continue;
+            if (req_reps_tok != "-") {
+                std::istringstream rs(req_reps_tok);
+                std::string tok;
+                while (std::getline(rs, tok, ',')) {
+                    if (tok.empty()) continue;
+                    try {
+                        const auto v = static_cast<std::uint32_t>(std::stoul(tok));
+                        if (v > 0) r.req_reps.push_back(v);
+                    } catch (...) {}
+                }
+            }
+            if (req_achs_tok != "-") {
+                std::istringstream as(req_achs_tok);
+                std::string pair_str;
+                while (std::getline(as, pair_str, ',')) {
+                    const auto colon = pair_str.find(':');
+                    if (colon == std::string::npos) continue;
+                    try {
+                        const auto aid = static_cast<std::uint32_t>(std::stoul(pair_str.substr(0, colon)));
+                        const auto tr = static_cast<std::uint32_t>(std::stoul(pair_str.substr(colon + 1)));
+                        if (aid > 0 && tr > 0) r.req_achs.emplace_back(aid, tr);
+                    } catch (...) {}
+                }
+            }
+            if (!idx.contains(r.id)) {
+                idx.emplace(r.id, list.size());
+                list.push_back(std::move(r));
+            }
+        }
+        if (list.empty()) return false;
+        reputations_ = std::move(list);
+        rep_index_ = std::move(idx);
         return true;
     }
 
@@ -247,11 +370,39 @@ public:
         return it == ach_index_.end() ? nullptr : &achievements_[it->second];
     }
 
+    const ReputationDef* find_reputation(std::uint32_t id) const {
+        const auto it = rep_index_.find(id);
+        return it == rep_index_.end() ? nullptr : &reputations_[it->second];
+    }
+
+    bool is_reputation_unlocked(std::uint32_t rep_id,
+                                const std::unordered_map<std::uint32_t, std::uint32_t>& cat_points,
+                                const std::unordered_map<std::uint32_t, std::uint32_t>& obj_tiers,
+                                int depth = 0) const {
+        if (depth > 4) return false;
+        const auto* r = find_reputation(rep_id);
+        if (!r) return false;
+        for (const auto sub_id : r->req_reps) {
+            if (!is_reputation_unlocked(sub_id, cat_points, obj_tiers, depth + 1)) return false;
+        }
+        for (const auto& [ach_id, req_tier] : r->req_achs) {
+            const auto it = obj_tiers.find(ach_id);
+            if (it == obj_tiers.end() || it->second < req_tier + 1u) return false;
+        }
+        if (r->req_cat_id != 0) {
+            const auto it = cat_points.find(r->req_cat_id);
+            if (it == cat_points.end() || it->second < r->req_cat_points) return false;
+        }
+        return true;
+    }
+
     const std::vector<ShopItem>& shop_items() const { return shop_items_; }
     const std::vector<AchievementDef>& achievements() const { return achievements_; }
+    const std::vector<ReputationDef>& reputations() const { return reputations_; }
     std::size_t level_count() const { return levels_.size(); }
     std::size_t shop_count() const { return shop_items_.size(); }
     std::size_t achievement_count() const { return achievements_.size(); }
+    std::size_t reputation_count() const { return reputations_.size(); }
 
 private:
     static std::uint64_t make_shop_key(std::uint8_t shop_idx, std::uint32_t item_id) {
@@ -288,6 +439,8 @@ private:
     std::unordered_map<std::uint64_t, ShopItem> shop_index_;
     std::vector<AchievementDef> achievements_;
     std::unordered_map<std::uint32_t, std::size_t> ach_index_;
+    std::vector<ReputationDef> reputations_;
+    std::unordered_map<std::uint32_t, std::size_t> rep_index_;
 };
 
 // 52-byte CollectionEntry verified at 0x143d4f9d0.

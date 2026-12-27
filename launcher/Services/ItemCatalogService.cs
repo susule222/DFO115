@@ -69,6 +69,8 @@ public sealed class ItemCatalogService
                     explain TEXT NOT NULL DEFAULT '',
                     category TEXT NOT NULL,
                     sub_category TEXT NOT NULL DEFAULT '',
+                    item_slot TEXT NOT NULL DEFAULT '',
+                    item_type TEXT NOT NULL DEFAULT '',
                     job TEXT NOT NULL DEFAULT 'common',
                     pvf_path TEXT NOT NULL DEFAULT '',
                     verified INTEGER NOT NULL DEFAULT 0,
@@ -124,7 +126,9 @@ public sealed class ItemCatalogService
             ("icon_path", "TEXT NOT NULL DEFAULT ''"),
             ("icon_frame", "INTEGER NOT NULL DEFAULT 0"),
             ("variation_code", "TEXT NOT NULL DEFAULT ''"),
-            ("avatar_slot", "TEXT NOT NULL DEFAULT ''")
+            ("avatar_slot", "TEXT NOT NULL DEFAULT ''"),
+            ("item_slot", "TEXT NOT NULL DEFAULT ''"),
+            ("item_type", "TEXT NOT NULL DEFAULT ''")
         ];
 
         foreach (var (name, def) in required)
@@ -139,10 +143,12 @@ public sealed class ItemCatalogService
         idx.CommandText = """
             CREATE INDEX IF NOT EXISTS idx_items_rarity_lvl ON items(category, rarity, min_level);
             CREATE INDEX IF NOT EXISTS idx_items_avatar_set ON items(job, avatar_slot, part_set_index);
+            CREATE INDEX IF NOT EXISTS idx_items_slot_type ON items(category, job, item_slot, item_type);
             """;
         idx.ExecuteNonQuery();
 
         MigrateWeaponSubCategories(conn);
+        MigrateSlotAndTypeColumns(conn);
     }
 
     private static readonly (string Folder, string Label)[] WeaponSubCategoryMap =
@@ -251,6 +257,158 @@ public sealed class ItemCatalogService
         tx.Commit();
     }
 
+    private static string ClassifyArmorType(string lowPath)
+    {
+        if (lowPath.Contains("/cloth/", StringComparison.Ordinal)) return "布甲";
+        if (lowPath.Contains("/leather/", StringComparison.Ordinal)) return "皮甲";
+        if (lowPath.Contains("/larmor/", StringComparison.Ordinal)) return "轻甲";
+        if (lowPath.Contains("/harmor/", StringComparison.Ordinal)) return "重甲";
+        if (lowPath.Contains("/plate/", StringComparison.Ordinal)) return "板甲";
+        return "防具";
+    }
+
+    private static string ClassifyConsumableType(string lowPath)
+    {
+        if (lowPath.Contains("/rune/", StringComparison.Ordinal)) return "符文";
+        if (lowPath.Contains("/cash/", StringComparison.Ordinal)) return "商城/礼盒";
+        if (lowPath.Contains("/recipe/", StringComparison.Ordinal)) return "设计图";
+        if (lowPath.Contains("/epicpiece/", StringComparison.Ordinal)) return "史诗碎片";
+        if (lowPath.Contains("/event/", StringComparison.Ordinal)) return "活动道具";
+        if (lowPath.Contains("/material/", StringComparison.Ordinal)) return "材料";
+        if (lowPath.Contains("/recover", StringComparison.Ordinal) || lowPath.Contains("/potion", StringComparison.Ordinal) ||
+            lowPath.Contains("/food", StringComparison.Ordinal) || lowPath.Contains("/hp", StringComparison.Ordinal) ||
+            lowPath.Contains("/mp", StringComparison.Ordinal))
+            return "恢复药剂";
+        return "消耗品";
+    }
+
+    private static void MigrateSlotAndTypeColumns(SqliteConnection conn)
+    {
+        using (var chk = conn.CreateCommand())
+        {
+            chk.CommandText = "SELECT value FROM meta WHERE key = 'slot_type_migrated_v1'";
+            if (Convert.ToString(chk.ExecuteScalar()) == "1") return;
+        }
+
+        using var tx = conn.BeginTransaction();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE items SET
+                    item_slot = '武器',
+                    item_type = CASE WHEN sub_category <> '' AND sub_category <> '武器' THEN sub_category ELSE '武器' END
+                WHERE category = 'weapon';
+
+                UPDATE items SET
+                    item_slot = CASE
+                        WHEN sub_category IN ('上衣','下装','头肩','腰带','鞋') THEN sub_category
+                        WHEN lower(pvf_path) LIKE '%/jacket/%' OR lower(pvf_path) LIKE '%/coat/%' THEN '上衣'
+                        WHEN lower(pvf_path) LIKE '%/pants/%' THEN '下装'
+                        WHEN lower(pvf_path) LIKE '%/shoulder/%' THEN '头肩'
+                        WHEN lower(pvf_path) LIKE '%/waist/%' OR lower(pvf_path) LIKE '%/belt/%' THEN '腰带'
+                        WHEN lower(pvf_path) LIKE '%/shoes/%' THEN '鞋'
+                        ELSE sub_category
+                    END,
+                    item_type = CASE
+                        WHEN lower(pvf_path) LIKE '%/cloth/%' THEN '布甲'
+                        WHEN lower(pvf_path) LIKE '%/leather/%' THEN '皮甲'
+                        WHEN lower(pvf_path) LIKE '%/larmor/%' THEN '轻甲'
+                        WHEN lower(pvf_path) LIKE '%/harmor/%' THEN '重甲'
+                        WHEN lower(pvf_path) LIKE '%/plate/%' THEN '板甲'
+                        ELSE '防具'
+                    END
+                WHERE category = 'armor';
+
+                UPDATE items SET item_slot = sub_category, item_type = '首饰' WHERE category = 'accessory';
+                UPDATE items SET item_slot = sub_category, item_type = '特殊装备' WHERE category = 'special';
+
+                UPDATE items SET
+                    item_slot = CASE
+                        WHEN avatar_slot = 'weapon' THEN '武器装扮'
+                        WHEN avatar_slot = 'aura' THEN '光环'
+                        WHEN sub_category <> '' THEN sub_category
+                        ELSE '时装'
+                    END,
+                    item_type = CASE
+                        WHEN avatar_slot = 'weapon' THEN '武器装扮'
+                        WHEN avatar_slot = 'aura' THEN '光环'
+                        ELSE '时装'
+                    END
+                WHERE category = 'avatar';
+
+                UPDATE items SET item_slot = '称号', item_type = '称号' WHERE category = 'title';
+                UPDATE items SET item_slot = '宠物', item_type = '宠物' WHERE category = 'creature';
+
+                UPDATE items SET
+                    item_slot = '',
+                    item_type = CASE
+                        WHEN lower(pvf_path) LIKE '%/rune/%' THEN '符文'
+                        WHEN lower(pvf_path) LIKE '%/cash/%' THEN '商城/礼盒'
+                        WHEN lower(pvf_path) LIKE '%/recipe/%' THEN '设计图'
+                        WHEN lower(pvf_path) LIKE '%/epicpiece/%' THEN '史诗碎片'
+                        WHEN lower(pvf_path) LIKE '%/event/%' THEN '活动道具'
+                        WHEN lower(pvf_path) LIKE '%/material/%' THEN '材料'
+                        WHEN lower(pvf_path) LIKE '%/recover%' OR lower(pvf_path) LIKE '%/potion%' OR
+                             lower(pvf_path) LIKE '%/food%' OR lower(pvf_path) LIKE '%/hp%' OR
+                             lower(pvf_path) LIKE '%/mp%' THEN '恢复药剂'
+                        ELSE '消耗品'
+                    END
+                WHERE category = 'consumable';
+
+                UPDATE items SET
+                    item_slot = CASE
+                        WHEN lower(pvf_path) LIKE '%/talisman/%' THEN '护石'
+                        WHEN lower(pvf_path) LIKE '%/flag/%' THEN '勋章'
+                        WHEN lower(pvf_path) LIKE '%/charm/%' THEN '护符'
+                        WHEN lower(pvf_path) LIKE '%/oath/%' THEN '誓约'
+                        ELSE ''
+                    END,
+                    item_type = CASE
+                        WHEN lower(pvf_path) LIKE '%/talisman/%' THEN '护石'
+                        WHEN lower(pvf_path) LIKE '%/flag/%' THEN '勋章'
+                        WHEN lower(pvf_path) LIKE '%/charm/%' THEN '护符'
+                        WHEN lower(pvf_path) LIKE '%/oath/%' THEN '誓约'
+                        WHEN lower(pvf_path) LIKE '%/primer/%' THEN '胚子/强化'
+                        ELSE '其他装备'
+                    END
+                WHERE category = 'other';
+
+                INSERT OR REPLACE INTO meta(key, value) VALUES('slot_type_migrated_v1', '1');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    private static readonly string[] PreferredSlotOrder =
+    [
+        "武器", "武器装扮",
+        "头肩", "上衣", "下装", "腰带", "鞋",
+        "手镯", "项链", "戒指",
+        "辅助装备", "魔法石", "耳环",
+        "帽子", "头发", "脸部", "胸部", "腰部", "鞋子", "皮肤", "光环",
+        "称号", "宠物", "护石", "勋章", "护符", "誓约"
+    ];
+
+    private static readonly string[] PreferredTypeOrder =
+    [
+        "布甲", "皮甲", "轻甲", "重甲", "板甲", "防具",
+        "首饰", "特殊装备", "时装", "武器装扮", "光环", "称号", "宠物",
+        "恢复药剂", "材料", "符文", "设计图", "史诗碎片", "商城/礼盒", "活动道具", "消耗品",
+        "护石", "勋章", "护符", "誓约", "胚子/强化", "其他装备"
+    ];
+
+    private static List<string> SortOrdered(IEnumerable<string> values, string[] preferred)
+    {
+        var rank = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < preferred.Length; i++) rank[preferred[i]] = i;
+        return values
+            .OrderBy(v => rank.TryGetValue(v, out var r) ? r : 1000)
+            .ThenBy(v => v, StringComparer.CurrentCulture)
+            .ToList();
+    }
+
     private static void SeedBuiltInVerifiedItems(SqliteConnection conn, SqliteTransaction? existingTx = null)
     {
         var seeds = new[]
@@ -258,7 +416,7 @@ public sealed class ItemCatalogService
             new CatalogItem
             {
                 Id = 1000, Name = "草莓", Explain = "已核实消耗品（支持 CMD19/ACK19 移动与恢复测试）",
-                Category = "consumable", SubCategory = "恢复消耗品", Job = "common",
+                Category = "consumable", SubCategory = "恢复药剂", ItemSlot = "", ItemType = "恢复药剂", Job = "common",
                 PvfPath = "stackable/recover/strawberry.stk", Verified = true,
                 SlotMin = 65, SlotMax = 104, DefaultData = 10, DefaultDurability = 0,
                 Rarity = 0, MinLevel = 1, IconPath = "sprite/item/stackable/recover.img", IconFrame = 0
@@ -266,7 +424,7 @@ public sealed class ItemCatalogService
             new CatalogItem
             {
                 Id = 10400, Name = "残破的牛皮背心", Explain = "已核实测试上衣（支持 Schema 7+ 穿戴至装备槽 Slot 14）",
-                Category = "armor", SubCategory = "上衣", Job = "common",
+                Category = "armor", SubCategory = "上衣", ItemSlot = "上衣", ItemType = "布甲", Job = "common",
                 PvfPath = "equipment/character/common/jacket/cloth/vest_owool.equ", Verified = true,
                 SlotMin = 9, SlotMax = 48, DefaultData = 0, DefaultDurability = 60,
                 Rarity = 0, Grade = 20, MinLevel = 1, IconPath = "sprite/item/iconarmor.img", IconFrame = 21
@@ -274,7 +432,7 @@ public sealed class ItemCatalogService
             new CatalogItem
             {
                 Id = 1, Name = "复活币", Explain = "常见消耗品模板",
-                Category = "consumable", SubCategory = "特殊消耗品", Job = "common",
+                Category = "consumable", SubCategory = "消耗品", ItemSlot = "", ItemType = "消耗品", Job = "common",
                 PvfPath = "stackable/coin.stk", Verified = false,
                 SlotMin = 65, SlotMax = 104, DefaultData = 10, DefaultDurability = 0,
                 Rarity = 2, MinLevel = 1
@@ -282,7 +440,7 @@ public sealed class ItemCatalogService
             new CatalogItem
             {
                 Id = 8, Name = "雷米的援助", Explain = "常见恢复药剂",
-                Category = "consumable", SubCategory = "恢复消耗品", Job = "common",
+                Category = "consumable", SubCategory = "恢复药剂", ItemSlot = "", ItemType = "恢复药剂", Job = "common",
                 PvfPath = "stackable/cash/hands_remy.stk", Verified = false,
                 SlotMin = 65, SlotMax = 104, DefaultData = 20, DefaultDurability = 0,
                 Rarity = 1, MinLevel = 1
@@ -298,12 +456,14 @@ public sealed class ItemCatalogService
                 using var up = conn.CreateCommand();
                 up.Transaction = tx;
                 up.CommandText = """
-                    INSERT INTO items(id, name, explain, category, sub_category, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability, rarity, grade, min_level, icon_path, icon_frame)
-                    VALUES($id, $name, $exp, $cat, $sub, $job, $path, $ver, $smin, $smax, $data, $dura, $rar, $grd, $lvl, $icon, $ifrm)
+                    INSERT INTO items(id, name, explain, category, sub_category, item_slot, item_type, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability, rarity, grade, min_level, icon_path, icon_frame)
+                    VALUES($id, $name, $exp, $cat, $sub, $islot, $itype, $job, $path, $ver, $smin, $smax, $data, $dura, $rar, $grd, $lvl, $icon, $ifrm)
                     ON CONFLICT(id) DO UPDATE SET
                         verified = MAX(items.verified, excluded.verified),
                         name = CASE WHEN excluded.verified = 1 THEN excluded.name ELSE items.name END,
                         explain = CASE WHEN excluded.verified = 1 THEN excluded.explain ELSE items.explain END,
+                        item_slot = CASE WHEN excluded.verified = 1 OR items.item_slot = '' THEN excluded.item_slot ELSE items.item_slot END,
+                        item_type = CASE WHEN excluded.verified = 1 OR items.item_type = '' THEN excluded.item_type ELSE items.item_type END,
                         slot_min = excluded.slot_min,
                         slot_max = excluded.slot_max,
                         icon_path = CASE WHEN items.icon_path = '' THEN excluded.icon_path ELSE items.icon_path END,
@@ -314,6 +474,8 @@ public sealed class ItemCatalogService
                 up.Parameters.AddWithValue("$exp", s.Explain);
                 up.Parameters.AddWithValue("$cat", s.Category);
                 up.Parameters.AddWithValue("$sub", s.SubCategory);
+                up.Parameters.AddWithValue("$islot", s.ItemSlot);
+                up.Parameters.AddWithValue("$itype", s.ItemType);
                 up.Parameters.AddWithValue("$job", s.Job);
                 up.Parameters.AddWithValue("$path", s.PvfPath);
                 up.Parameters.AddWithValue("$ver", s.Verified ? 1 : 0);
@@ -395,6 +557,8 @@ public sealed class ItemCatalogService
         var kw = (req.Keyword ?? "").Trim();
         var cat = (req.Category ?? "verified").Trim().ToLowerInvariant();
         var sub = (req.SubCategory ?? "").Trim();
+        var slot = (req.Slot ?? "").Trim();
+        var itemType = (req.ItemType ?? "").Trim();
         var job = (req.Job ?? "").Trim().ToLowerInvariant();
 
         using var conn = OpenDb();
@@ -416,6 +580,18 @@ public sealed class ItemCatalogService
         {
             where.Add("sub_category = $sub");
             parms.Add(("$sub", sub));
+        }
+
+        if (!string.IsNullOrEmpty(slot))
+        {
+            where.Add("item_slot = $islot");
+            parms.Add(("$islot", slot));
+        }
+
+        if (!string.IsNullOrEmpty(itemType))
+        {
+            where.Add("item_type = $itype");
+            parms.Add(("$itype", itemType));
         }
 
         if (!string.IsNullOrEmpty(job) && job != "all")
@@ -470,40 +646,80 @@ public sealed class ItemCatalogService
             }
             else
             {
-                where.Add("(name LIKE $kwLike OR pvf_path LIKE $kwLike OR sub_category LIKE $kwLike OR set_name LIKE $kwLike)");
+                where.Add("(name LIKE $kwLike OR pvf_path LIKE $kwLike OR sub_category LIKE $kwLike OR item_slot LIKE $kwLike OR item_type LIKE $kwLike OR set_name LIKE $kwLike)");
                 parms.Add(("$kwLike", $"%{kw}%"));
             }
         }
 
         var whereSql = where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "";
 
-        // Fetch available subcategories under current category/job scope
-        var subList = new List<string>();
+        // Fetch available orthogonal slots and types under current category/job scope
+        var baseFilterWhere = new List<string>();
+        var baseFilterParms = new List<(string, object)>();
+        if (req.OnlyVerified || cat == "verified")
         {
-            var subWhere = new List<string>();
-            var subParms = new List<(string, object)>();
-            if (cat is not ("all" or "verified" or ""))
-            {
-                subWhere.Add("category = $subCatFilter");
-                subParms.Add(("$subCatFilter", cat));
-            }
-            if (!string.IsNullOrEmpty(job) && job != "all")
-            {
-                var sJobs = cat == "weapon" ? ExpandWeaponJobs(job) : [job];
-                var phs = sJobs.Select((_, i) => $"$sj{i}").ToArray();
-                subWhere.Add($"(job IN ({string.Join(",", phs)}) OR job = 'common')");
-                for (int i = 0; i < sJobs.Length; i++) subParms.Add((phs[i], sJobs[i]));
-            }
+            baseFilterWhere.Add("verified = 1");
+        }
+        else if (cat is not ("all" or ""))
+        {
+            baseFilterWhere.Add("category = $fCat");
+            baseFilterParms.Add(("$fCat", cat));
+        }
+        if (!string.IsNullOrEmpty(job) && job != "all")
+        {
+            var sJobs = cat == "weapon" ? ExpandWeaponJobs(job) : [job];
+            var phs = sJobs.Select((_, i) => $"$fj{i}").ToArray();
+            baseFilterWhere.Add($"(job IN ({string.Join(",", phs)}) OR job = 'common')");
+            for (int i = 0; i < sJobs.Length; i++) baseFilterParms.Add((phs[i], sJobs[i]));
+        }
+
+        var rawSubs = new List<string>();
+        var rawSlots = new List<string>();
+        var rawTypes = new List<string>();
+        var baseWhereSql = baseFilterWhere.Count > 0 ? "WHERE " + string.Join(" AND ", baseFilterWhere) : "";
+        {
             using var sc = conn.CreateCommand();
-            sc.CommandText = $"SELECT DISTINCT sub_category FROM items {(subWhere.Count > 0 ? "WHERE " + string.Join(" AND ", subWhere) : "")} ORDER BY sub_category LIMIT 100";
-            foreach (var (k, v) in subParms) sc.Parameters.AddWithValue(k, v);
+            sc.CommandText = $"SELECT DISTINCT sub_category FROM items {baseWhereSql} ORDER BY sub_category LIMIT 100";
+            foreach (var (k, v) in baseFilterParms) sc.Parameters.AddWithValue(k, v);
             using var sr = sc.ExecuteReader();
             while (sr.Read())
             {
                 var sv = sr.GetString(0);
-                if (!string.IsNullOrEmpty(sv)) subList.Add(sv);
+                if (!string.IsNullOrEmpty(sv)) rawSubs.Add(sv);
             }
         }
+        {
+            var slotConds = new List<string>(baseFilterWhere) { "item_slot <> ''" };
+            using var sc = conn.CreateCommand();
+            sc.CommandText = $"SELECT DISTINCT item_slot FROM items WHERE {string.Join(" AND ", slotConds)} LIMIT 100";
+            foreach (var (k, v) in baseFilterParms) sc.Parameters.AddWithValue(k, v);
+            using var sr = sc.ExecuteReader();
+            while (sr.Read())
+            {
+                var sv = sr.GetString(0);
+                if (!string.IsNullOrEmpty(sv)) rawSlots.Add(sv);
+            }
+        }
+        {
+            var typeConds = new List<string>(baseFilterWhere) { "item_type <> ''" };
+            using var sc = conn.CreateCommand();
+            foreach (var (k, v) in baseFilterParms) sc.Parameters.AddWithValue(k, v);
+            if (!string.IsNullOrEmpty(slot))
+            {
+                typeConds.Add("item_slot = $ftSlot");
+                sc.Parameters.AddWithValue("$ftSlot", slot);
+            }
+            sc.CommandText = $"SELECT DISTINCT item_type FROM items WHERE {string.Join(" AND ", typeConds)} LIMIT 100";
+            using var sr = sc.ExecuteReader();
+            while (sr.Read())
+            {
+                var sv = sr.GetString(0);
+                if (!string.IsNullOrEmpty(sv)) rawTypes.Add(sv);
+            }
+        }
+        var slotList = SortOrdered(rawSlots, PreferredSlotOrder);
+        var typeList = SortOrdered(rawTypes, PreferredTypeOrder);
+        var subList = rawSubs;
 
         int total;
         using (var cntCmd = conn.CreateCommand())
@@ -528,7 +744,7 @@ public sealed class ItemCatalogService
         using (var q = conn.CreateCommand())
         {
             q.CommandText = $"""
-                SELECT id, name, explain, category, sub_category, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability,
+                SELECT id, name, explain, category, sub_category, item_slot, item_type, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability,
                        rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame, variation_code, avatar_slot
                 FROM items
                 {whereSql}
@@ -549,22 +765,24 @@ public sealed class ItemCatalogService
                     Explain = r.GetString(2),
                     Category = r.GetString(3),
                     SubCategory = r.GetString(4),
-                    Job = r.GetString(5),
-                    PvfPath = r.GetString(6),
-                    Verified = r.GetInt32(7) != 0,
-                    SlotMin = r.GetInt32(8),
-                    SlotMax = r.GetInt32(9),
-                    DefaultData = r.GetInt64(10),
-                    DefaultDurability = r.GetInt32(11),
-                    Rarity = r.GetInt32(12),
-                    Grade = r.GetInt32(13),
-                    MinLevel = r.GetInt32(14),
-                    PartSetIndex = r.GetInt32(15),
-                    SetName = r.GetString(16),
-                    IconPath = r.GetString(17),
-                    IconFrame = r.GetInt32(18),
-                    VariationCode = r.GetString(19),
-                    AvatarSlot = r.GetString(20)
+                    ItemSlot = r.GetString(5),
+                    ItemType = r.GetString(6),
+                    Job = r.GetString(7),
+                    PvfPath = r.GetString(8),
+                    Verified = r.GetInt32(9) != 0,
+                    SlotMin = r.GetInt32(10),
+                    SlotMax = r.GetInt32(11),
+                    DefaultData = r.GetInt64(12),
+                    DefaultDurability = r.GetInt32(13),
+                    Rarity = r.GetInt32(14),
+                    Grade = r.GetInt32(15),
+                    MinLevel = r.GetInt32(16),
+                    PartSetIndex = r.GetInt32(17),
+                    SetName = r.GetString(18),
+                    IconPath = r.GetString(19),
+                    IconFrame = r.GetInt32(20),
+                    VariationCode = r.GetString(21),
+                    AvatarSlot = r.GetString(22)
                 });
             }
         }
@@ -575,7 +793,9 @@ public sealed class ItemCatalogService
             Page = page,
             PageSize = pageSize,
             Items = items,
-            SubCategories = subList
+            SubCategories = subList,
+            Slots = slotList,
+            ItemTypes = typeList
         };
     }
 
@@ -1238,12 +1458,12 @@ public sealed class ItemCatalogService
                     ins.Transaction = tx;
                     ins.CommandText = """
                         INSERT INTO items(
-                            id, name, explain, category, sub_category, job, pvf_path, verified,
+                            id, name, explain, category, sub_category, item_slot, item_type, job, pvf_path, verified,
                             slot_min, slot_max, default_data, default_durability,
                             rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame, variation_code, avatar_slot
                         )
                         VALUES(
-                            $id, $name, '', $cat, $sub, $job, $path, 0,
+                            $id, $name, '', $cat, $sub, $islot, $itype, $job, $path, 0,
                             $smin, $smax, $data, $dura,
                             $rar, $grd, $lvl, $psi, $sname, $icon, $ifrm, $vcode, $aslot
                         )
@@ -1251,6 +1471,8 @@ public sealed class ItemCatalogService
                             name = CASE WHEN items.verified = 1 THEN items.name ELSE excluded.name END,
                             category = CASE WHEN items.verified = 1 THEN items.category ELSE excluded.category END,
                             sub_category = CASE WHEN items.verified = 1 THEN items.sub_category ELSE excluded.sub_category END,
+                            item_slot = CASE WHEN items.verified = 1 THEN items.item_slot ELSE excluded.item_slot END,
+                            item_type = CASE WHEN items.verified = 1 THEN items.item_type ELSE excluded.item_type END,
                             job = CASE WHEN items.verified = 1 THEN items.job ELSE excluded.job END,
                             pvf_path = excluded.pvf_path,
                             rarity = excluded.rarity,
@@ -1267,6 +1489,8 @@ public sealed class ItemCatalogService
                     var pName = ins.Parameters.Add("$name", SqliteType.Text);
                     var pCat = ins.Parameters.Add("$cat", SqliteType.Text);
                     var pSub = ins.Parameters.Add("$sub", SqliteType.Text);
+                    var pISlot = ins.Parameters.Add("$islot", SqliteType.Text);
+                    var pIType = ins.Parameters.Add("$itype", SqliteType.Text);
                     var pJob = ins.Parameters.Add("$job", SqliteType.Text);
                     var pPath = ins.Parameters.Add("$path", SqliteType.Text);
                     var pSMin = ins.Parameters.Add("$smin", SqliteType.Integer);
@@ -1306,7 +1530,7 @@ public sealed class ItemCatalogService
                                 displayName = $"{leaf} (#{id})";
                             }
 
-                            var (cat, sub, job, avatarSlot) = ClassifyItem(pathPart, isEquipment);
+                            var (cat, sub, itemSlot, itemType, job, avatarSlot) = ClassifyItem(pathPart, isEquipment);
                             int rarity = 0, grade = 0, minLevel = 0, partSetIdx = 0, iconFrame = 0;
                             string iconPath = "", varCode = "", setName = "";
 
@@ -1338,6 +1562,8 @@ public sealed class ItemCatalogService
                             pName.Value = displayName;
                             pCat.Value = cat;
                             pSub.Value = sub;
+                            pISlot.Value = itemSlot;
+                            pIType.Value = itemType;
                             pJob.Value = job;
                             pPath.Value = pathPart;
                             pSMin.Value = isEquipment ? 9 : 65;
@@ -1396,6 +1622,7 @@ public sealed class ItemCatalogService
                     mCmd.Transaction = tx;
                     mCmd.CommandText = """
                         INSERT OR REPLACE INTO meta(key, value) VALUES('indexed_from_pvf', '1');
+                        INSERT OR REPLACE INTO meta(key, value) VALUES('slot_type_migrated_v1', '1');
                         INSERT OR REPLACE INTO meta(key, value) VALUES('last_indexed_at', $ts);
                         INSERT OR REPLACE INTO meta(key, value) VALUES('item_count', $cnt);
                         """;
@@ -1659,20 +1886,13 @@ public sealed class ItemCatalogService
         return sp > 0 ? s[..sp] : s;
     }
 
-    private static (string Category, string SubCategory, string Job, string AvatarSlot) ClassifyItem(string path, bool isEquipment)
+    private static (string Category, string SubCategory, string ItemSlot, string ItemType, string Job, string AvatarSlot) ClassifyItem(string path, bool isEquipment)
     {
         var low = path.ToLowerInvariant();
         if (!isEquipment)
         {
-            if (low.Contains("/recover") || low.Contains("/potion") || low.Contains("/food") || low.Contains("/hp") || low.Contains("/mp"))
-                return ("consumable", "恢复药剂", "common", "");
-            if (low.Contains("/cash/"))
-                return ("consumable", "商城/礼盒", "common", "");
-            if (low.Contains("/material/"))
-                return ("consumable", "材料", "common", "");
-            if (low.Contains("/recipe/"))
-                return ("consumable", "设计图", "common", "");
-            return ("consumable", "消耗品", "common", "");
+            var ctype = ClassifyConsumableType(low);
+            return ("consumable", ctype, "", ctype, "common", "");
         }
 
         string job = "common";
@@ -1689,8 +1909,8 @@ public sealed class ItemCatalogService
         else if (low.Contains("/archer/")) job = "archer";
         else if (low.Contains("/imperialknight/")) job = "imperialknight";
 
-        if (low.Contains("/creature/")) return ("creature", "宠物", "common", "");
-        if (low.Contains("/title/")) return ("title", "称号", "common", "");
+        if (low.Contains("/creature/")) return ("creature", "宠物", "宠物", "宠物", "common", "");
+        if (low.Contains("/title/")) return ("title", "称号", "称号", "称号", "common", "");
 
         if (low.Contains("/avatar/") || low.Contains("/at_avatar/"))
         {
@@ -1709,22 +1929,32 @@ public sealed class ItemCatalogService
                 _ when low.Contains("/weapon/") => ("武器装扮", "weapon"),
                 _ => ("时装", "")
             };
-            return ("avatar", sub, job, aslot);
+            var atype = aslot == "weapon" ? "武器装扮" : aslot == "aura" ? "光环" : "时装";
+            return ("avatar", sub, sub, atype, job, aslot);
         }
 
-        if (low.Contains("/weapon/")) return ("weapon", ClassifyWeaponSubCategory(low), job, "");
-        if (low.Contains("/jacket/") || low.Contains("/coat/")) return ("armor", "上衣", job, "");
-        if (low.Contains("/pants/")) return ("armor", "下装", job, "");
-        if (low.Contains("/shoulder/")) return ("armor", "头肩", job, "");
-        if (low.Contains("/waist/") || low.Contains("/belt/")) return ("armor", "腰带", job, "");
-        if (low.Contains("/shoes/")) return ("armor", "鞋", job, "");
-        if (low.Contains("/amulet/") || low.Contains("/necklace/")) return ("accessory", "项链", "common", "");
-        if (low.Contains("/wrist/") || low.Contains("/bracelet/")) return ("accessory", "手镯", "common", "");
-        if (low.Contains("/ring/")) return ("accessory", "戒指", "common", "");
-        if (low.Contains("/support/")) return ("special", "辅助装备", "common", "");
-        if (low.Contains("/magicstone/") || low.Contains("/magic_stone/")) return ("special", "魔法石", "common", "");
-        if (low.Contains("/earring/")) return ("special", "耳环", "common", "");
-        return ("other", "其他装备", job, "");
+        if (low.Contains("/weapon/"))
+        {
+            var wtype = ClassifyWeaponSubCategory(low);
+            return ("weapon", wtype, "武器", wtype, job, "");
+        }
+        if (low.Contains("/jacket/") || low.Contains("/coat/")) return ("armor", "上衣", "上衣", ClassifyArmorType(low), job, "");
+        if (low.Contains("/pants/")) return ("armor", "下装", "下装", ClassifyArmorType(low), job, "");
+        if (low.Contains("/shoulder/")) return ("armor", "头肩", "头肩", ClassifyArmorType(low), job, "");
+        if (low.Contains("/waist/") || low.Contains("/belt/")) return ("armor", "腰带", "腰带", ClassifyArmorType(low), job, "");
+        if (low.Contains("/shoes/")) return ("armor", "鞋", "鞋", ClassifyArmorType(low), job, "");
+        if (low.Contains("/amulet/") || low.Contains("/necklace/")) return ("accessory", "项链", "项链", "首饰", "common", "");
+        if (low.Contains("/wrist/") || low.Contains("/bracelet/")) return ("accessory", "手镯", "手镯", "首饰", "common", "");
+        if (low.Contains("/ring/")) return ("accessory", "戒指", "戒指", "首饰", "common", "");
+        if (low.Contains("/support/")) return ("special", "辅助装备", "辅助装备", "特殊装备", "common", "");
+        if (low.Contains("/magicstone/") || low.Contains("/magic_stone/")) return ("special", "魔法石", "魔法石", "特殊装备", "common", "");
+        if (low.Contains("/earring/")) return ("special", "耳环", "耳环", "特殊装备", "common", "");
+        if (low.Contains("/talisman/")) return ("other", "护石", "护石", "护石", job, "");
+        if (low.Contains("/flag/")) return ("other", "勋章", "勋章", "勋章", job, "");
+        if (low.Contains("/charm/")) return ("other", "护符", "护符", "护符", job, "");
+        if (low.Contains("/oath/")) return ("other", "誓约", "誓约", "誓约", job, "");
+        if (low.Contains("/primer/")) return ("other", "胚子/强化", "", "胚子/强化", job, "");
+        return ("other", "其他装备", "", "其他装备", job, "");
     }
 
     private sealed class PvfIsolatedLoadContext : AssemblyLoadContext

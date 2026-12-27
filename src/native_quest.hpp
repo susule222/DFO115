@@ -439,6 +439,26 @@ inline std::optional<QuestSubmitRequest> decode_quest_submit(std::span<const byt
     return QuestSubmitRequest{qid, detail::u16(p, 4), detail::u16(p, 6)};
 }
 
+// CMD 498 (0x1f2, verified at 0x145290cd0): Save right-side quest tracker alarm list.
+// Wire format: u8 count (0..4) + count * u32le quest_id (zero cipher padding may follow).
+inline std::optional<std::vector<std::uint32_t>> decode_quest_alarms_498(std::span<const byte> p) {
+    if (p.empty()) return std::nullopt;
+    const std::size_t count = p[0];
+    if (count > 4 || 1u + count * 4u > p.size()) return std::nullopt;
+    std::vector<std::uint32_t> out;
+    out.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t off = 1u + i * 4u;
+        const std::uint32_t qid = static_cast<std::uint32_t>(p[off]) |
+                                  (static_cast<std::uint32_t>(p[off + 1]) << 8) |
+                                  (static_cast<std::uint32_t>(p[off + 2]) << 16) |
+                                  (static_cast<std::uint32_t>(p[off + 3]) << 24);
+        if (qid == 0 || qid >= 65535u) continue;
+        if (std::find(out.begin(), out.end(), qid) == out.end()) out.push_back(qid);
+    }
+    return out;
+}
+
 // ACK 31 success: u8(1), u16 quest_id, u32 remaining, u8 party_count(0)
 inline Bytes encode_quest_accepted(std::uint16_t qid, std::uint32_t remaining = 1) {
     Bytes p{1};

@@ -137,6 +137,7 @@ int main() { try {
     const auto lv_path = std::filesystem::path("runtime/native/adventure_levels_115us.tsv");
     const auto sh_path = std::filesystem::path("runtime/native/adventure_shop_115us.tsv");
     const auto ac_path = std::filesystem::path("runtime/native/adventure_achievements_115us.tsv");
+    const auto rp_path = std::filesystem::path("runtime/native/adventure_reputations_115us.tsv");
     if (std::filesystem::is_regular_file(lv_path)) {
         require(acat->load_levels(lv_path), "load adventure_levels_115us.tsv");
         require(acat->level_count() >= 50, "at least 50 adventure levels");
@@ -149,7 +150,17 @@ int main() { try {
     }
     if (std::filesystem::is_regular_file(ac_path)) {
         require(acat->load_achievements(ac_path), "load adventure_achievements_115us.tsv");
-        require(acat->achievement_count() >= 100, "at least 100 achievements");
+        require(acat->achievement_count() == 707u, "exact 707 active 115US achievements");
+        std::unordered_map<std::uint32_t, std::size_t> by_cat;
+        for (const auto& d : acat->achievements()) by_cat[d.category_id]++;
+        require(by_cat[100u] == 116u && by_cat[200u] == 55u && by_cat[300u] == 109u &&
+                by_cat[400u] == 243u && by_cat[500u] == 184u,
+                "exact 5-category counts 116+55+109+243+184");
+    }
+    if (std::filesystem::is_regular_file(rp_path)) {
+        require(acat->load_reputations(rp_path), "load adventure_reputations_115us.tsv");
+        require(acat->reputation_count() >= 50u, "at least 50 reputations");
+        require(acat->find_reputation(2u) != nullptr && acat->find_reputation(33u) != nullptr, "reputation 2 and 33 exist");
     }
 
     // 3. End-to-end NativeSession test on a fresh temporary SQLite DB.
@@ -396,17 +407,141 @@ int main() { try {
     require(store.load_adventure_profile(acc).growth_capsule_exp == 1500000ull, "capsule exp deducted");
     require(store.load_adventure_profile(acc).growth_capsule_claimed == 1u, "capsule claimed incremented");
 
-    // CMD 1983 Achievement claim & CMD 1984 Main Challenge pin
-    mark = cap.frames.size();
-    Bytes ach; put32(ach, 2u); put32(ach, 1u);
-    require(session.receive(make_req(seed, 1983, seq++, ach)), "CMD 1983");
-    require(cap.last(1983, 1, mark) != nullptr && cap.has(2170, 0, mark), "ACK 1983 + NOTI 2170");
-    require(!store.load_adventure_achievements(acc).empty(), "achievement persisted");
+    // Full Achievement System verification (live sync, unreached refusal, mode=2 claim, mode=1 bulk claim, reward item, reputation CMD 1984).
+    if (acat->achievement_count() == 707u) {
+        // 1. Unreached achievement (1101003 level_up 115) refused.
+        mark = cap.frames.size();
+        Bytes ach_unreach; put32(ach_unreach, 2u); put32(ach_unreach, 1101003u);
+        require(session.receive(make_req(seed, 1983, seq++, ach_unreach)), "CMD 1983 unreached");
+        const auto* a_unr = cap.last(1983, 1, mark);
+        require(a_unr != nullptr && server_plain(seed, *a_unr)[0] == 0, "unreached achievement refused");
 
-    mark = cap.frames.size();
-    Bytes mc; put32(mc, 1u);
-    require(session.receive(make_req(seed, 1984, seq++, mc)), "CMD 1984");
-    require(store.load_adventure_profile(acc).main_challenge_id == 1u, "main challenge persisted");
+        // 2. Locked reputation (rep 2 requires cat 100 >= 100 pts) refused.
+        mark = cap.frames.size();
+        Bytes rep_lock; put32(rep_lock, 2u);
+        require(session.receive(make_req(seed, 1984, seq++, rep_lock)), "CMD 1984 locked");
+        const auto* r_lock = cap.last(1984, 1, mark);
+        require(r_lock != nullptr && server_plain(seed, *r_lock)[0] == 0, "locked reputation refused");
+
+        // 3. Advance character to level 115, fame 56000, adventure level 40, and complete quest 21324.
+        {
+            auto prof = store.load_character_profile(acc, role);
+            prof.level = 115;
+            prof.fame = 56000;
+            store.save_character_profile(acc, role, prof);
+            auto adv = store.load_adventure_profile(acc);
+            adv.club_level = 40;
+            store.save_adventure_profile(acc, adv);
+            store.accept_quest(acc, role, 21324, 0);
+            store.complete_quest(acc, role, 21324);
+        }
+
+        // Trigger sync via CMD 1395 mode 2 and verify live objective progress (tier=1, value >= target).
+        mark = cap.frames.size();
+        Bytes ov_sync; put16(ov_sync, static_cast<std::uint16_t>(role)); put32(ov_sync, 2u);
+        require(session.receive(make_req(seed, 1395, seq++, ov_sync)), "CMD 1395 mode 2 sync");
+        const auto ach_rows_sync = store.load_adventure_achievements(acc);
+        auto find_ach_row = [&](std::uint32_t id) -> const dfo::Store::AdventureAchievementRecord* {
+            for (const auto& r : ach_rows_sync) if (r.kind != 0 && r.id == id) return &r;
+            return nullptr;
+        };
+        const auto* r1101003 = find_ach_row(1101003u);
+        const auto* r54 = find_ach_row(54u);
+        const auto* r55 = find_ach_row(55u);
+        const auto* r56 = find_ach_row(56u);
+        const auto* r504015 = find_ach_row(504015u);
+        require(r1101003 != nullptr && r1101003->tier == 1u && r1101003->value >= 115u, "1101003 synced to level 115");
+        require(r54 != nullptr && r54->tier == 1u && r54->value >= 40u, "54 synced to club_level 40");
+        require(r55 != nullptr && r55->tier == 1u && r55->value >= 40u, "55 synced to club_level 40");
+        require(r56 != nullptr && r56->tier == 1u && r56->value >= 40u, "56 synced to club_level 40");
+        require(r504015 != nullptr && r504015->tier == 1u && r504015->value >= 1u, "504015 synced to quest 21324");
+
+        // 4. Single claim CMD 1983 (mode=2, id=54): grants item 10400028, sets tier=2 & completion ts (f4 > 0), emits NOTI 2170 & 2168.
+        mark = cap.frames.size();
+        Bytes cl54; put32(cl54, 2u); put32(cl54, 54u);
+        require(session.receive(make_req(seed, 1983, seq++, cl54)), "CMD 1983 claim 54");
+        const auto* a54 = cap.last(1983, 1, mark);
+        require(a54 != nullptr && server_plain(seed, *a54)[0] == 1, "ACK 1983 claim 54 ok");
+        require(cap.has(2170, 0, mark) && cap.has(2168, 0, mark), "claim 54 emits NOTI 2170 + 2168");
+        {
+            const auto inv = store.native_inventory(acc, role);
+            const bool has_rew = std::any_of(inv.begin(), inv.end(), [](const auto& it) { return it.template_id == 10400028u; });
+            require(has_rew, "claim 54 granted reward item 10400028");
+            // Check persisted completion timestamp (stored f3 -> wire f4)
+            const auto after54 = store.load_adventure_achievements(acc);
+            bool found54 = false;
+            for (const auto& r : after54) {
+                if (r.kind != 0 && r.id == 54u) {
+                    require(r.tier == 2u && r.f3 > 0u, "54 tier=2 and completion timestamp set");
+                    found54 = true;
+                }
+            }
+            require(found54, "54 persisted after claim");
+        }
+        // Double claim of 54 refused.
+        mark = cap.frames.size();
+        require(session.receive(make_req(seed, 1983, seq++, cl54)), "CMD 1983 double claim 54");
+        const auto* a54_dup = cap.last(1983, 1, mark);
+        require(a54_dup != nullptr && server_plain(seed, *a54_dup)[0] == 0, "double claim 54 refused");
+
+        // 5. Bulk category claim CMD 1983 (mode=1, target_id=100): claims 55, 56, 1101002, 1101003, 1101019, 1101053, 1101070 -> cat 100 >= 210 pts.
+        mark = cap.frames.size();
+        Bytes cl_cat100; put32(cl_cat100, 1u); put32(cl_cat100, 100u);
+        require(session.receive(make_req(seed, 1983, seq++, cl_cat100)), "CMD 1983 bulk cat 100");
+        const auto* ac100 = cap.last(1983, 1, mark);
+        require(ac100 != nullptr && server_plain(seed, *ac100)[0] == 1, "ACK 1983 bulk cat 100 ok");
+        {
+            const auto after_bulk = store.load_adventure_achievements(acc);
+            std::uint32_t cat100_pts = 0, total_pts = 0;
+            for (const auto& r : after_bulk) {
+                if (r.kind == 0 && r.id == 100u) cat100_pts = r.value;
+                if (r.kind == 0 && r.id == 1u) total_pts = r.value;
+            }
+            require(cat100_pts >= 210u && total_pts == cat100_pts, "bulk claim summed cat 100 points");
+        }
+        // Second bulk claim of cat 100 refused (nothing left claimable).
+        mark = cap.frames.size();
+        require(session.receive(make_req(seed, 1983, seq++, cl_cat100)), "CMD 1983 bulk cat 100 repeat");
+        const auto* ac100_dup = cap.last(1983, 1, mark);
+        require(ac100_dup != nullptr && server_plain(seed, *ac100_dup)[0] == 0, "repeat bulk claim refused");
+
+        // 6. Reputation CMD 1984 (rep 2 now unlocked by cat 100 >= 100 pts) -> writes main_challenge_extra (+0x9c).
+        mark = cap.frames.size();
+        Bytes rep2; put32(rep2, 2u);
+        require(session.receive(make_req(seed, 1984, seq++, rep2)), "CMD 1984 rep 2");
+        const auto* a_rep2 = cap.last(1984, 1, mark);
+        require(a_rep2 != nullptr && server_plain(seed, *a_rep2)[0] == 1 && na::detail::rd32(server_plain(seed, *a_rep2), 1) == 2u,
+                "ACK 1984 rep 2 ok");
+        require(store.load_adventure_profile(acc).main_challenge_extra == 2, "rep 2 persisted in main_challenge_extra");
+        require(cap.has(2168, 0, mark), "CMD 1984 emits NOTI 2168");
+        {
+            const auto* n2168 = cap.last(2168, 0, mark);
+            const auto p2168 = server_plain(seed, *n2168);
+            require(p2168.size() >= 18u, "NOTI 2168 minimum size");
+            const std::size_t cat_cnt = na::detail::rd32(p2168, 0);
+            const std::size_t obj_off = 4u + cat_cnt * 12u;
+            require(p2168.size() >= obj_off + 4u, "NOTI 2168 obj_cnt bounds");
+            const std::size_t obj_cnt = na::detail::rd32(p2168, obj_off);
+            const std::size_t tr = obj_off + 4u + obj_cnt * 20u;
+            require(p2168.size() >= tr + 10u, "NOTI 2168 trailer bounds");
+            const auto wire_rep = na::detail::rd16(p2168, tr + 4u);
+            float wire_pct = 0.0f;
+            std::memcpy(&wire_pct, p2168.data() + tr + 6u, sizeof(float));
+            require(wire_rep == 2u, "NOTI 2168 trailer carries reputation_id=2");
+            require(wire_pct > 0.0f && wire_pct <= 100.0f, "NOTI 2168 rank_pct populated");
+        }
+        // Claim 504015 -> unlocks rep 33 -> equip rep 33 -> clear rep 0.
+        Bytes cl504015; put32(cl504015, 2u); put32(cl504015, 504015u);
+        require(session.receive(make_req(seed, 1983, seq++, cl504015)), "CMD 1983 claim 504015");
+        Bytes rep33; put32(rep33, 33u);
+        mark = cap.frames.size();
+        require(session.receive(make_req(seed, 1984, seq++, rep33)), "CMD 1984 rep 33");
+        require(cap.last(1984, 1, mark) != nullptr && server_plain(seed, *cap.last(1984, 1, mark))[0] == 1 &&
+                store.load_adventure_profile(acc).main_challenge_extra == 33, "rep 33 unlocked and equipped");
+        Bytes rep0; put32(rep0, 0u);
+        require(session.receive(make_req(seed, 1984, seq++, rep0)), "CMD 1984 clear rep");
+        require(store.load_adventure_profile(acc).main_challenge_extra == 0, "rep cleared to 0");
+    }
 
     // CMD 1719 / 1811 Squad save & query
     mark = cap.frames.size();
@@ -442,7 +577,8 @@ int main() { try {
 
     std::cout << "native_adventure_selftest PASS (levels=" << acat->level_count()
               << ", shop=" << acat->shop_count()
-              << ", ach=" << acat->achievement_count() << ")\n";
+              << ", ach=" << acat->achievement_count()
+              << ", rep=" << acat->reputation_count() << ")\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << '\n';

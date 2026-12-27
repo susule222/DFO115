@@ -955,6 +955,9 @@ void Store::enable_native_state() {
         "CREATE TABLE IF NOT EXISTS native_story_digest("
         "role INTEGER NOT NULL PRIMARY KEY REFERENCES characters(id),"
         "seen_level INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE IF NOT EXISTS native_quest_alarms("
+        "role INTEGER NOT NULL PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+        "alarms_csv TEXT NOT NULL DEFAULT '');"
     );
     {
         bool has_cera = false, has_mileage = false;
@@ -985,6 +988,15 @@ void Store::enable_native_state() {
         "role_id INTEGER NOT NULL,"
         "slot INTEGER NOT NULL,"
         "template_id INTEGER NOT NULL,"
+        "option_val INTEGER NOT NULL DEFAULT 0,"
+        "expire_unix INTEGER NOT NULL DEFAULT 0,"
+        "revision INTEGER NOT NULL DEFAULT 1,"
+        "PRIMARY KEY(account_id,role_id,slot));"
+        "CREATE TABLE IF NOT EXISTS native_worn_avatars("
+        "account_id INTEGER NOT NULL,"
+        "role_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,"
+        "slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 49),"
+        "template_id INTEGER NOT NULL CHECK(template_id BETWEEN 1 AND 4294967295),"
         "option_val INTEGER NOT NULL DEFAULT 0,"
         "expire_unix INTEGER NOT NULL DEFAULT 0,"
         "revision INTEGER NOT NULL DEFAULT 1,"
@@ -3034,6 +3046,63 @@ void Store::complete_quest(std::int64_t account, std::int64_t role, std::uint16_
     tx.commit();
 }
 
+std::optional<std::vector<std::uint32_t>> Store::load_quest_alarms(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_quest_alarms'")) {
+        return std::nullopt;
+    }
+    Statement q(db_, "SELECT alarms_csv FROM native_quest_alarms WHERE role=?");
+    q.number(1, role);
+    if (!q.next()) return std::nullopt;
+    const auto csv = q.str(0);
+    std::vector<std::uint32_t> out;
+    std::size_t start = 0;
+    while (start < csv.size() && out.size() < 4) {
+        const auto comma = csv.find(',', start);
+        const auto tok = comma == std::string::npos ? csv.substr(start) : csv.substr(start, comma - start);
+        if (!tok.empty()) {
+            try {
+                const auto v = static_cast<std::uint32_t>(std::stoul(tok));
+                if (v > 0 && v < 65535u && std::find(out.begin(), out.end(), v) == out.end()) {
+                    out.push_back(v);
+                }
+            } catch (...) {}
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return out;
+}
+
+void Store::save_quest_alarms(std::int64_t account, std::int64_t role, const std::vector<std::uint32_t>& ids) {
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    exec(db_, "CREATE TABLE IF NOT EXISTS native_quest_alarms("
+              "role INTEGER NOT NULL PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,"
+              "alarms_csv TEXT NOT NULL DEFAULT '');");
+    std::vector<std::uint32_t> clean;
+    clean.reserve(4);
+    for (const auto id : ids) {
+        if (id == 0 || id >= 65535u) continue;
+        if (std::find(clean.begin(), clean.end(), id) != clean.end()) continue;
+        clean.push_back(id);
+        if (clean.size() >= 4) break;
+    }
+    std::string csv;
+    for (std::size_t i = 0; i < clean.size(); ++i) {
+        if (i > 0) csv.push_back(',');
+        csv += std::to_string(clean[i]);
+    }
+    Statement q(db_, "INSERT INTO native_quest_alarms(role,alarms_csv) VALUES(?,?) "
+                     "ON CONFLICT(role) DO UPDATE SET alarms_csv=excluded.alarms_csv");
+    q.number(1, role);
+    q.str(2, csv);
+    q.write();
+    tx.commit();
+}
+
 std::vector<NativeInventoryItem> Store::grant_inventory_item(std::int64_t account, std::int64_t role,
     std::uint32_t template_id, std::uint32_t amount, const InventoryGrantPolicy& policy,
     std::uint16_t preferred_slot) {
@@ -3462,6 +3531,210 @@ void Store::unequip_any_item(std::int64_t account, std::int64_t role, std::uint1
     del.number(1, role); del.number(2, equip_slot); del.write();
     Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?)");
     ins.number(1, role); ins.number(2, bag_slot); ins.number(3, e_tpl); ins.number(4, e_data); ins.number(5, e_dur); ins.number(6, e_rev); ins.write();
+    tx.commit();
+}
+
+std::vector<NativeInventoryItem> Store::load_equipment_any(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    std::map<int, NativeInventoryItem> by_slot;
+    {
+        Statement q(db_, "SELECT slot,template_id,data,durability,revision FROM native_equipment_any WHERE role=? ORDER BY slot");
+        q.number(1, role);
+        while (q.next()) {
+            const int slot = static_cast<int>(q.number(0));
+            by_slot[slot] = {slot, static_cast<std::uint32_t>(q.number(1)),
+                             static_cast<std::uint32_t>(q.number(2)),
+                             static_cast<std::uint16_t>(q.number(3)), q.number(4)};
+        }
+    }
+    {
+        Statement q(db_, "SELECT slot,template_id,data,durability,revision FROM native_equipment WHERE role=? ORDER BY slot");
+        q.number(1, role);
+        while (q.next()) {
+            const int slot = static_cast<int>(q.number(0));
+            if (by_slot.find(slot) == by_slot.end()) {
+                by_slot[slot] = {slot, static_cast<std::uint32_t>(q.number(1)),
+                                 static_cast<std::uint32_t>(q.number(2)),
+                                 static_cast<std::uint16_t>(q.number(3)), q.number(4)};
+            }
+        }
+    }
+    std::vector<NativeInventoryItem> out;
+    out.reserve(by_slot.size());
+    for (const auto& [_, item] : by_slot) out.push_back(item);
+    return out;
+}
+
+Store::EquipmentExchangeResult Store::exchange_equipment_any(std::int64_t account, std::int64_t role,
+    std::uint16_t bag_slot, std::uint16_t equip_slot) {
+    if (bag_slot < 1 || bag_slot > 360 || equip_slot < 1 || equip_slot > 49)
+        throw NativeEquipmentRejected("invalid bag or equipment slot");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    bool has_bag = false;
+    std::uint32_t b_tpl = 0, b_data = 0;
+    std::uint16_t b_dur = 0;
+    std::int64_t b_rev = 1;
+    {
+        Statement qb(db_, "SELECT template_id,data,durability,revision FROM native_inventory WHERE role=? AND slot=?");
+        qb.number(1, role); qb.number(2, bag_slot);
+        if (qb.next()) {
+            has_bag = true;
+            b_tpl = static_cast<std::uint32_t>(qb.number(0));
+            b_data = static_cast<std::uint32_t>(qb.number(1));
+            b_dur = static_cast<std::uint16_t>(qb.number(2));
+            b_rev = next_revision(qb.number(3));
+        }
+    }
+    bool has_worn = false;
+    bool from_legacy = false;
+    std::uint32_t w_tpl = 0, w_data = 0;
+    std::uint16_t w_dur = 0;
+    std::int64_t w_rev = 1;
+    {
+        Statement qe(db_, "SELECT template_id,data,durability,revision FROM native_equipment_any WHERE role=? AND slot=?");
+        qe.number(1, role); qe.number(2, equip_slot);
+        if (qe.next()) {
+            has_worn = true;
+            w_tpl = static_cast<std::uint32_t>(qe.number(0));
+            w_data = static_cast<std::uint32_t>(qe.number(1));
+            w_dur = static_cast<std::uint16_t>(qe.number(2));
+            w_rev = next_revision(qe.number(3));
+        } else if (equip_slot == 14) {
+            Statement ql(db_, "SELECT template_id,data,durability,revision FROM native_equipment WHERE role=? AND slot=14");
+            ql.number(1, role);
+            if (ql.next()) {
+                has_worn = true;
+                from_legacy = true;
+                w_tpl = static_cast<std::uint32_t>(ql.number(0));
+                w_data = static_cast<std::uint32_t>(ql.number(1));
+                w_dur = static_cast<std::uint16_t>(ql.number(2));
+                w_rev = next_revision(ql.number(3));
+            }
+        }
+    }
+    if (!has_bag && !has_worn) throw NativeEquipmentRejected("both bag and equip slots empty");
+    if (has_bag && !has_worn) {
+        Statement del(db_, "DELETE FROM native_inventory WHERE role=? AND slot=?");
+        del.number(1, role); del.number(2, bag_slot); del.write();
+        Statement ue(db_, "INSERT INTO native_equipment_any(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?) "
+                          "ON CONFLICT(role,slot) DO UPDATE SET template_id=excluded.template_id,data=excluded.data,durability=excluded.durability,revision=excluded.revision");
+        ue.number(1, role); ue.number(2, equip_slot); ue.number(3, b_tpl); ue.number(4, b_data); ue.number(5, b_dur); ue.number(6, b_rev); ue.write();
+        tx.commit();
+        return {EquipmentExchangeResult::Action::Equipped, b_tpl, 0u};
+    }
+    if (!has_bag && has_worn) {
+        if (from_legacy) {
+            Statement del(db_, "DELETE FROM native_equipment WHERE role=? AND slot=14");
+            del.number(1, role); del.write();
+        } else {
+            Statement del(db_, "DELETE FROM native_equipment_any WHERE role=? AND slot=?");
+            del.number(1, role); del.number(2, equip_slot); del.write();
+        }
+        Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?)");
+        ins.number(1, role); ins.number(2, bag_slot); ins.number(3, w_tpl); ins.number(4, w_data); ins.number(5, w_dur); ins.number(6, w_rev); ins.write();
+        tx.commit();
+        return {EquipmentExchangeResult::Action::Unequipped, 0u, w_tpl};
+    }
+    // Both occupied: swap
+    {
+        Statement ub(db_, "UPDATE native_inventory SET template_id=?,data=?,durability=?,revision=? WHERE role=? AND slot=?");
+        ub.number(1, w_tpl); ub.number(2, w_data); ub.number(3, w_dur); ub.number(4, w_rev); ub.number(5, role); ub.number(6, bag_slot); ub.write();
+    }
+    if (from_legacy) {
+        Statement del(db_, "DELETE FROM native_equipment WHERE role=? AND slot=14");
+        del.number(1, role); del.write();
+    }
+    {
+        Statement ue(db_, "INSERT INTO native_equipment_any(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?) "
+                          "ON CONFLICT(role,slot) DO UPDATE SET template_id=excluded.template_id,data=excluded.data,durability=excluded.durability,revision=excluded.revision");
+        ue.number(1, role); ue.number(2, equip_slot); ue.number(3, b_tpl); ue.number(4, b_data); ue.number(5, b_dur); ue.number(6, b_rev); ue.write();
+    }
+    tx.commit();
+    return {EquipmentExchangeResult::Action::Swapped, b_tpl, w_tpl};
+}
+
+void Store::swap_worn_equipment_any(std::int64_t account, std::int64_t role,
+    std::uint16_t slot_a, std::uint16_t slot_b) {
+    if (slot_a < 1 || slot_a > 49 || slot_b < 1 || slot_b > 49 || slot_a == slot_b)
+        throw NativeEquipmentRejected("invalid worn equipment swap slots");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    auto load_slot = [&](std::uint16_t slot, bool& legacy) -> std::optional<NativeInventoryItem> {
+        legacy = false;
+        Statement q(db_, "SELECT template_id,data,durability,revision FROM native_equipment_any WHERE role=? AND slot=?");
+        q.number(1, role); q.number(2, slot);
+        if (q.next()) {
+            return NativeInventoryItem{static_cast<int>(slot), static_cast<std::uint32_t>(q.number(0)),
+                static_cast<std::uint32_t>(q.number(1)), static_cast<std::uint16_t>(q.number(2)),
+                next_revision(q.number(3))};
+        }
+        if (slot == 14) {
+            Statement ql(db_, "SELECT template_id,data,durability,revision FROM native_equipment WHERE role=? AND slot=14");
+            ql.number(1, role);
+            if (ql.next()) {
+                legacy = true;
+                return NativeInventoryItem{14, static_cast<std::uint32_t>(ql.number(0)),
+                    static_cast<std::uint32_t>(ql.number(1)), static_cast<std::uint16_t>(ql.number(2)),
+                    next_revision(ql.number(3))};
+            }
+        }
+        return std::nullopt;
+    };
+    bool leg_a = false, leg_b = false;
+    const auto a = load_slot(slot_a, leg_a);
+    const auto b = load_slot(slot_b, leg_b);
+    if (!a && !b) throw NativeEquipmentRejected("both worn equipment slots empty");
+    {
+        Statement del(db_, "DELETE FROM native_equipment_any WHERE role=? AND slot IN(?,?)");
+        del.number(1, role); del.number(2, slot_a); del.number(3, slot_b); del.write();
+    }
+    if (leg_a || leg_b) {
+        Statement dell(db_, "DELETE FROM native_equipment WHERE role=? AND slot=14");
+        dell.number(1, role); dell.write();
+    }
+    auto insert_at = [&](std::uint16_t slot, const NativeInventoryItem& it) {
+        Statement ins(db_, "INSERT INTO native_equipment_any(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?)");
+        ins.number(1, role); ins.number(2, slot); ins.number(3, it.template_id);
+        ins.number(4, it.data); ins.number(5, it.durability); ins.number(6, it.revision); ins.write();
+    };
+    if (a) insert_at(slot_b, *a);
+    if (b) insert_at(slot_a, *b);
+    tx.commit();
+}
+
+void Store::swap_any_inventory_slots(std::int64_t account, std::int64_t role,
+    std::uint16_t slot_a, std::uint16_t slot_b) {
+    if (slot_a < 1 || slot_a > 360 || slot_b < 1 || slot_b > 360 || slot_a == slot_b)
+        throw NativeInventoryMoveRejected("invalid inventory swap slots");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    auto load_slot = [&](std::uint16_t slot) -> std::optional<NativeInventoryItem> {
+        Statement q(db_, "SELECT template_id,data,durability,revision FROM native_inventory WHERE role=? AND slot=?");
+        q.number(1, role); q.number(2, slot);
+        if (!q.next()) return std::nullopt;
+        return NativeInventoryItem{static_cast<int>(slot), static_cast<std::uint32_t>(q.number(0)),
+            static_cast<std::uint32_t>(q.number(1)), static_cast<std::uint16_t>(q.number(2)),
+            next_revision(q.number(3))};
+    };
+    const auto a = load_slot(slot_a);
+    const auto b = load_slot(slot_b);
+    if (!a && !b) throw NativeInventoryMoveRejected("both slots empty");
+    {
+        Statement del(db_, "DELETE FROM native_inventory WHERE role=? AND slot IN(?,?)");
+        del.number(1, role); del.number(2, slot_a); del.number(3, slot_b); del.write();
+    }
+    auto insert_at = [&](std::uint16_t slot, const NativeInventoryItem& it) {
+        Statement ins(db_, "INSERT INTO native_inventory(role,slot,template_id,data,durability,revision) VALUES(?,?,?,?,?,?)");
+        ins.number(1, role); ins.number(2, slot); ins.number(3, it.template_id);
+        ins.number(4, it.data); ins.number(5, it.durability); ins.number(6, it.revision); ins.write();
+    };
+    if (a) insert_at(slot_b, *a);
+    if (b) insert_at(slot_a, *b);
     tx.commit();
 }
 
@@ -4077,6 +4350,149 @@ Store::AvatarItemRecord Store::move_avatar_item(std::int64_t account, std::int64
     return {dst_slot, tmpl, opt, exp, rev};
 }
 
+std::vector<Store::AvatarItemRecord> Store::load_worn_avatars(std::int64_t account, std::int64_t role) {
+    const std::scoped_lock lock(mu_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    std::vector<AvatarItemRecord> out;
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_worn_avatars'")) {
+        return out;
+    }
+    Statement q(db_, "SELECT slot,template_id,option_val,expire_unix,revision FROM native_worn_avatars WHERE account_id=? AND role_id=? ORDER BY slot");
+    q.number(1, account); q.number(2, role);
+    while (q.next()) {
+        out.push_back({
+            static_cast<std::uint16_t>(std::clamp<std::int64_t>(q.number(0), 0, 49)),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(1))),
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(2))),
+            q.number(3),
+            q.number(4)
+        });
+    }
+    return out;
+}
+
+Store::EquipmentExchangeResult Store::exchange_worn_avatar(std::int64_t account, std::int64_t role,
+    std::uint16_t bag_slot, std::uint16_t worn_slot) {
+    if (bag_slot < 1 || bag_slot > 255 || worn_slot > 49)
+        throw NativeEquipmentRejected("invalid avatar bag or worn slot");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    std::optional<AvatarItemRecord> bag, worn;
+    {
+        Statement q(db_, "SELECT template_id,option_val,expire_unix,revision FROM native_avatar_inventory WHERE account_id=? AND role_id=? AND slot=?");
+        q.number(1, account); q.number(2, role); q.number(3, bag_slot);
+        if (q.next()) {
+            bag = AvatarItemRecord{bag_slot, static_cast<std::uint32_t>(q.number(0)),
+                static_cast<std::uint32_t>(q.number(1)), q.number(2), next_revision(q.number(3))};
+        }
+    }
+    {
+        Statement q(db_, "SELECT template_id,option_val,expire_unix,revision FROM native_worn_avatars WHERE account_id=? AND role_id=? AND slot=?");
+        q.number(1, account); q.number(2, role); q.number(3, worn_slot);
+        if (q.next()) {
+            worn = AvatarItemRecord{worn_slot, static_cast<std::uint32_t>(q.number(0)),
+                static_cast<std::uint32_t>(q.number(1)), q.number(2), next_revision(q.number(3))};
+        }
+    }
+    if (!bag && !worn) throw NativeEquipmentRejected("both avatar bag and worn slots empty");
+    if (bag && !worn) {
+        Statement del(db_, "DELETE FROM native_avatar_inventory WHERE account_id=? AND role_id=? AND slot=?");
+        del.number(1, account); del.number(2, role); del.number(3, bag_slot); del.write();
+        Statement ins(db_, "INSERT INTO native_worn_avatars(account_id,role_id,slot,template_id,option_val,expire_unix,revision) VALUES(?,?,?,?,?,?,?) "
+                           "ON CONFLICT(account_id,role_id,slot) DO UPDATE SET template_id=excluded.template_id,option_val=excluded.option_val,expire_unix=excluded.expire_unix,revision=excluded.revision");
+        ins.number(1, account); ins.number(2, role); ins.number(3, worn_slot);
+        ins.number(4, bag->template_id); ins.number(5, bag->option_val); ins.number(6, bag->expire_unix); ins.number(7, bag->revision); ins.write();
+        tx.commit();
+        return {EquipmentExchangeResult::Action::Equipped, bag->template_id, 0u};
+    }
+    if (!bag && worn) {
+        Statement del(db_, "DELETE FROM native_worn_avatars WHERE account_id=? AND role_id=? AND slot=?");
+        del.number(1, account); del.number(2, role); del.number(3, worn_slot); del.write();
+        Statement ins(db_, "INSERT INTO native_avatar_inventory(account_id,role_id,slot,template_id,option_val,expire_unix,revision) VALUES(?,?,?,?,?,?,?)");
+        ins.number(1, account); ins.number(2, role); ins.number(3, bag_slot);
+        ins.number(4, worn->template_id); ins.number(5, worn->option_val); ins.number(6, worn->expire_unix); ins.number(7, worn->revision); ins.write();
+        tx.commit();
+        return {EquipmentExchangeResult::Action::Unequipped, 0u, worn->template_id};
+    }
+    // Both occupied: swap
+    {
+        Statement ub(db_, "UPDATE native_avatar_inventory SET template_id=?,option_val=?,expire_unix=?,revision=? WHERE account_id=? AND role_id=? AND slot=?");
+        ub.number(1, worn->template_id); ub.number(2, worn->option_val); ub.number(3, worn->expire_unix); ub.number(4, worn->revision);
+        ub.number(5, account); ub.number(6, role); ub.number(7, bag_slot); ub.write();
+    }
+    {
+        Statement uw(db_, "INSERT INTO native_worn_avatars(account_id,role_id,slot,template_id,option_val,expire_unix,revision) VALUES(?,?,?,?,?,?,?) "
+                          "ON CONFLICT(account_id,role_id,slot) DO UPDATE SET template_id=excluded.template_id,option_val=excluded.option_val,expire_unix=excluded.expire_unix,revision=excluded.revision");
+        uw.number(1, account); uw.number(2, role); uw.number(3, worn_slot);
+        uw.number(4, bag->template_id); uw.number(5, bag->option_val); uw.number(6, bag->expire_unix); uw.number(7, bag->revision); uw.write();
+    }
+    tx.commit();
+    return {EquipmentExchangeResult::Action::Swapped, bag->template_id, worn->template_id};
+}
+
+void Store::swap_avatar_bag_slots(std::int64_t account, std::int64_t role,
+    std::uint16_t slot_a, std::uint16_t slot_b) {
+    if (slot_a < 1 || slot_a > 255 || slot_b < 1 || slot_b > 255 || slot_a == slot_b)
+        throw NativeInventoryMoveRejected("invalid avatar bag swap slots");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    auto load_slot = [&](std::uint16_t slot) -> std::optional<AvatarItemRecord> {
+        Statement q(db_, "SELECT template_id,option_val,expire_unix,revision FROM native_avatar_inventory WHERE account_id=? AND role_id=? AND slot=?");
+        q.number(1, account); q.number(2, role); q.number(3, slot);
+        if (!q.next()) return std::nullopt;
+        return AvatarItemRecord{slot, static_cast<std::uint32_t>(q.number(0)),
+            static_cast<std::uint32_t>(q.number(1)), q.number(2), next_revision(q.number(3))};
+    };
+    const auto a = load_slot(slot_a);
+    const auto b = load_slot(slot_b);
+    if (!a && !b) throw NativeInventoryMoveRejected("both avatar bag slots empty");
+    {
+        Statement del(db_, "DELETE FROM native_avatar_inventory WHERE account_id=? AND role_id=? AND slot IN(?,?)");
+        del.number(1, account); del.number(2, role); del.number(3, slot_a); del.number(4, slot_b); del.write();
+    }
+    auto insert_at = [&](std::uint16_t slot, const AvatarItemRecord& it) {
+        Statement ins(db_, "INSERT INTO native_avatar_inventory(account_id,role_id,slot,template_id,option_val,expire_unix,revision) VALUES(?,?,?,?,?,?,?)");
+        ins.number(1, account); ins.number(2, role); ins.number(3, slot);
+        ins.number(4, it.template_id); ins.number(5, it.option_val); ins.number(6, it.expire_unix); ins.number(7, it.revision); ins.write();
+    };
+    if (a) insert_at(slot_b, *a);
+    if (b) insert_at(slot_a, *b);
+    tx.commit();
+}
+
+void Store::swap_worn_avatars(std::int64_t account, std::int64_t role,
+    std::uint16_t slot_a, std::uint16_t slot_b) {
+    if (slot_a > 49 || slot_b > 49 || slot_a == slot_b)
+        throw NativeEquipmentRejected("invalid worn avatar swap slots");
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    if (!get_role(db_, account, role)) throw std::runtime_error("role ownership mismatch");
+    auto load_slot = [&](std::uint16_t slot) -> std::optional<AvatarItemRecord> {
+        Statement q(db_, "SELECT template_id,option_val,expire_unix,revision FROM native_worn_avatars WHERE account_id=? AND role_id=? AND slot=?");
+        q.number(1, account); q.number(2, role); q.number(3, slot);
+        if (!q.next()) return std::nullopt;
+        return AvatarItemRecord{slot, static_cast<std::uint32_t>(q.number(0)),
+            static_cast<std::uint32_t>(q.number(1)), q.number(2), next_revision(q.number(3))};
+    };
+    const auto a = load_slot(slot_a);
+    const auto b = load_slot(slot_b);
+    if (!a && !b) throw NativeEquipmentRejected("both worn avatar slots empty");
+    {
+        Statement del(db_, "DELETE FROM native_worn_avatars WHERE account_id=? AND role_id=? AND slot IN(?,?)");
+        del.number(1, account); del.number(2, role); del.number(3, slot_a); del.number(4, slot_b); del.write();
+    }
+    auto insert_at = [&](std::uint16_t slot, const AvatarItemRecord& it) {
+        Statement ins(db_, "INSERT INTO native_worn_avatars(account_id,role_id,slot,template_id,option_val,expire_unix,revision) VALUES(?,?,?,?,?,?,?)");
+        ins.number(1, account); ins.number(2, role); ins.number(3, slot);
+        ins.number(4, it.template_id); ins.number(5, it.option_val); ins.number(6, it.expire_unix); ins.number(7, it.revision); ins.write();
+    };
+    if (a) insert_at(slot_b, *a);
+    if (b) insert_at(slot_a, *b);
+    tx.commit();
+}
+
 Store::AdventureProfileRecord Store::load_adventure_profile(std::int64_t account) {
     const std::scoped_lock lock(mu_);
     AdventureProfileRecord rec{};
@@ -4273,6 +4689,114 @@ void Store::upsert_adventure_achievement(std::int64_t account, const AdventureAc
     q.number(5, rec.value); q.number(6, rec.f2); q.number(7, rec.f3); q.number(8, rec.f4);
     q.write();
     tx.commit();
+}
+
+void Store::upsert_adventure_achievements(std::int64_t account, const std::vector<AdventureAchievementRecord>& recs) {
+    if (recs.empty()) return;
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    for (const auto& rec : recs) {
+        Statement q(db_,
+            "INSERT INTO native_adventure_achievements(account_id,kind,ach_id,tier,value,f2,f3,f4) VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(account_id,kind,ach_id) DO UPDATE SET "
+            "tier=excluded.tier,value=excluded.value,f2=excluded.f2,f3=excluded.f3,f4=excluded.f4");
+        q.number(1, account); q.number(2, rec.kind); q.number(3, rec.id); q.number(4, rec.tier);
+        q.number(5, rec.value); q.number(6, rec.f2); q.number(7, rec.f3); q.number(8, rec.f4);
+        q.write();
+    }
+    tx.commit();
+}
+
+Store::AccountAchievementMetrics Store::load_account_achievement_metrics(std::int64_t account) {
+    const std::scoped_lock lock(mu_);
+    AccountAchievementMetrics m{};
+    const bool has_prof = one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_character_profile'") != 0;
+    {
+        Statement q(db_, has_prof
+            ? "SELECT c.id,c.name,COALESCE(p.level,c.level),COALESCE(p.job,0),COALESCE(p.grow_type,0),COALESCE(p.fame,0) "
+              "FROM characters c LEFT JOIN native_character_profile p ON p.role=c.id WHERE c.account=? ORDER BY c.id"
+            : "SELECT id,name,level,0,0,0 FROM characters WHERE account=? ORDER BY id");
+        q.number(1, account);
+        while (q.next()) {
+            m.chars.push_back({
+                q.number(0),
+                q.str(1),
+                static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(2), 1, 255)),
+                static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(3), 0, 255)),
+                static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(4), 0, 255)),
+                static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)))
+            });
+        }
+    }
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_quests'")) {
+        Statement q(db_,
+            "SELECT DISTINCT nq.quest_id FROM native_quests nq "
+            "INNER JOIN characters c ON c.id=nq.role "
+            "WHERE c.account=? AND nq.status='completed'");
+        q.number(1, account);
+        while (q.next()) {
+            const auto qid = q.number(0);
+            if (qid > 0 && qid <= 65534) m.completed_quest_ids.push_back(static_cast<std::uint16_t>(qid));
+        }
+        Statement qc(db_,
+            "SELECT count(*) FROM native_quests nq "
+            "INNER JOIN characters c ON c.id=nq.role "
+            "WHERE c.account=? AND nq.status='completed'");
+        qc.number(1, account);
+        if (qc.next()) m.total_completed_quests = static_cast<std::uint32_t>(std::max<std::int64_t>(0, qc.number(0)));
+    }
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_expert_job'")) {
+        Statement q(db_,
+            "SELECT ej.job,ej.level FROM native_expert_job ej "
+            "INNER JOIN characters c ON c.id=ej.role "
+            "WHERE c.account=? AND ej.job>0");
+        q.number(1, account);
+        while (q.next()) {
+            const auto job = static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(0), 0, 255));
+            const auto lv = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(1)));
+            auto& cur = m.max_expert_job_level[job];
+            if (lv > cur) cur = lv;
+            if (lv >= 11u) m.expert_job_master_count += 1u;
+        }
+    }
+    std::unordered_set<std::uint32_t> titles;
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_titlebook'")) {
+        Statement q(db_,
+            "SELECT DISTINCT tb.item_id FROM native_titlebook tb "
+            "INNER JOIN characters c ON c.id=tb.role "
+            "WHERE c.account=? AND tb.item_id>0 AND tb.completed!=0");
+        q.number(1, account);
+        while (q.next()) {
+            const auto tid = q.number(0);
+            if (tid > 0) titles.insert(static_cast<std::uint32_t>(tid));
+        }
+    }
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_inventory'")) {
+        Statement q(db_,
+            "SELECT DISTINCT ni.template_id FROM native_inventory ni "
+            "INNER JOIN characters c ON c.id=ni.role "
+            "WHERE c.account=? AND ni.template_id>0");
+        q.number(1, account);
+        while (q.next()) {
+            const auto tid = q.number(0);
+            if (tid > 0) titles.insert(static_cast<std::uint32_t>(tid));
+        }
+    }
+    m.owned_title_ids.assign(titles.begin(), titles.end());
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_adventure_achievements'")) {
+        Statement qr(db_, "SELECT count(*) FROM native_adventure_achievements WHERE kind=0 AND ach_id=1 AND value>0");
+        if (qr.next()) m.ranked_accounts = static_cast<std::uint32_t>(std::max<std::int64_t>(0, qr.number(0)));
+        std::int64_t my_pts = 0;
+        Statement qm(db_, "SELECT value FROM native_adventure_achievements WHERE account_id=? AND kind=0 AND ach_id=1");
+        qm.number(1, account);
+        if (qm.next()) my_pts = std::max<std::int64_t>(0, qm.number(0));
+        if (my_pts > 0) {
+            Statement qh(db_, "SELECT count(*) FROM native_adventure_achievements WHERE kind=0 AND ach_id=1 AND value>?");
+            qh.number(1, my_pts);
+            if (qh.next()) m.higher_ranked_accounts = static_cast<std::uint32_t>(std::max<std::int64_t>(0, qh.number(0)));
+        }
+    }
+    return m;
 }
 
 std::vector<Store::AdventureCharSummary> Store::load_account_char_summaries(std::int64_t account) {

@@ -388,6 +388,8 @@ public sealed class CatalogItem
     public string Explain { get; set; } = "";
     public string Category { get; set; } = "other"; // consumable | weapon | armor | accessory | special | avatar | title | creature | other
     public string SubCategory { get; set; } = "";
+    public string ItemSlot { get; set; } = "";
+    public string ItemType { get; set; } = "";
     public string Job { get; set; } = "common";
     public string PvfPath { get; set; } = "";
     public bool Verified { get; set; }
@@ -422,6 +424,8 @@ public sealed class CatalogQueryRequest
     public string Keyword { get; set; } = "";
     public string Category { get; set; } = "verified"; // verified | all | consumable | weapon | armor | accessory | special | avatar | title | creature | other
     public string SubCategory { get; set; } = "";
+    public string Slot { get; set; } = "";
+    public string ItemType { get; set; } = "";
     public string Job { get; set; } = "";
     public bool OnlyVerified { get; set; }
     public int Rarity { get; set; } = -1; // -1 = all
@@ -440,6 +444,8 @@ public sealed class CatalogQueryResult
     public int PageSize { get; set; }
     public List<CatalogItem> Items { get; set; } = new();
     public List<string> SubCategories { get; set; } = new();
+    public List<string> Slots { get; set; } = new();
+    public List<string> ItemTypes { get; set; } = new();
 }
 
 public sealed class GrantItemRequest

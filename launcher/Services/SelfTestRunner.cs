@@ -462,6 +462,40 @@ public static class SelfTestRunner
                     var wKatana = liveCat.Query(new CatalogQueryRequest { Category = "weapon", Job = "atswordman", SubCategory = "太刀", Page = 1, PageSize = 20 });
                     Assert(wKatana.Total > 500 && wKatana.Items.All(i => i.SubCategory == "太刀"),
                         $"atswordman 太刀 filter returns > 500 katana weapons (actual {wKatana.Total})");
+
+                    // Verify orthogonal Slot vs ItemType split
+                    var armorQ = liveCat.Query(new CatalogQueryRequest { Category = "armor", Page = 1, PageSize = 10 });
+                    string[] armorSlots = ["头肩", "上衣", "下装", "腰带", "鞋"];
+                    string[] armorTypes = ["布甲", "皮甲", "轻甲", "重甲", "板甲"];
+                    Assert(armorSlots.All(s => armorQ.Slots.Contains(s)) &&
+                           armorTypes.All(t => !armorQ.Slots.Contains(t)),
+                        $"Armor Slots contain only body slots without armor materials ({string.Join(",", armorQ.Slots)})");
+                    Assert(armorTypes.All(t => armorQ.ItemTypes.Contains(t)) &&
+                           armorSlots.All(s => !armorQ.ItemTypes.Contains(s)),
+                        $"Armor ItemTypes contain only material types without body slots ({string.Join(",", armorQ.ItemTypes)})");
+
+                    var armorCombo = liveCat.Query(new CatalogQueryRequest { Category = "armor", Slot = "上衣", ItemType = "轻甲", Page = 1, PageSize = 20 });
+                    Assert(armorCombo.Total > 500 && armorCombo.Items.All(i => i.ItemSlot == "上衣" && i.ItemType == "轻甲"),
+                        $"Armor Slot=上衣 & ItemType=轻甲 returns > 500 matching items (actual {armorCombo.Total})");
+
+                    Assert(wAt.Slots.Count == 1 && wAt.Slots[0] == "武器" &&
+                           new[] { "太刀", "短剑", "巨剑", "钝器", "光剑" }.All(t => wAt.ItemTypes.Contains(t)) &&
+                           !wAt.ItemTypes.Contains("左轮枪"),
+                        "Weapon Slots=武器 and atswordman ItemTypes contain only sword types");
+
+                    var wKatanaType = liveCat.Query(new CatalogQueryRequest { Category = "weapon", Job = "atswordman", ItemType = "太刀", Page = 1, PageSize = 20 });
+                    Assert(wKatanaType.Total > 500 && wKatanaType.Items.All(i => i.ItemSlot == "武器" && i.ItemType == "太刀"),
+                        $"Weapon ItemType=太刀 returns > 500 katanas (actual {wKatanaType.Total})");
+
+                    var consQ = liveCat.Query(new CatalogQueryRequest { Category = "consumable", Page = 1, PageSize = 10 });
+                    Assert(consQ.Slots.Count == 0 &&
+                           new[] { "符文", "商城/礼盒", "设计图", "消耗品" }.All(t => consQ.ItemTypes.Contains(t)),
+                        $"Consumable has empty Slots and clean ItemTypes ({string.Join(",", consQ.ItemTypes)})");
+
+                    var allQ = liveCat.Query(new CatalogQueryRequest { Category = "all", Page = 1, PageSize = 10 });
+                    Assert(!new[] { "太刀", "布甲", "符文", "消耗品" }.Any(x => allQ.Slots.Contains(x)) &&
+                           !new[] { "上衣", "头肩", "手镯", "戒指" }.Any(x => allQ.ItemTypes.Contains(x)),
+                        "All-category Slots and ItemTypes remain strictly orthogonal");
                 }
             }
             else
