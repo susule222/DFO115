@@ -246,6 +246,77 @@ try
         }
     }
     Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] Wrote {bstOut} ({boosters.Count} boxes)");
+
+    // 4. Export direct-activation contracts from etc/premiumlist_new.etc
+    var contracts = new SortedDictionary<uint, (byte ContractType, ulong DurationSeconds, string StackableType)>();
+    var premTxt = ReadScript("etc/premiumlist_new.etc");
+    if (!string.IsNullOrEmpty(premTxt))
+    {
+        var stkTypeCache = new Dictionary<uint, string>();
+        string GetStkType(uint itemId)
+        {
+            if (stkTypeCache.TryGetValue(itemId, out var cached)) return cached;
+            string st = "unknown";
+            if (stkMap.TryGetValue(itemId, out var sp))
+            {
+                var stxt = ReadScript(sp);
+                if (stxt != null) st = ExtractTagValue(stxt, "[stackable type]") ?? "unknown";
+            }
+            stkTypeCache[itemId] = st;
+            return st;
+        }
+
+        // Split on top-level [type] markers
+        var parts = Regex.Split(premTxt, @"(?=\[type\]\s*\d+)", RegexOptions.IgnoreCase);
+        foreach (var part in parts)
+        {
+            var tm = Regex.Match(part, @"^\[type\]\s*(\d+)", RegexOptions.IgnoreCase);
+            if (!tm.Success) continue;
+            if (!int.TryParse(tm.Groups[1].Value, out var ctInt) || ctInt < 1 || ctInt > 135) continue;
+            var ct = (byte)ctInt;
+
+            // Parse explicit [item] ... [/item] entries first
+            var explicitIds = new HashSet<uint>();
+            foreach (Match im in Regex.Matches(part, @"\[item\]\s*(\d+)(.*?)\[/item\]", RegexOptions.Singleline | RegexOptions.IgnoreCase))
+            {
+                if (!uint.TryParse(im.Groups[1].Value, out var iid) || iid == 0) continue;
+                var body = im.Groups[2].Value;
+                var dm = Regex.Match(body, @"\[term\]\s*(\d+)", RegexOptions.IgnoreCase);
+                if (!dm.Success || !ulong.TryParse(dm.Groups[1].Value, out var term) || term == 0) continue;
+                bool isMin = Regex.IsMatch(body, @"\[is\s+term\s+unit\s+minute\]\s*1\b", RegexOptions.IgnoreCase);
+                ulong secs = isMin ? term * 60ul : term * 86400ul;
+                contracts[iid] = (ct, secs, GetStkType(iid));
+                explicitIds.Add(iid);
+            }
+
+            // Parse block-level [target item] fallback using block-level [term] (outside [item]...[/item])
+            var stripped = Regex.Replace(part, @"\[item\].*?\[/item\]", "", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            var tgtm = Regex.Match(stripped, @"\[target\s+item\]\s*(\d+)", RegexOptions.IgnoreCase);
+            var btm = Regex.Match(stripped, @"\[term\]\s*(\d+)", RegexOptions.IgnoreCase);
+            if (tgtm.Success && btm.Success &&
+                uint.TryParse(tgtm.Groups[1].Value, out var tgtId) && tgtId > 0 &&
+                !explicitIds.Contains(tgtId) &&
+                ulong.TryParse(btm.Groups[1].Value, out var defTerm) && defTerm > 0)
+            {
+                contracts[tgtId] = (ct, defTerm * 86400ul, GetStkType(tgtId));
+            }
+        }
+    }
+    var contractOut = Path.Combine(outDir, "contracts_115us.tsv");
+    using (var w = new StreamWriter(contractOut, false, new UTF8Encoding(false)))
+    {
+        w.WriteLine("# item_id\tcontract_type\tduration_seconds\tstackable_type");
+        foreach (var (id, c) in contracts)
+            w.WriteLine($"{id}\t{c.ContractType}\t{c.DurationSeconds}\t{c.StackableType}");
+    }
+    Console.WriteLine($"[{sw.ElapsedMilliseconds}ms] Wrote {contractOut} ({contracts.Count} contracts)");
+    foreach (var checkId in new[] { 16u, 31u, 33u, 34u, 35u, 44u, 45u, 46u, 47u, 137u, 193u, 2660357u, 2660409u, 10000389u, 50002526u, 50002532u, 50002536u, 50002917u, 50042664u, 50042665u, 590004688u, 590714297u, 590714300u })
+    {
+        if (contracts.TryGetValue(checkId, out var c))
+            Console.WriteLine($"  CONTRACT item={checkId} ct={c.ContractType} sec={c.DurationSeconds} stk={c.StackableType}");
+        else
+            Console.WriteLine($"  CONTRACT item={checkId} MISSING");
+    }
     return 0;
 }
 catch (Exception ex)

@@ -3,19 +3,21 @@
     {
       "table": "string/aicharacter.uv.str",
       "l1": 4,
-      "l2": 0,
+      "l2": 3,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 4,
-      "rem_en": 42
+      "changed": 7,
+      "rem_en": 39
     },
     {
       "table": "string/character.uv.str",
       "l1": 0,
       "l2": 3,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -25,19 +27,21 @@
     {
       "table": "string/chatemoticon.uv.str",
       "l1": 0,
-      "l2": 1,
+      "l2": 3,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 1,
-      "rem_en": 11
+      "changed": 3,
+      "rem_en": 9
     },
     {
       "table": "string/chronology.uv.str",
       "l1": 33,
       "l2": 0,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -47,63 +51,69 @@
     {
       "table": "string/cinematic.uv.str",
       "l1": 63,
-      "l2": 3,
+      "l2": 7,
       "l2_5": 0,
+      "l2_6": 2,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 66,
-      "rem_en": 1358
+      "changed": 72,
+      "rem_en": 1352
     },
     {
       "table": "string/clientonly.uv.str",
       "l1": 0,
-      "l2": 1,
+      "l2": 2,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 1,
-      "rem_en": 32
+      "changed": 2,
+      "rem_en": 31
     },
     {
       "table": "string/creature.uv.str",
       "l1": 9,
-      "l2": 180,
+      "l2": 259,
       "l2_5": 0,
+      "l2_6": 86,
       "l3": 0,
       "l4": 0,
       "rx": 24,
-      "changed": 213,
-      "rem_en": 2542
+      "changed": 378,
+      "rem_en": 2377
     },
     {
       "table": "string/dnf.uv.str",
       "l1": 0,
       "l2": 0,
       "l2_5": 0,
+      "l2_6": 8,
       "l3": 6,
       "l4": 1511,
       "rx": 0,
-      "changed": 1517,
-      "rem_en": 3174
+      "changed": 1525,
+      "rem_en": 3166
     },
     {
       "table": "string/dungeon.uv.str",
       "l1": 7,
-      "l2": 1,
+      "l2": 4,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 8,
-      "rem_en": 309
+      "changed": 11,
+      "rem_en": 306
     },
     {
       "table": "string/epicquest.uv.str",
       "l1": 2,
       "l2": 0,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -113,52 +123,69 @@
     {
       "table": "string/equipment.uv.str",
       "l1": 788,
-      "l2": 19832,
+      "l2": 20298,
       "l2_5": 5,
-      "l3": 0,
+      "l2_6": 5670,
+      "l3": 3,
       "l4": 0,
-      "rx": 32,
-      "changed": 20657,
-      "rem_en": 192468
+      "rx": 726,
+      "changed": 27490,
+      "rem_en": 185635
     },
     {
       "table": "string/etc.uv.str",
       "l1": 116,
-      "l2": 23,
+      "l2": 82,
       "l2_5": 0,
-      "l3": 14,
+      "l2_6": 12,
+      "l3": 15,
       "l4": 0,
       "rx": 100,
-      "changed": 253,
-      "rem_en": 4726
+      "changed": 325,
+      "rem_en": 4654
     },
     {
       "table": "string/event.uv.str",
       "l1": 344,
-      "l2": 173,
+      "l2": 380,
       "l2_5": 0,
+      "l2_6": 133,
       "l3": 1,
       "l4": 0,
       "rx": 0,
-      "changed": 518,
-      "rem_en": 8138
+      "changed": 858,
+      "rem_en": 7798
     },
     {
       "table": "string/itemshop.uv.str",
       "l1": 1,
-      "l2": 1,
+      "l2": 2,
       "l2_5": 0,
+      "l2_6": 1,
       "l3": 21,
       "l4": 0,
       "rx": 1,
-      "changed": 24,
-      "rem_en": 311
+      "changed": 26,
+      "rem_en": 309
+    },
+    {
+      "table": "string/live_quest.uv.str",
+      "l1": 0,
+      "l2": 3,
+      "l2_5": 0,
+      "l2_6": 0,
+      "l3": 0,
+      "l4": 0,
+      "rx": 0,
+      "changed": 3,
+      "rem_en": 478
     },
     {
       "table": "string/map.uv.str",
       "l1": 2,
       "l2": 0,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -168,19 +195,21 @@
     {
       "table": "string/monster.uv.str",
       "l1": 28,
-      "l2": 23,
+      "l2": 34,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 51,
-      "rem_en": 919
+      "changed": 62,
+      "rem_en": 908
     },
     {
       "table": "string/newrandomoption.uv.str",
       "l1": 142,
       "l2": 0,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -190,52 +219,57 @@
     {
       "table": "string/npc.uv.str",
       "l1": 31,
-      "l2": 7,
+      "l2": 26,
       "l2_5": 0,
+      "l2_6": 4,
       "l3": 5,
       "l4": 0,
       "rx": 0,
-      "changed": 43,
-      "rem_en": 2814
+      "changed": 66,
+      "rem_en": 2791
     },
     {
       "table": "string/passiveobject.uv.str",
       "l1": 13,
-      "l2": 1,
+      "l2": 3,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 14,
-      "rem_en": 1137
+      "changed": 16,
+      "rem_en": 1135
     },
     {
       "table": "string/quest.uv.str",
       "l1": 176,
-      "l2": 13,
+      "l2": 18,
       "l2_5": 0,
+      "l2_6": 36,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 189,
-      "rem_en": 2833
+      "changed": 230,
+      "rem_en": 2792
     },
     {
       "table": "string/region.uv.str",
       "l1": 1,
-      "l2": 0,
+      "l2": 1,
       "l2_5": 0,
+      "l2_6": 1,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 1,
-      "rem_en": 46
+      "changed": 3,
+      "rem_en": 44
     },
     {
       "table": "string/setequipment.uv.str",
       "l1": 107,
       "l2": 0,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -245,52 +279,69 @@
     {
       "table": "string/skill.uv.str",
       "l1": 77,
-      "l2": 28,
+      "l2": 30,
       "l2_5": 0,
+      "l2_6": 2,
       "l3": 0,
       "l4": 0,
       "rx": 0,
-      "changed": 105,
-      "rem_en": 4798
+      "changed": 109,
+      "rem_en": 4794
     },
     {
       "table": "string/skin.uv.str",
       "l1": 8,
-      "l2": 24,
+      "l2": 46,
       "l2_5": 0,
+      "l2_6": 21,
       "l3": 8,
       "l4": 0,
       "rx": 0,
-      "changed": 40,
-      "rem_en": 1586
+      "changed": 83,
+      "rem_en": 1543
     },
     {
       "table": "string/stackable.uv.str",
       "l1": 1213,
-      "l2": 18831,
-      "l2_5": 940,
-      "l3": 3246,
+      "l2": 18931,
+      "l2_5": 995,
+      "l2_6": 6121,
+      "l3": 5082,
       "l4": 0,
-      "rx": 5280,
-      "changed": 29510,
-      "rem_en": 107232
+      "rx": 11432,
+      "changed": 43774,
+      "rem_en": 92968
+    },
+    {
+      "table": "string/town.uv.str",
+      "l1": 0,
+      "l2": 1,
+      "l2_5": 0,
+      "l2_6": 0,
+      "l3": 0,
+      "l4": 0,
+      "rx": 0,
+      "changed": 1,
+      "rem_en": 22
     },
     {
       "table": "string/ui.uv.str",
       "l1": 256,
-      "l2": 209,
+      "l2": 272,
       "l2_5": 0,
+      "l2_6": 44,
       "l3": 17,
       "l4": 0,
       "rx": 0,
-      "changed": 482,
-      "rem_en": 5189
+      "changed": 589,
+      "rem_en": 5082
     },
     {
       "table": "string/worldmap.uv.str",
       "l1": 2,
       "l2": 0,
       "l2_5": 0,
+      "l2_6": 0,
       "l3": 0,
       "l4": 0,
       "rx": 0,
@@ -299,12 +350,13 @@
     }
   ],
   "total_l1": 3423,
-  "total_l2": 39354,
-  "total_l2_5": 945,
-  "total_l3": 3318,
+  "total_l2": 40408,
+  "total_l2_5": 1000,
+  "total_l2_6": 12141,
+  "total_l3": 5158,
   "total_l4_dstr": 1511,
-  "total_regex": 5437,
-  "total_changed": 53988,
+  "total_regex": 12283,
+  "total_changed": 75924,
   "xui_files_changed": 0,
   "xui_attrs_changed": 0,
   "screenshot_samples": [
@@ -520,6 +572,202 @@
     },
     {
       "table": "string/equipment.uv.str",
+      "key": "name_102000082",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_102010141",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_102020072",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_102030100",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_102040069",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_104000096",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_104010088",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_104020090",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_104030096",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_104040094",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_106000068",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_106010105",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_106020065",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_106030104",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_106040071",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_108000077",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_108010068",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_108020063",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_108030059",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_108040083",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_109000068",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_109010063",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_109020062",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_101000109",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_101010176",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_101030119",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_101020192",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
+      "key": "name_101040108",
+      "src": "rx",
+      "before": "Phoenix Unique [Event]",
+      "after": "女王的赏赐 - 光杖 [活动]"
+    },
+    {
+      "table": "string/equipment.uv.str",
       "key": "equipmentpartset_271",
       "src": "rx",
       "before": "Valhalla Package",
@@ -527,346 +775,150 @@
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500330018",
+      "key": "basic_explain_501560010",
       "src": "rx",
-      "before": "The Awakened Ones",
-      "after": "觉醒之人礼包"
+      "before": "This Avatar will replicate the appearance of any equipped Hair Avatar,",
+      "after": "该装扮可复制已穿戴头发装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500330021",
+      "key": "basic_explain_501570010",
       "src": "rx",
-      "before": "The Awakened Ones (Prime)",
-      "after": "觉醒之人礼包 [机械元首]"
+      "before": "This Avatar will replicate the appearance of any equipped Face Avatar,",
+      "after": "该装扮可复制已穿戴脸部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500330050",
+      "key": "basic_explain_501520010",
       "src": "rx",
-      "before": "NINJA",
-      "after": "忍者礼包"
+      "before": "This Avatar will replicate the appearance of any equipped Torso Avatar",
+      "after": "该装扮可复制已穿戴胸部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500330053",
+      "key": "basic_explain_501500010",
       "src": "rx",
-      "before": "NINJA (Prime)",
-      "after": "忍者礼包 [机械元首]"
+      "before": "This Avatar will replicate the appearance of any equipped Top Avatar, ",
+      "after": "该装扮可复制已穿戴上衣装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "equipmentpartset_200_gldf",
+      "key": "basic_explain_501510010",
       "src": "rx",
-      "before": "Elemental Heroes Package",
-      "after": "元素英雄礼包"
+      "before": "This Avatar will replicate the appearance of any equipped Bottom Avata",
+      "after": "该装扮可复制已穿戴下装装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "crdic_500990644",
+      "key": "basic_explain_501530010",
       "src": "rx",
-      "before": "Cutie Beauty Bunny Package",
-      "after": "甜心兔女郎礼包"
+      "before": "This Avatar will replicate the appearance of any equipped Waist Avatar",
+      "after": "该装扮可复制已穿戴腰部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "crdic_500990772",
+      "key": "basic_explain_501540010",
       "src": "rx",
-      "before": "Cutie Beauty Bunny Package",
-      "after": "甜心兔女郎礼包"
+      "before": "This Avatar will replicate the appearance of any equipped Shoes Avatar",
+      "after": "该装扮可复制已穿戴鞋子装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991394",
+      "key": "basic_explain_502560010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 30]",
-      "after": "守日少女拉斯 [Lv. 30]"
+      "before": "This Avatar will replicate the appearance of any equipped Hair Avatar,",
+      "after": "该装扮可复制已穿戴头发装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991395",
+      "key": "basic_explain_502570010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 35]",
-      "after": "守日少女拉斯 [Lv. 35]"
+      "before": "This Avatar will replicate the appearance of any equipped Face Avatar,",
+      "after": "该装扮可复制已穿戴脸部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991396",
+      "key": "basic_explain_502520010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 40]",
-      "after": "守日少女拉斯 [Lv. 40]"
+      "before": "This Avatar will replicate the appearance of any equipped Torso Avatar",
+      "after": "该装扮可复制已穿戴胸部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991397",
+      "key": "basic_explain_502500010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 45]",
-      "after": "守日少女拉斯 [Lv. 45]"
+      "before": "This Avatar will replicate the appearance of any equipped Top Avatar, ",
+      "after": "该装扮可复制已穿戴上衣装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991398",
+      "key": "basic_explain_502510010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 50]",
-      "after": "守日少女拉斯 [Lv. 50]"
+      "before": "This Avatar will replicate the appearance of any equipped Bottom Avata",
+      "after": "该装扮可复制已穿戴下装装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991399",
+      "key": "basic_explain_502530010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 60]",
-      "after": "守日少女拉斯 [Lv. 60]"
+      "before": "This Avatar will replicate the appearance of any equipped Waist Avatar",
+      "after": "该装扮可复制已穿戴腰部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991400",
+      "key": "basic_explain_502540010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 70]",
-      "after": "守日少女拉斯 [Lv. 70]"
+      "before": "This Avatar will replicate the appearance of any equipped Shoes Avatar",
+      "after": "该装扮可复制已穿戴鞋子装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991401",
+      "key": "basic_explain_503560010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 75]",
-      "after": "守日少女拉斯 [Lv. 75]"
+      "before": "This Avatar will replicate the appearance of any equipped Hair Avatar,",
+      "after": "该装扮可复制已穿戴头发装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991402",
+      "key": "basic_explain_503570010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 80]",
-      "after": "守日少女拉斯 [Lv. 80]"
+      "before": "This Avatar will replicate the appearance of any equipped Face Avatar,",
+      "after": "该装扮可复制已穿戴脸部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991403",
+      "key": "basic_explain_503520010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 85]",
-      "after": "守日少女拉斯 [Lv. 85]"
+      "before": "This Avatar will replicate the appearance of any equipped Torso Avatar",
+      "after": "该装扮可复制已穿戴胸部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991404",
+      "key": "basic_explain_503500010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 95]",
-      "after": "守日少女拉斯 [Lv. 95]"
+      "before": "This Avatar will replicate the appearance of any equipped Top Avatar, ",
+      "after": "该装扮可复制已穿戴上衣装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991405",
+      "key": "basic_explain_503510010",
       "src": "rx",
-      "before": "Sunkeeper Lass [Lv. 100]",
-      "after": "守日少女拉斯 [Lv. 100]"
+      "before": "This Avatar will replicate the appearance of any equipped Bottom Avata",
+      "after": "该装扮可复制已穿戴下装装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991455",
+      "key": "basic_explain_503530010",
       "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 30]",
-      "after": "命运织造女神 [Lv. 30]"
+      "before": "This Avatar will replicate the appearance of any equipped Waist Avatar",
+      "after": "该装扮可复制已穿戴腰部装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     },
     {
       "table": "string/equipment.uv.str",
-      "key": "name_500991456",
+      "key": "basic_explain_503540010",
       "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 35]",
-      "after": "命运织造女神 [Lv. 35]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991457",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 40]",
-      "after": "命运织造女神 [Lv. 40]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991458",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 45]",
-      "after": "命运织造女神 [Lv. 45]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991459",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 50]",
-      "after": "命运织造女神 [Lv. 50]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991460",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 60]",
-      "after": "命运织造女神 [Lv. 60]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991461",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 70]",
-      "after": "命运织造女神 [Lv. 70]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991462",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 75]",
-      "after": "命运织造女神 [Lv. 75]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991463",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 80]",
-      "after": "命运织造女神 [Lv. 80]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991464",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 85]",
-      "after": "命运织造女神 [Lv. 85]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991465",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 95]",
-      "after": "命运织造女神 [Lv. 95]"
-    },
-    {
-      "table": "string/equipment.uv.str",
-      "key": "name_500991466",
-      "src": "rx",
-      "before": "Fateweaving Goddess [Lv. 100]",
-      "after": "命运织造女神 [Lv. 100]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "hc_MileageShop_327",
-      "src": "l3",
-      "before": "[M] Rare Avatar Option Change Cube",
-      "after": "[积分] 稀有装扮属性变更魔方"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "hc_MileageShop_335",
-      "src": "l3",
-      "before": "[M] Pure Golden Extinguisher",
-      "after": "[积分] 纯净的黄金增幅书（清除）"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "hc_MileageShop_390",
-      "src": "l3",
-      "before": "[M] Radiant Harmonious Crystal Pouch",
-      "after": "[积分] 灿烂的协调结晶体礼袋"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "hc_MileageShop_393",
-      "src": "l3",
-      "before": "[M] Condensed Leiern Core Pouch",
-      "after": "[积分] 浓缩炉岩核礼袋"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "hc_MileageShop_418",
-      "src": "l3",
-      "before": "[M] Mystical Armor Upgrade Ticket",
-      "after": "[积分] 神秘防具升级券"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "hc_MileageShop_420",
-      "src": "l3",
-      "before": "[M] Endkeeper of Order Ticket",
-      "after": "[积分] 深渊：最终调律者入场券"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "selectcharacterbg_event_name_5000",
-      "src": "rx",
-      "before": "Legend of Olympus",
-      "after": "奥林匹斯传说礼包"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "selectcharacterbg_event_name_5001",
-      "src": "rx",
-      "before": "Gothic Lolita",
-      "after": "哥特萝莉礼包"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "sm_m_dmarket_2019_2nd_a",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Omniblade]",
-      "after": "二次觉醒之人礼包 [剑神]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "sm_m_dmarket_2019_2nd_b",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Dark Lord]",
-      "after": "二次觉醒之人礼包 [黑暗君主]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "sm_m_dmarket_2019_2nd_c",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Blood Evil]",
-      "after": "二次觉醒之人礼包 [帝血弑天]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "sm_m_dmarket_2019_2nd_d",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Indra]",
-      "after": "二次觉醒之人礼包 [天帝]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "gn_m_dmarket_2019_2nd_a",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Prime]",
-      "after": "二次觉醒之人礼包 [机械元首]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "gn_m_dmarket_2019_2nd_b",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Marshal]",
-      "after": "二次觉醒之人礼包 [元帅]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "gn_m_dmarket_2019_2nd_c",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Raven]",
-      "after": "二次觉醒之人礼包 [掠天之翼]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "gn_m_dmarket_2019_2nd_d",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Destroyer]",
-      "after": "二次觉醒之人礼包 [毁灭者]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "pr_m_dmarket_2019_2nd_a",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Draconid]",
-      "after": "二次觉醒之人礼包 [龙骑士]"
-    },
-    {
-      "table": "string/etc.uv.str",
-      "key": "pr_m_dmarket_2019_2nd_b",
-      "src": "rx",
-      "before": "Awakened Ones the 2nd [Immortal]",
-      "after": "二次觉醒之人礼包 [永生者]"
+      "before": "This Avatar will replicate the appearance of any equipped Shoes Avatar",
+      "after": "该装扮可复制已穿戴鞋子装扮的外观，同时保留本装扮的属性。若被复制装扮不再位于物品栏中，下次登录时将恢复默认外观。"
     }
   ]
 }

@@ -27,6 +27,9 @@ inline void put16(Bytes& out, std::uint16_t v) {
 inline void put32(Bytes& out, std::uint32_t v) {
     for (unsigned i = 0; i < 4; ++i) out.push_back(static_cast<byte>(v >> (8 * i)));
 }
+inline void put64(Bytes& out, std::uint64_t v) {
+    for (unsigned i = 0; i < 8; ++i) out.push_back(static_cast<byte>(v >> (8 * i)));
+}
 inline std::uint16_t get16(std::span<const byte> p, std::size_t at) {
     return static_cast<std::uint16_t>(p[at] | (static_cast<std::uint16_t>(p[at + 1]) << 8));
 }
@@ -91,6 +94,12 @@ struct BoosterDef {
     std::string mode; // "pkg", "bst", "sel", "rnd"
     std::uint32_t select_num{};
     std::vector<BoosterReward> rewards;
+};
+
+struct ContractDef {
+    std::uint32_t item_id{};
+    std::uint8_t contract_type{};
+    std::uint64_t duration_seconds{};
 };
 
 class Catalog {
@@ -183,6 +192,34 @@ public:
         return loaded > 0;
     }
 
+    bool load_contracts(const std::filesystem::path& path) {
+        std::ifstream f(path);
+        if (!f) return false;
+        std::string line;
+        std::size_t loaded = 0;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line[0] == '#') continue;
+            const auto cols = detail::split_tsv(line);
+            if (cols.size() < 3) continue;
+            ContractDef c;
+            c.item_id = detail::parse_u32(cols[0]);
+            const auto ct = detail::parse_u32(cols[1]);
+            std::uint64_t dur = 0;
+            bool dur_ok = !cols[2].empty();
+            for (char ch : cols[2]) {
+                if (ch < '0' || ch > '9') { dur_ok = false; break; }
+                dur = dur * 10ull + static_cast<std::uint64_t>(ch - '0');
+            }
+            if (!dur_ok || c.item_id == 0 || ct == 0 || ct > 135u || dur == 0) continue;
+            c.contract_type = static_cast<std::uint8_t>(ct);
+            c.duration_seconds = dur;
+            contracts_[c.item_id] = c;
+            ++loaded;
+        }
+        return loaded > 0;
+    }
+
     const CashProduct* find_cash_product(std::uint8_t kind, std::uint32_t goods_no) const {
         if (auto it = cash_by_key_.find(make_key(kind, goods_no)); it != cash_by_key_.end())
             return &it->second;
@@ -204,6 +241,12 @@ public:
         return nullptr;
     }
 
+    const ContractDef* find_contract(std::uint32_t item_id) const {
+        if (auto it = contracts_.find(item_id); it != contracts_.end())
+            return &it->second;
+        return nullptr;
+    }
+
     void add_cash_product_for_test(CashProduct p) {
         cash_by_key_[make_key(p.kind, p.goods_no)] = std::move(p);
     }
@@ -213,10 +256,14 @@ public:
     void add_booster_for_test(BoosterDef b) {
         boosters_[b.box_item_id] = std::move(b);
     }
+    void add_contract_for_test(ContractDef c) {
+        contracts_[c.item_id] = c;
+    }
 
     std::size_t cash_count() const { return cash_by_key_.size(); }
     std::size_t npc_count() const { return npc_prices_.size(); }
     std::size_t booster_count() const { return boosters_.size(); }
+    std::size_t contract_count() const { return contracts_.size(); }
 
 private:
     static std::uint64_t make_key(std::uint8_t kind, std::uint32_t goods_no) {
@@ -225,6 +272,7 @@ private:
     std::unordered_map<std::uint64_t, CashProduct> cash_by_key_;
     std::unordered_map<std::uint32_t, NpcPrice> npc_prices_;
     std::unordered_map<std::uint32_t, BoosterDef> boosters_;
+    std::unordered_map<std::uint32_t, ContractDef> contracts_;
 };
 
 // --- Cash Shop / Mileage Shop Requests & Responses ---
@@ -761,6 +809,17 @@ inline bool is_usable_char_slot_ticket(std::uint32_t item_id) {
 // Updates g_total_slots (0x14e896800) and g_purchased_slots = total - 23 (0x14e896810).
 inline Bytes encode_noti66_char_slot_limit(std::uint8_t total_slots) {
     return Bytes{0x08, 0x00, total_slots};
+}
+
+// NOTI 66 (0x42, handler 0x1453b75f0 -> subtype 2 @ 0x1453b774e):
+// 11-byte contract/premium activation sync: u16(2), u8 contract_type, u64 remaining_seconds.
+inline Bytes encode_noti66_contract(std::uint8_t contract_type, std::uint64_t remaining_seconds) {
+    Bytes out;
+    out.reserve(11);
+    detail::put16(out, 2u);
+    out.push_back(contract_type);
+    detail::put64(out, remaining_seconds);
+    return out;
 }
 
 } // namespace dfo115::native_shop

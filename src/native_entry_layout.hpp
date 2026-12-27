@@ -40,6 +40,7 @@ struct State {
     std::uint32_t cash=0;
     std::uint16_t fatigue_used=0;
     std::uint16_t fatigue_max=156;
+    std::vector<std::pair<std::uint8_t, std::uint64_t>> active_contracts{};
     std::vector<std::pair<std::uint16_t, std::uint32_t>> active_quests{};
     std::array<std::uint32_t, 4> alarm_quests{};
     std::vector<unsigned> completed_tutorials{};
@@ -66,6 +67,9 @@ inline void u16(Bytes& p, std::uint16_t n) {
 inline void u32(Bytes& p, std::uint32_t n) {
     for (unsigned i = 0; i < 4; ++i) p.push_back(static_cast<byte>(n >> (8 * i)));
 }
+inline void u64(Bytes& p, std::uint64_t n) {
+    for (unsigned i = 0; i < 8; ++i) p.push_back(static_cast<byte>(n >> (8 * i)));
+}
 inline void zeros(Bytes& p, std::size_t n) { p.insert(p.end(), n, 0); }
 }
 
@@ -78,7 +82,12 @@ inline Bytes select_success(const State& s) {
     detail::u32(p, s.created_time); // +5
     detail::u16(p, s.actor); // +9 MyServerId
     detail::u16(p, s.fatigue_used); detail::u16(p, s.fatigue_max); detail::u16(p, 0); // +11 fatigue used/limit/usedMax
-    p.push_back(0); // +17 no premium entries
+    const std::size_t prem_n = std::min<std::size_t>(s.active_contracts.size(), 255u);
+    p.push_back(static_cast<byte>(prem_n)); // +17 active contracts (0x14534ace9..0x14534aeac)
+    for (std::size_t i = 0; i < prem_n; ++i) {
+        p.push_back(s.active_contracts[i].first);
+        detail::u64(p, s.active_contracts[i].second);
+    }
     detail::u32(p, s.cash); // +18 cash
     for (unsigned i = 0; i < 30; ++i) {
         if (i < s.active_quests.size() && s.active_quests[i].first != 0 && s.active_quests[i].first != 0xffff) {

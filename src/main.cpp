@@ -39,9 +39,10 @@ template <class N> N integer(std::string_view val, N low, N high) {
         throw HttpError{400,"invalid_number"};
     return number;
 }
-std::string format(const LocalRole& role) {
+std::string format(const LocalRole& role, int level_override = -1) {
+    const int eff_level = level_override > 0 ? level_override : role.level;
     return "{\"id\":" + std::to_string(role.id) + ",\"name\":" + quote(role.name) +
-        ",\"level\":" + std::to_string(role.level) + ",\"zone\":" + quote(zone) +
+        ",\"level\":" + std::to_string(eff_level) + ",\"zone\":" + quote(zone) +
         ",\"x\":" + std::to_string(role.x) + ",\"y\":" + std::to_string(role.y) + "}";
 }
 class Gateway final {
@@ -82,14 +83,18 @@ public:
             if (q.method=="GET") {
                 const auto role = store_.role(s.account,*s.role);
                 if (!role) throw HttpError{404,"character_not_found"};
-                return {200,format(*role)};
+                int eff_level = role->level;
+                try { eff_level = store_.load_character_profile(s.account, role->id).level; } catch (...) {}
+                return {200,format(*role, eff_level)};
             }
             const auto fields = parse_form(q);
             if (fields.size() != 2) throw HttpError{400,"expected_xy"};
             const auto role = store_.checkpoint(s.account,*s.role,
                 integer(required(fields,"x"),-4096,4096),integer(required(fields,"y"),-4096,4096));
             if (!role) throw HttpError{404,"character_not_found"};
-            return {200,format(*role)};
+            int eff_level = role->level;
+            try { eff_level = store_.load_character_profile(s.account, role->id).level; } catch (...) {}
+            return {200,format(*role, eff_level)};
         }
         if (q.method=="POST" && q.path=="/v1/logout") {
             const std::scoped_lock lock(mu_);
@@ -158,7 +163,9 @@ private:
         std::string json = "{\"characters\":[";
         for (std::size_t i=0; i<roles.size(); ++i) {
             if (i) json += ',';
-            json += format(roles[i]);
+            int eff_level = roles[i].level;
+            try { eff_level = store_.load_character_profile(s.account, roles[i].id).level; } catch (...) {}
+            json += format(roles[i], eff_level);
         }
         return {200,json+"]}"};
     }

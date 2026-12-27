@@ -9,6 +9,96 @@ public sealed class GmDatabaseService
 {
     public const int ExpectedAppId = 0x44463135; // 'DF15' = 1145450805
     public const int DefaultPbkdf2Rounds = 600000;
+    public const long MaxExp115 = 17387361028L;
+    private static readonly long[] FullThresholds115 =
+    [
+        1000L, 2035L, 3315L, 5066L,
+        7982L, 12820L, 20524L, 32229L,
+        48311L, 70849L, 101449L, 141896L,
+        194154L, 276807L, 469546L, 675290L,
+        881496L, 1116059L, 1359609L, 1614832L,
+        1888805L, 2183231L, 2500586L, 2911042L,
+        3323131L, 3769133L, 4289216L, 4873070L,
+        5629049L, 6493138L, 7405525L, 8351244L,
+        9396237L, 10497742L, 11673307L, 12973162L,
+        14434030L, 16010357L, 17670921L, 19472549L,
+        21419681L, 23437096L, 25477242L, 27642806L,
+        29902632L, 32380011L, 37307246L, 42483778L,
+        47927020L, 55378177L, 63187798L, 71080160L,
+        79227832L, 87716998L, 96437482L, 105267928L,
+        114451060L, 123978133L, 134143501L, 144733118L,
+        155590190L, 167054833L, 183481206L, 200235714L,
+        218276954L, 236717466L, 256734939L, 277519783L,
+        299037384L, 321451190L, 344148159L, 367497466L,
+        391737629L, 417271797L, 456776356L, 498209871L,
+        540451396L, 590028120L, 642628550L, 699497663L,
+        766915096L, 834545909L, 905829162L, 979098496L,
+        1052681128L, 1131567279L, 1221274854L, 1312857883L,
+        1405126671L, 1497791827L, 1598192016L, 1704971560L,
+        1825461476L, 2023885158L, 2328013582L, 2673696644L,
+        3031374450L, 3415959739L, 3849658345L, 4307695522L,
+        4819922141L, 5333885702L, 5863322634L, 6524095539L,
+        7220819756L, 7918547853L, 8687264711L, 9654911433L,
+        10785378357L, 12028891973L, 13309710998L, 14628954594L,
+        15987775497L, 17387361028L
+    ];
+    private static readonly int[] SpPerLevel115 =
+    [
+        0, 30, 30, 30, 30, 30, 30, 30, 30, 30, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60,
+        90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120,
+        120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150,
+        180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 210, 210, 210, 210, 210, 210, 210, 210, 210, 210,
+        240, 240, 240, 240, 240, 240, 240, 240, 240, 240, 270, 270, 270, 270, 270, 270, 270, 270, 270, 270,
+        300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 330, 330, 330, 330, 330
+    ];
+
+    public static long MinExpForLevel(int level)
+    {
+        if (level <= 1) return 0L;
+        if (level >= 115) return MaxExp115;
+        return FullThresholds115[level - 2];
+    }
+
+    public static int LevelForExp(long totalExp)
+    {
+        int lv = 1;
+        while (lv < 115 && (lv - 1) < FullThresholds115.Length && totalExp >= FullThresholds115[lv - 1])
+            lv++;
+        return lv;
+    }
+
+    public static long ClampExpForLevel(int level, long exp)
+    {
+        int lv = Math.Clamp(level, 1, 115);
+        if (lv >= 115) return MaxExp115;
+        long lo = MinExpForLevel(lv);
+        long hi = FullThresholds115[lv - 1] - 1L;
+        return Math.Clamp(exp, lo, hi);
+    }
+
+    private static int CumulativeSpForLevel(int level)
+    {
+        int cap = Math.Clamp(level, 1, 115);
+        int sum = 0;
+        for (int lv = 1; lv <= cap; lv++) sum += SpPerLevel115[lv - 1];
+        return Math.Clamp(sum, 0, 65535);
+    }
+
+    private static void SyncGuildMemberLevel(SqliteConnection conn, SqliteTransaction tx, long roleId, int level, int job)
+    {
+        using var check = conn.CreateCommand();
+        check.Transaction = tx;
+        check.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_guild_members'";
+        if (Convert.ToInt64(check.ExecuteScalar() ?? 0) == 0) return;
+        using var upd = conn.CreateCommand();
+        upd.Transaction = tx;
+        upd.CommandText = "UPDATE native_guild_members SET level=$lv, job=$job WHERE character_id=$r";
+        upd.Parameters.AddWithValue("$lv", Math.Clamp(level, 1, 115));
+        upd.Parameters.AddWithValue("$job", job);
+        upd.Parameters.AddWithValue("$r", roleId);
+        upd.ExecuteNonQuery();
+    }
+
     private readonly ConfigService _config;
 
     public GmDatabaseService(ConfigService config)
@@ -1249,6 +1339,22 @@ public sealed class GmDatabaseService
             if (chk.ExecuteScalar() == null) throw new InvalidOperationException($"未找到角色 ID={roleId}");
         }
 
+        int prevLevel = 1;
+        bool hadPrevProfile = false;
+        using (var pq = conn.CreateCommand())
+        {
+            pq.Transaction = tx;
+            pq.CommandText = "SELECT level FROM native_character_profile WHERE role=$r";
+            pq.Parameters.AddWithValue("$r", roleId);
+            var pv = pq.ExecuteScalar();
+            if (pv is not null and not DBNull)
+            {
+                hadPrevProfile = true;
+                prevLevel = Math.Clamp(Convert.ToInt32(pv), 1, 115);
+            }
+        }
+        long syncedExp = ClampExpForLevel(level, exp);
+
         int growType = adv == 0 ? 0 : adv + (awakening * 16);
         bool hasFatigueDay = TableHasColumn(conn, "native_character_profile", "fatigue_reset_day", tx);
         bool hasMaxFame = TableHasColumn(conn, "native_character_profile", "max_fame", tx);
@@ -1280,7 +1386,7 @@ public sealed class GmDatabaseService
             cmd.Parameters.AddWithValue("$job", job);
             cmd.Parameters.AddWithValue("$gt", growType);
             cmd.Parameters.AddWithValue("$lv", level);
-            cmd.Parameters.AddWithValue("$exp", exp);
+            cmd.Parameters.AddWithValue("$exp", syncedExp);
             cmd.Parameters.AddWithValue("$gold", gold);
             cmd.Parameters.AddWithValue("$cera", cera);
             cmd.Parameters.AddWithValue("$fame", fame);
@@ -1289,6 +1395,7 @@ public sealed class GmDatabaseService
             if (hasFatigueDay) cmd.Parameters.AddWithValue("$fday", fatigueDay);
             cmd.ExecuteNonQuery();
         }
+        SyncGuildMemberLevel(conn, tx, roleId, level, job);
 
         using (var spCmd = conn.CreateCommand())
         {
@@ -1328,6 +1435,33 @@ public sealed class GmDatabaseService
                 tCmd.Parameters.AddWithValue("$hasSp", sp.HasValue ? 1 : 0);
                 tCmd.Parameters.AddWithValue("$hasTp", tp.HasValue ? 1 : 0);
                 tCmd.ExecuteNonQuery();
+            }
+        }
+        else if (hadPrevProfile && level != prevLevel)
+        {
+            int targetSp = CumulativeSpForLevel(level);
+            using var chkSp = conn.CreateCommand();
+            chkSp.Transaction = tx;
+            chkSp.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_skill_trees'";
+            if (Convert.ToInt64(chkSp.ExecuteScalar() ?? 0) > 0)
+            {
+                using var uSp = conn.CreateCommand();
+                uSp.Transaction = tx;
+                uSp.CommandText = """
+                    UPDATE native_skill_trees
+                    SET sp = CASE
+                        WHEN $newLv > $oldLv THEN MIN(65535, sp + $delta)
+                        ELSE MIN(sp, $capSp)
+                    END,
+                    revision = revision + 1
+                    WHERE role=$r
+                    """;
+                uSp.Parameters.AddWithValue("$newLv", level);
+                uSp.Parameters.AddWithValue("$oldLv", prevLevel);
+                uSp.Parameters.AddWithValue("$delta", Math.Max(0, CumulativeSpForLevel(level) - CumulativeSpForLevel(prevLevel)));
+                uSp.Parameters.AddWithValue("$capSp", targetSp);
+                uSp.Parameters.AddWithValue("$r", roleId);
+                uSp.ExecuteNonQuery();
             }
         }
 
@@ -1488,19 +1622,40 @@ public sealed class GmDatabaseService
             var bq = BuiltInQuests.FirstOrDefault(x => x.QuestId == questId);
             if (bq.QuestId == questId)
             {
+                int curLv = 1, curJob = 0;
+                long curExp = 0;
+                using (var pq = conn.CreateCommand())
+                {
+                    pq.Transaction = tx;
+                    pq.CommandText = "SELECT level, exp, job FROM native_character_profile WHERE role=$r";
+                    pq.Parameters.AddWithValue("$r", roleId);
+                    using var pr = pq.ExecuteReader();
+                    if (pr.Read())
+                    {
+                        curLv = Math.Clamp(pr.GetInt32(0), 1, 115);
+                        curExp = Math.Max(0L, pr.GetInt64(1));
+                        curJob = Math.Max(0, pr.GetInt32(2));
+                    }
+                }
+                long baseExp = Math.Max(curExp, MinExpForLevel(curLv));
+                long newExp = curLv >= 115 ? MaxExp115 : Math.Min(MaxExp115, baseExp + bq.ExpReward);
+                int newLv = Math.Max(curLv, LevelForExp(newExp));
                 using var rCmd = conn.CreateCommand();
                 rCmd.Transaction = tx;
                 rCmd.CommandText = """
-                    INSERT INTO native_character_profile(role, exp, gold)
-                    VALUES($r, $exp, 100000 + $gold)
+                    INSERT INTO native_character_profile(role, level, exp, gold)
+                    VALUES($r, $lv, $exp, 100000 + $gold)
                     ON CONFLICT(role) DO UPDATE SET
-                        exp = native_character_profile.exp + $exp,
+                        level = excluded.level,
+                        exp = excluded.exp,
                         gold = MIN(4294967295, native_character_profile.gold + $gold)
                     """;
                 rCmd.Parameters.AddWithValue("$r", roleId);
-                rCmd.Parameters.AddWithValue("$exp", bq.ExpReward);
+                rCmd.Parameters.AddWithValue("$lv", newLv);
+                rCmd.Parameters.AddWithValue("$exp", newExp);
                 rCmd.Parameters.AddWithValue("$gold", bq.GoldReward);
                 rCmd.ExecuteNonQuery();
+                if (newLv != curLv) SyncGuildMemberLevel(conn, tx, roleId, newLv, curJob);
             }
         }
 
@@ -1571,19 +1726,40 @@ public sealed class GmDatabaseService
 
         if (grantRewards && (addExp > 0 || addGold > 0))
         {
+            int curLv = 1, curJob = 0;
+            long curExp = 0;
+            using (var pq = conn.CreateCommand())
+            {
+                pq.Transaction = tx;
+                pq.CommandText = "SELECT level, exp, job FROM native_character_profile WHERE role=$r";
+                pq.Parameters.AddWithValue("$r", roleId);
+                using var pr = pq.ExecuteReader();
+                if (pr.Read())
+                {
+                    curLv = Math.Clamp(pr.GetInt32(0), 1, 115);
+                    curExp = Math.Max(0L, pr.GetInt64(1));
+                    curJob = Math.Max(0, pr.GetInt32(2));
+                }
+            }
+            long baseExp = Math.Max(curExp, MinExpForLevel(curLv));
+            long newExp = curLv >= 115 ? MaxExp115 : Math.Min(MaxExp115, baseExp + addExp);
+            int newLv = Math.Max(curLv, LevelForExp(newExp));
             using var rCmd = conn.CreateCommand();
             rCmd.Transaction = tx;
             rCmd.CommandText = """
-                INSERT INTO native_character_profile(role, exp, gold)
-                VALUES($r, $exp, 100000 + $gold)
+                INSERT INTO native_character_profile(role, level, exp, gold)
+                VALUES($r, $lv, $exp, 100000 + $gold)
                 ON CONFLICT(role) DO UPDATE SET
-                    exp = native_character_profile.exp + $exp,
+                    level = excluded.level,
+                    exp = excluded.exp,
                     gold = MIN(4294967295, native_character_profile.gold + $gold)
                 """;
             rCmd.Parameters.AddWithValue("$r", roleId);
-            rCmd.Parameters.AddWithValue("$exp", addExp);
+            rCmd.Parameters.AddWithValue("$lv", newLv);
+            rCmd.Parameters.AddWithValue("$exp", newExp);
             rCmd.Parameters.AddWithValue("$gold", addGold);
             rCmd.ExecuteNonQuery();
+            if (newLv != curLv) SyncGuildMemberLevel(conn, tx, roleId, newLv, curJob);
         }
 
         tx.Commit();

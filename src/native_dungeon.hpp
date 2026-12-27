@@ -611,15 +611,18 @@ inline Bytes encode_fatigue_noti36(std::uint16_t used, std::uint16_t limit, std:
 }
 
 // NOTI 37 (EXPERIENCE + SP/TP, 0x1453becc0): exact 82 bytes
-// p[0]=level, p[1..8]=u64 total_exp, p[13..14]=u16 SP[0], p[15..16]=u16 SP[1],
-// p[17..18]=u16 TP[0], p[19..20]=u16 TP[1], p[21..24]=u32 currency_slot2.
+// p[0]=level, p[1..8]=u64 total_exp, p[9..12]=u32 bonus_exp_0,
+// p[13..14]=u16 SP[0], p[15..16]=u16 SP[1], p[17..18]=u16 TP[0], p[19..20]=u16 TP[1],
+// p[21..24]=u32 currency_slot2.
 inline std::array<byte, 82> encode_experience_noti37(byte level, std::uint64_t total_exp,
                                                      std::uint16_t sp0, std::uint16_t sp1,
                                                      std::uint16_t tp0 = 0, std::uint16_t tp1 = 0,
-                                                     std::uint32_t currency_slot2 = 0) {
+                                                     std::uint32_t currency_slot2 = 0,
+                                                     std::uint32_t bonus_exp_0 = 0) {
     std::array<byte, 82> p{};
     p[0] = level;
     for (unsigned i = 0; i < 8; ++i) p[1 + i] = static_cast<byte>(total_exp >> (8u * i));
+    for (unsigned i = 0; i < 4; ++i) p[9 + i] = static_cast<byte>(bonus_exp_0 >> (8u * i));
     p[13] = static_cast<byte>(sp0);
     p[14] = static_cast<byte>(sp0 >> 8u);
     p[15] = static_cast<byte>(sp1);
@@ -658,7 +661,7 @@ struct ActiveRun {
     std::uint32_t seed{};
     std::uint16_t next_entity_id{4096};
     std::uint16_t boss_runtime_id{};
-    std::uint32_t monster_exp_total{};
+    std::uint64_t monster_exp_total{};
     std::uint64_t started_ms{};
     bool entered_state_sent{};
     bool clear_enabled{};

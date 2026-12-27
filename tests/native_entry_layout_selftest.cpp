@@ -39,6 +39,10 @@ int main(int argc, char** argv) {
         require(select_tut.size()==245 && select_tut[226]==0 && select_tut[227]==5 &&
                 select_tut[228]==1 && select_tut[229]==2 && select_tut[230]==30 &&
                 select_tut[231]==31 && select_tut[232]==36,"ACK4 completed tutorials");
+        auto with_ctr=s; with_ctr.active_contracts={{std::uint8_t{118},2592000ull}};
+        const auto select_ctr=ne::select_success(with_ctr);
+        require(select_ctr.size()==249 && select_ctr[17]==1 && select_ctr[18]==118 &&
+                u32(select_ctr,19)==2592000u && u32(select_ctr,23)==0u,"ACK4 active contracts");
         auto bad_tut=s; bad_tut.completed_tutorials={101};
         reject([&]{(void)ne::select_success(bad_tut);});
         const auto actor=ne::actor_basic(s);

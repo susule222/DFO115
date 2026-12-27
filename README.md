@@ -16,9 +16,9 @@
 ### 2. 角色成长、技能树、装备、背包、商城与冒险团
 - [x] **全 18 职业技能树（R57，`src/native_skill_catalog.hpp` / `src/native_skills_mutation.hpp`）**：从 115US 原版 `Script.pvf` 导出全部 18 个基础职业（`0..17`）、全转职/觉醒共 **3,322** 个技能及 `etc/sptable.etc`（Lv1–115），完整实现学习（`CMD/ACK 29`）、洗点重置（`CMD/ACK 483`）、技能栏移动（`CMD/ACK 28`）、VP/自定义批量同步（`CMD/ACK 331`）、双技能页切换（`CMD 260`）及升级自动发放 SP。
 - [x] **背包分区、装备与装扮穿卸（`src/native_item_catalog.hpp` / `src/native_equipment_layout.hpp` / `src/native_misc_systems.hpp`）**：基于 `DFO.exe` 核实的 Space 0 槽位边界（快捷栏 `1..8`、装备 `9..64`、消耗 `65..120`、材料 `121..176`、任务 `177..232`、副职 `233..288`、徽章 `289..360`），支持物品移动/互换、整理（`CMD 20 PB`）、销毁（`CMD 18 PB`）、装备穿卸与重登 `NOTI 14` 全量回灌、装扮穿卸/互换与外观广播（`NOTI 328`）、称号簿（`NOTI 345` / `CMD 409`）。
-- [x] **商城、NPC 商店与礼包（`src/native_shop.hpp` / `tools/PvfShopExport/`）**：CERA 商城（`NOTI 53` 权限位 `account_privilege=1`）、积分商城（Mileage）、NPC 商店买卖与限购（`CMD/ACK 21`、`ACK 707`）、单件/购物车批量购买（`CMD/ACK 64`）、角色栏扩展直购/使用券（`23..100` 槽位，`NOTI 66` subtype 8）、回购与礼盒开启（`NOTI 53/413/693`、`ACK 2122`）。
+- [x] **商城、NPC 商店、契约与礼包（`src/native_shop.hpp` / `tools/PvfShopExport/`）**：CERA 商城（`NOTI 53` 权限位 `account_privilege=1`）、积分商城（Mileage）、NPC 商店买卖与限购（`CMD/ACK 21`、`ACK 707`）、单件/购物车批量购买（`CMD/ACK 64`）、角色栏扩展直购/使用券（`23..100` 槽位，`NOTI 66` subtype 8）、账号契约/黑钻导出与实时同步（`contracts_115us.tsv`、`ACK 4` `+17` 激活列表、`NOTI 66` subtype 2）、回购与礼盒开启（`NOTI 53/413/693`、`ACK 2122`）。
 - [x] **冒险团（Explorer Club，`src/native_adventure.hpp` / `tools/PvfAdventureExport/`）**：基于 PVF 导出的 **60** 级冒险团成长、**26** 项冒险团商店商品、**707** 项成就与 **55** 项声望/收集进度；打通 `NOTI 1331/1337/1343/1363/2168/2169/2170/2425`、`ACK 1395/1406/1430/1431/1436/1468/1469/1470/1491/1983/1984/2139` 及冒险团小队通知。
-- [x] **名望、成长、公会、副职业、Buff 与本地活动**：冒险家名望计算与对账引擎（`src/native_fame.hpp` + `tools/PvfItemExport/` 导出 `etc/famevalueinfo.etc` 真实装备/时装名望、`NOTI 2257` 同步、GM 编辑锚定 `fame_bonus` 与单调 `max_fame` 持久化）、`exptable.tbl` 升级曲线（`src/native_progression.hpp`）、公会创建/信息/金库/公会 Buff（`src/native_guild.hpp`：`NOTI 70/237/308`、`CMD 67/68/753/1499`）、四大副职业（附魔/炼金/分解/控偶，`src/native_profession.hpp`：`NOTI 205`、`ACK 236/239/240/603`）、通用 Buff（`src/native_buff.hpp`：`NOTI 473/474`）及本地常驻活动（`src/native_events.hpp`：`NOTI 108/559`、`CMD 680/681`）。
+- [x] **名望、成长、公会、副职业、Buff 与本地活动**：冒险家名望计算与对账引擎（`src/native_fame.hpp` + `tools/PvfItemExport/` 导出 `etc/famevalueinfo.etc` 真实装备/时装名望、`NOTI 2257` 同步、GM 编辑锚定 `fame_bonus` 与单调 `max_fame` 持久化）、完整 Lv1–115 `exptable.tbl` 升级/击杀/通关/任务回退经验与契约加成曲线（`src/native_progression.hpp`：64 位经验同步、升级券 `CMD 160/510`、满级封顶与成长胶囊保护、公会成员等级与 GM EXP/SP 自动对齐）、公会创建/信息/金库/公会 Buff（`src/native_guild.hpp`：`NOTI 70/237/308`、`CMD 67/68/753/1499`）、四大副职业（附魔/炼金/分解/控偶，`src/native_profession.hpp`：`NOTI 205`、`ACK 236/239/240/603`）、通用 Buff（`src/native_buff.hpp`：`NOTI 473/474`）及本地常驻活动（`src/native_events.hpp`：`NOTI 108/559`、`CMD 680/681`）。
 
 ### 3. 城镇世界、任务链与副本系统
 - [x] **城镇区域与世界传送（`src/native_world.hpp`）**：支持赛丽亚房间（`38/1`）、艾尔文防线（`38/0`）、公会大厅（`8/0`）及全部 38 个 `seriaroomwarpinfo.etc` 传送点；实现 `CMD 35` 移动校验、`CMD 36` 切图、`CMD 462` 光环传送、`CMD 1418` 返回来源城镇及重登原位恢复。
@@ -29,7 +29,7 @@
 - [x] **客户端 NGS 离线桩（`src/ngs_stub115.cpp` → `NGClient64.aes`）**：6 个序号导出（强制锁死 `5=0` 防止 20+ GB 内存泄漏）、NGS 校验跳过、5 处 `MultiByteToWideChar` UTF-8 补丁、选服→选频道（`0x50E → 0x145`）去黑屏/空页/卡片居中缩放与“开始游戏”按钮修复、进程级 `PerMonitorV2` 高 DPI 感知（`high_dpi=1`）及 `plugins/` 外置 DLL 加载器。
 - [x] **D3D11 像素绘画精度插件（`src/pixel_precision_plugin.cpp` → `plugins/dfo115_pixel_precision.dll`）**：零硬编码 RVA，采用安全 COM 虚表挂钩（`IDXGISwapChain::Present` / `ResizeBuffers`、`ID3D11Device::CreateSamplerState`），提供方向感知 2D 像素轮廓收紧 + 无振铃 AMD FidelityFX CAS 对比度自适应锐化（边缘梯度实测 `+14.2%`、`max_halo_lsb=0`）+ 16× 各向异性采样升级（`MipLODBias=-0.5`，`POINT` 采样器原样保留）；支持游戏内 `F9` 开关、`F10` 切换模式（`pixel_precision` / `cas_ultra` / `xbr_crisp`）、`Ctrl+F11/F12` 调强度并自动落盘至 `pixel_precision.ini`。
 - [x] **桌面登录器与 GM/MOD/换装控制台（`launcher/` → `115US登录器.exe`，.NET 8 + WebView2）**：一键拉起原生服务并以 21 字段参数启动 `DFO.exe`（自动确保 `~ HIGHDPIAWARE` 兼容标记与客户端退出自动停服）；支持账号/角色/Lv.115/转职觉醒/自定义属性/任务/批量物品发放与实时 GM 同步；内置 MOD/NPK/外置插件冲突检测与安全回滚、纯 C# NPK/IMG 解码 16 职业时装试衣间与动作预览，以及装备/武器（44 子类）/消耗品正交筛选目录。
-- [x] **UI 与 PVF 中文本地化工具链（`tools/localize115_*.py` / `tools/cera_shop_zh_catalog.py` / `tools/patch_windowcommon_armory.py` / `tools/PvfStringSync115/` / `tools/patch_iconmark_badges.py` / `tools/patch_security_banner.py`）**：已无损汉化 **803** 个 UI NPK（1,892 个 IMG、14,646 条 NpkIndex 全校验，含背包右侧「装备库」按钮位图文字修复）、`dstr.dat`（30,209 行中文，格式符 0 偏差）、27 个 `Script.pvf` 字符串表共 **53,988** 条词条（覆盖 CERA 商城与冒险团商店全量非时装目录），以及商城标签/物品角标/安全卡横幅 1:1 像素级替换；校验回执见 [evidence/115us-ui-loc/VERIFICATION.json](evidence/115us-ui-loc/VERIFICATION.json)（`all_ok: true`）。
+- [x] **UI 与 PVF 中文本地化工具链（`tools/localize115_*.py` / `tools/cera_shop_zh_catalog.py` / `tools/item_families_zh.py` / `tools/beads_refund_boxes_zh.py` / `tools/patch_windowcommon_armory.py` / `tools/PvfStringSync115/` / `tools/patch_iconmark_badges.py` / `tools/patch_security_banner.py`）**：已无损汉化 **803** 个 UI NPK（1,892 个 IMG、14,646 条 NpkIndex 全校验，含背包右侧「装备库」按钮位图文字修复）、`dstr.dat`（30,209 行中文，格式符 0 偏差）、**29** 个 `Script.pvf` 字符串表共 **75,924** 条词条（覆盖 CERA/冒险团商城、全量跨界石、白金/彩色徽章、增幅/强化/升级券、附魔宝珠、退换礼罐、契约与 Lv115 道具家族），以及商城标签/物品角标/安全卡横幅 1:1 像素级替换；校验回执见 [evidence/115us-ui-loc/VERIFICATION.json](evidence/115us-ui-loc/VERIFICATION.json)（`all_ok: true`）。
 
 ### 5. 最新自动化验收基线（2026-12-27）
 | 验收套件 | 命令 / 目标 | 结果 |
@@ -37,7 +37,8 @@
 | Python + C++ 全量回归 | `python -X utf8 -m unittest discover -s tests` | **144 / 144** PASS |
 | 装备与装扮穿卸自测 | `build/Release/dfo115_native_equip_selftest.exe` | **PASS**（含 `NOTI 14`/`328` 回灌） |
 | 冒险团自测 | `build/Release/dfo115_native_adventure_selftest.exe` | **PASS**（`levels=60, shop=26, ach=707, rep=55`） |
-| 商城与 NPC 商店自测 | `build/Release/dfo115_native_shop_selftest.exe` | **PASS** |
+| 商城、契约与 NPC 商店自测 | `build/Release/dfo115_native_shop_selftest.exe` | **PASS** |
+| Lv1–115 成长与契约加成自测 | `build/Release/dfo115_native_progression_selftest.exe` | **PASS**（64 位 EXP、升级券、`CMD 1491` 封顶） |
 | 副本系统自测 | `build/Release/dfo115_native_dungeon_selftest.exe` | **PASS**（`dungeons=976, maps=9008`） |
 | 城镇世界与任务自测 | `build/Release/dfo115_native_world_selftest.exe` | **PASS** |
 | 全 18 职业技能树自测 | `build/Release/dfo115_native_skill_tree_selftest.exe` | **PASS**（`jobs=18, skills=3322, vp_batch_sync=true`） |

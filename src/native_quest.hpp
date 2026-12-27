@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "native_progression.hpp"
 
 namespace dfo115::native_quest {
 using byte = std::uint8_t;
@@ -48,7 +49,7 @@ struct QuestDef {
     std::uint16_t min_level{1};
     std::uint16_t max_level{10000};
     std::uint8_t repeatable{0}; // 0=once, 1=repeat, 2=daily
-    std::uint32_t exp_reward{};
+    std::uint64_t exp_reward{};
     std::uint32_t gold_reward{};
     std::vector<std::string> jobs;
     std::vector<std::vector<std::uint16_t>> prereq_groups;
@@ -320,7 +321,10 @@ public:
                 d.min_level = static_cast<std::uint16_t>(std::clamp(std::stoi(cols[5]), 1, 10000));
                 d.max_level = static_cast<std::uint16_t>(std::clamp(std::stoi(cols[6]), static_cast<int>(d.min_level), 10000));
                 d.repeatable = static_cast<std::uint8_t>(std::clamp(std::stoi(cols[7]), 0, 2));
-                d.exp_reward = static_cast<std::uint32_t>(std::stoul(cols[8]));
+                const std::uint64_t parsed_exp = cols[8].empty() ? 0ULL : static_cast<std::uint64_t>(std::stoull(cols[8]));
+                d.exp_reward = parsed_exp > 0ULL
+                    ? parsed_exp
+                    : native_progression::quest_fallback_exp_115(d.min_level, d.grade, d.repeatable);
                 d.gold_reward = static_cast<std::uint32_t>(std::stoul(cols[9]));
                 for (auto& j : detail::split(cols[10], ',')) {
                     if (!j.empty()) d.jobs.push_back(std::move(j));
@@ -476,11 +480,12 @@ inline Bytes encode_quest_abandoned(std::uint16_t qid) {
 }
 
 // ACK 34 success (no inline item rows; items sent via NOTI 13)
-inline Bytes encode_quest_finished(std::uint16_t qid, std::uint32_t exp_gain) {
+inline Bytes encode_quest_finished(std::uint16_t qid, std::uint64_t exp_gain) {
+    const auto wire_exp = static_cast<std::uint32_t>(std::min<std::uint64_t>(exp_gain, 0xffffffffULL));
     Bytes p{1};
     detail::put16(p, qid);
     p.push_back(0);
-    detail::put32(p, exp_gain);
+    detail::put32(p, wire_exp);
     p.insert(p.end(), {0, 0, 0});
     return p;
 }

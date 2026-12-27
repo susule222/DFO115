@@ -152,7 +152,17 @@ void test_real_catalog_files() {
     require(cat.load_cashshop(base / "cashshop_115us.tsv"), "load real cashshop");
     require(cat.load_npcshops(base / "npcshops_115us.tsv"), "load real npcshops");
     require(cat.load_boosters(base / "boosters_115us.tsv"), "load real boosters");
+    require(cat.load_contracts(base / "contracts_115us.tsv"), "load real contracts");
     require(cat.cash_count() > 10000, "cashshop count");
+    require(cat.contract_count() >= 100, "contracts count");
+    const auto* neo_ctr = cat.find_contract(590714300u);
+    require(neo_ctr && neo_ctr->contract_type == 118u && neo_ctr->duration_seconds == 2592000ull, "Neo Premium Plus 30d contract def");
+    const auto* grow_ctr = cat.find_contract(2660409u);
+    require(grow_ctr && grow_ctr->contract_type == 79u && grow_ctr->duration_seconds == 259200ull, "Growth Contract 3d def");
+    const auto* cube_ctr = cat.find_contract(10000389u);
+    require(cube_ctr && cube_ctr->contract_type == 92u && cube_ctr->duration_seconds == 604800ull, "Cube Contract 7d def");
+    const auto* tac_ctr = cat.find_contract(46u);
+    require(tac_ctr && tac_ctr->contract_type == 27u && tac_ctr->duration_seconds == 1296000ull, "Tactician Contract 15d def");
     const auto* title_box = cat.find_cash_product(0, 3400268u);
     require(title_box && title_box->cera_price == 330u, "Adventurer's Will Title Box 330 CERA");
     const auto* lim_set = cat.find_cash_product(0, 3003022u);
@@ -193,6 +203,9 @@ void test_session_end_to_end() {
     scat->add_cash_product_for_test({0, 3500032u, 590714300u, 1, 1560, 0, 0, 0, false, 0, 0, "item period or contract"});
     scat->add_npc_price_for_test(1000u, {200u, 50u, 'S'});
     scat->add_booster_for_test({590713836u, "pkg", 0, {{1000u, 3u}}});
+    scat->add_booster_for_test({590714885u, "pkg", 0, {{590714300u, 1u}}});
+    scat->add_contract_for_test({590714300u, 118u, 2592000ull});
+    scat->add_contract_for_test({2660409u, 79u, 259200ull});
 
     ns::Scenario scen{38, 0, 561, 234, {{10, 196, 2670, 142}}};
     scen.full_systems_enabled = true;
@@ -259,18 +272,68 @@ void test_session_end_to_end() {
     prof = store.load_character_profile(acc, role_id);
     require(prof.cera == 9670u && prof.mileage == 1009u, "cera deducted & mileage earned");
 
-    // 2b. Buy Neo Premium Contract Plus 30d (3500032 = 1560 CERA) and verify privilege stays 1
+    // 2b. Buy Neo Premium Contract Plus 30d (3500032 = 1560 CERA): activates directly, never enters bag
     cap.clear();
     send_cmd(64, build_cmd64_std(0, {{3500032u, 1u}}));
     require(cap.find_last(64, 1) && pkt_plain(seed, *cap.find_last(64, 1))[0] == 1, "buy neo premium contract ok");
     require(cap.find_last(53, 0) && get32(pkt_plain(seed, *cap.find_last(53, 0)), 5) == 1u, "post-buy privilege stays 1");
     require(store.load_character_profile(acc, role_id).cera == 8110u, "contract 1560 cera deducted");
+    require(store.load_character_profile(acc, role_id).fatigue_max == 273u, "neo premium plus raises fatigue_max to 273");
     {
         bool found_contract = false;
         for (const auto& it : store.native_inventory(acc, role_id)) {
             if (it.template_id == 590714300u) found_contract = true;
         }
-        require(found_contract, "contract item delivered to inventory");
+        require(!found_contract, "contract item activates directly and does NOT enter inventory");
+        const auto* n66_raw = cap.find_last(66, 0);
+        require(n66_raw != nullptr, "noti66 subtype 2 emitted for contract");
+        const auto n66 = pkt_plain(seed, *n66_raw);
+        require(n66.size() >= 11u && get16(n66, 0) == 2u && n66[2] == 118u, "noti66 subtype 2 contract_type=118");
+        std::uint64_t rem = 0;
+        for (unsigned i = 0; i < 8; ++i) rem |= static_cast<std::uint64_t>(n66[3 + i]) << (8 * i);
+        require(rem >= 2591990ull && rem <= 2592000ull, "noti66 remaining_seconds ~30d");
+        const auto now_s = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto active_ctrs = store.load_active_contracts(acc, now_s);
+        require(active_ctrs.size() == 1 && active_ctrs[0].contract_type == 118u &&
+                active_ctrs[0].expire_unix - now_s >= 2591990, "contract persisted in sqlite");
+    }
+    // 2c. Legacy contract item already in bag activated via CMD 507 extends duration & consumes item
+    {
+        const auto legacy_ctr = store.add_inventory_item(acc, role_id, 590714300u, 1u, 0u);
+        cap.clear();
+        Bytes p507;
+        put16(p507, static_cast<std::uint16_t>(legacy_ctr.slot));
+        p507.push_back(0); p507.push_back(0);
+        send_cmd(507, p507);
+        require(cap.find_last(507, 1) && pkt_plain(seed, *cap.find_last(507, 1))[0] == 1, "cmd507 contract ok");
+        const auto inv_after = store.native_inventory(acc, role_id);
+        require(!std::any_of(inv_after.begin(), inv_after.end(),
+                 [&](const auto& it) { return it.slot == legacy_ctr.slot && it.template_id == 590714300u; }),
+                "cmd507 consumed legacy contract item");
+        const auto now_s = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto active_ctrs = store.load_active_contracts(acc, now_s);
+        require(active_ctrs.size() == 1 && active_ctrs[0].expire_unix - now_s >= 5183990, "cmd507 stacked contract to ~60d");
+    }
+    // 2d. Booster box containing a contract activates directly on CMD 160
+    {
+        const auto box_ctr = store.add_inventory_item(acc, role_id, 590714885u, 1u, 0u);
+        cap.clear();
+        Bytes p160;
+        put16(p160, static_cast<std::uint16_t>(box_ctr.slot));
+        put32(p160, 590714885u);
+        p160.push_back(1); p160.push_back(0); p160.push_back(0); p160.push_back(0);
+        send_cmd(160, p160);
+        require(cap.find_last(160, 1) && pkt_plain(seed, *cap.find_last(160, 1))[0] == 1, "cmd160 contract box ok");
+        const auto inv_after = store.native_inventory(acc, role_id);
+        require(!std::any_of(inv_after.begin(), inv_after.end(),
+                 [](const auto& it) { return it.template_id == 590714300u; }),
+                "contract from box activates directly instead of entering bag");
+        const auto now_s = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto active_ctrs = store.load_active_contracts(acc, now_s);
+        require(active_ctrs.size() == 1 && active_ctrs[0].expire_unix - now_s >= 7775990, "cmd160 box stacked contract to ~90d");
     }
 
     // 3. Open bought booster box (CMD 160) -> grants 3x item 1000
@@ -445,6 +508,19 @@ void test_session_end_to_end() {
             require(cap2.find_last(5, 1) && pkt_plain(seed2, *cap2.find_last(5, 1))[0] == 1 &&
                     get16(pkt_plain(seed2, *cap2.find_last(5, 1)), 1) == 23u, "24th character created at slot 23");
             require(store.roles(acc).size() == 24u, "24 characters persisted");
+        }
+        // Verify re-login ACK 4 +17 carries persisted Neo Premium Plus contract
+        {
+            cap2.clear();
+            Bytes p4; put32(p4, 0u);
+            require(s2.receive(make_req(seed2, 4, seq2++, p4)), "s2 select char for ack4 contracts");
+            const auto* a4_raw = cap2.find_last(4, 1);
+            require(a4_raw != nullptr, "s2 ack4 emitted");
+            const auto a4 = pkt_plain(seed2, *a4_raw);
+            require(a4.size() >= 249u && a4[17] == 1u && a4[18] == 118u, "s2 ack4 +17 has contract_type=118");
+            std::uint64_t rem = 0;
+            for (unsigned i = 0; i < 8; ++i) rem |= static_cast<std::uint64_t>(a4[19 + i]) << (8 * i);
+            require(rem >= 7775980ull, "s2 ack4 contract remaining ~90d");
         }
         s2.close();
     }

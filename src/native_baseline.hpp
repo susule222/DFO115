@@ -35,6 +35,59 @@ inline native_stats::Stats slayer_unadvanced_stats(unsigned level){
     s.recovery_jump[0]=static_cast<std::int16_t>(std::min(30000,static_cast<int>(s.recovery_jump[0])+15*n));
     return s;
 }
+inline native_stats::Stats character_stats_for_job(std::uint8_t job,std::uint8_t grow_type,unsigned level){
+    if(level<1||level>115)throw std::runtime_error("unsupported growth level");
+    auto s=slayer_unadvanced_stats(level);
+    if(job==0&&grow_type==0)return s;
+    struct JobMult { std::uint16_t hp,mp,str,vit,intl,spr; };
+    // Archetype multipliers (per-cent, 100 = baseline Male Slayer) for all 18 base jobs (0..17):
+    // 0:MSlayer, 1:FFighter, 2:MGunner, 3:FMage, 4:MPriest, 5:FGunner, 6:Thief, 7:MMage,
+    // 8:MFighter, 9:FSlayer, 10:Creator, 11:DarkKnight, 12:Knight, 13:Lancer, 14:FPriest,
+    // 15:Agent, 16:Archer, 17:Extra.
+    constexpr std::array<JobMult,18> kExactMults{{
+        {100,100,100,100,100,100}, // 0: MSlayer
+        {102, 98,104,102, 96, 96}, // 1: FFighter
+        { 95,110,100, 95,104,102}, // 2: MGunner
+        { 88,128, 84, 88,118,116}, // 3: FMage
+        {106,118, 94,108,106,118}, // 4: MPriest
+        { 94,112,100, 94,106,104}, // 5: FGunner
+        { 92,108,104, 92,102, 96}, // 6: Thief
+        { 88,128, 84, 88,118,116}, // 7: MMage
+        {106, 96,106,106, 94, 94}, // 8: MFighter
+        { 98,104,102, 98,100, 98}, // 9: FSlayer
+        { 92,126, 88, 92,118,114}, // 10: Creator
+        {102,102,104,102,102, 98}, // 11: Dark Knight
+        {108,102,104,108, 98,100}, // 12: Knight
+        {102,104,104,102, 98, 96}, // 13: Demonic Lancer
+        {106,120, 92,108,108,120}, // 14: FPriest
+        { 98,106,104, 98,100, 98}, // 15: Agent
+        { 92,116, 98, 92,112,106}, // 16: Archer
+        {100,104,102,100,102,100}  // 17: Extra
+    }};
+    const auto& jm = kExactMults[job < kExactMults.size() ? job : 0u];
+    const unsigned adv = grow_type & 0x0fu;
+    const unsigned awak = grow_type >> 4u;
+    unsigned grow_pct = 100u;
+    if (adv > 0u) grow_pct += 5u;
+    if (awak == 1u) grow_pct += 10u;
+    else if (awak == 2u) grow_pct += 16u;
+    else if (awak >= 3u) grow_pct += 24u;
+    auto scale_u32 = [](std::uint32_t v, unsigned m, unsigned g) -> std::uint32_t {
+        const std::uint64_t r = (static_cast<std::uint64_t>(v) * m / 100ULL) * g / 100ULL;
+        return static_cast<std::uint32_t>(std::min<std::uint64_t>(r, 0xffffffffULL));
+    };
+    auto scale_u16 = [](std::uint16_t v, unsigned m, unsigned g) -> std::uint16_t {
+        const std::uint64_t r = (static_cast<std::uint64_t>(v) * m / 100ULL) * g / 100ULL;
+        return static_cast<std::uint16_t>(std::min<std::uint64_t>(r, 65535ULL));
+    };
+    s.hp = scale_u32(s.hp, jm.hp, grow_pct);
+    s.mp = scale_u32(s.mp, jm.mp, grow_pct);
+    s.core[0] = scale_u16(s.core[0], jm.str, grow_pct);
+    s.core[1] = scale_u16(s.core[1], jm.vit, grow_pct);
+    s.core[2] = scale_u16(s.core[2], jm.intl, grow_pct);
+    s.core[3] = scale_u16(s.core[3], jm.spr, grow_pct);
+    return s;
+}
 inline std::vector<native_skills::Skill> slayer_level1_skills(){
     constexpr std::array<std::int32_t,24> cells{179,7,1,174,1,1,169,1,1,46,1,1,190,1,1,5,1,1,511,1,1,452,1,1};
     return native_skills::initial_skill_rows(cells);

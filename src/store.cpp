@@ -1,5 +1,6 @@
 #include "store.hpp"
 #include "native_options_save.hpp"
+#include "native_progression.hpp"
 #include "native_replay_profile.hpp"
 #include "native_skill_catalog.hpp"
 #include "room_events.hpp"
@@ -1068,6 +1069,12 @@ void Store::enable_native_state() {
         "CREATE TABLE IF NOT EXISTS native_account_char_slots("
         "account_id INTEGER PRIMARY KEY,"
         "slot_limit INTEGER NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS native_account_contracts("
+        "account INTEGER NOT NULL,"
+        "contract_type INTEGER NOT NULL,"
+        "expire_unix INTEGER NOT NULL,"
+        "updated_utc_ms INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(account,contract_type));"
     );
     tx.commit();
 }
@@ -2769,11 +2776,20 @@ Store::CharacterProfile Store::load_character_profile(std::int64_t account, std:
     }
     const auto fame_val = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(5)));
     const auto max_fame_val = std::max(fame_val, static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(12))));
+    const auto lv_val = static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(2), 1, 115));
+    auto exp_val = static_cast<std::uint64_t>(std::max<std::int64_t>(0, q.number(3)));
+    if (lv_val >= dfo115::native_progression::max_level_115) {
+        exp_val = dfo115::native_progression::max_exp_115;
+    } else {
+        const auto min_e = dfo115::native_progression::min_exp_for_level_115(lv_val);
+        if (exp_val < min_e) exp_val = min_e;
+        if (exp_val > dfo115::native_progression::max_exp_115) exp_val = dfo115::native_progression::max_exp_115;
+    }
     return {
         static_cast<std::uint8_t>(q.number(0)),
         static_cast<std::uint8_t>(q.number(1)),
-        static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(2), 1, 115)),
-        static_cast<std::uint64_t>(std::max<std::int64_t>(0, q.number(3))),
+        lv_val,
+        exp_val,
         static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(4))),
         static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(9))),
         fame_val,
@@ -2841,6 +2857,20 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
             prev_level = static_cast<std::uint8_t>(std::clamp<std::int64_t>(prev_q.number(2), 1, 115));
         }
     }
+    std::uint64_t eff_exp = p.exp;
+    if (lv >= dfo115::native_progression::max_level_115) {
+        eff_exp = dfo115::native_progression::max_exp_115;
+    } else if (had_prev && lv < prev_level) {
+        eff_exp = dfo115::native_progression::clamp_exp_for_level_115(lv, p.exp);
+    } else {
+        if (eff_exp > dfo115::native_progression::max_exp_115) eff_exp = dfo115::native_progression::max_exp_115;
+        const auto min_e = dfo115::native_progression::min_exp_for_level_115(lv);
+        if (eff_exp < min_e) eff_exp = min_e;
+        if (had_prev && lv > prev_level) {
+            const auto max_e = dfo115::native_progression::max_exp_for_level_115(lv);
+            if (eff_exp > max_e) eff_exp = max_e;
+        }
+    }
     Statement q(db_, "INSERT INTO native_character_profile(role,job,grow_type,level,exp,gold,cera,fame,fatigue_used,fatigue_max,active_skill_tree,fatigue_reset_day,mileage,max_fame,fame_bonus,fame_base_calc) "
                      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(role) DO UPDATE SET "
                      "job=excluded.job,grow_type=excluded.grow_type,level=excluded.level,exp=excluded.exp,"
@@ -2851,7 +2881,7 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
     q.number(2, p.job);
     q.number(3, p.grow_type);
     q.number(4, lv);
-    q.number(5, static_cast<std::int64_t>(p.exp));
+    q.number(5, static_cast<std::int64_t>(eff_exp));
     q.number(6, p.gold);
     q.number(7, p.cera);
     q.number(8, p.fame);
@@ -2901,53 +2931,81 @@ Store::CharacterProfile Store::save_character_profile(std::int64_t account, std:
                 fresh.revision = next_rev;
                 write_skill_bank_locked(db_, role, bank, fresh);
             }
-        } else if (grow_changed || (!had_prev && (next_sp_prof != Store::SkillProfile{0, 0, 0}))) {
-            const auto grants = cat::initial_skills(next_sp_prof.job, next_sp_prof.adv);
-            for (unsigned bank = 0; bank < 2; ++bank) {
-                auto tree = load_or_init_skill_bank_locked(db_, role, bank, next_sp_prof, lv);
-                bool modified = false;
-                for (const auto& [sid, rank] : grants) {
-                    auto it = std::find_if(tree.skills.begin(), tree.skills.end(),
-                                           [&](const SkillRow& r) { return r.id == sid; });
-                    if (it == tree.skills.end()) {
-                        tree.skills.push_back({sid, rank, 65535, {}});
-                        modified = true;
-                    } else if (it->rank < rank) {
-                        it->rank = rank;
-                        modified = true;
+        } else {
+            if (had_prev && lv > prev_level) {
+                std::uint32_t gain = 0;
+                for (unsigned lvl = static_cast<unsigned>(prev_level) + 1; lvl <= lv; ++lvl)
+                    gain += cat::sp_for_level(lvl);
+                if (gain > 0) {
+                    for (unsigned bank = 0; bank < 2; ++bank) {
+                        Statement rq(db_, "SELECT sp,revision FROM native_skill_trees WHERE role=? AND bank=?");
+                        rq.number(1, role); rq.number(2, bank);
+                        if (rq.next()) {
+                            const auto next_sp = static_cast<std::uint32_t>(rq.number(0)) + gain;
+                            const auto next_rev = next_revision(rq.number(1));
+                            Statement upd(db_, "UPDATE native_skill_trees SET sp=?,revision=? WHERE role=? AND bank=?");
+                            upd.number(1, static_cast<std::uint16_t>(next_sp > 65535u ? 65535u : next_sp));
+                            upd.number(2, next_rev);
+                            upd.number(3, role); upd.number(4, bank);
+                            upd.write();
+                        }
                     }
                 }
-                if (modified) {
-                    std::sort(tree.skills.begin(), tree.skills.end(),
-                              [](const SkillRow& a, const SkillRow& b) { return a.id < b.id; });
-                    tree.revision = next_revision(tree.revision);
-                    write_skill_bank_locked(db_, role, bank, tree);
-                }
-            }
-        } else if (had_prev && lv > prev_level) {
-            std::uint32_t gain = 0;
-            for (unsigned lvl = static_cast<unsigned>(prev_level) + 1; lvl <= lv; ++lvl)
-                gain += cat::sp_for_level(lvl);
-            if (gain > 0) {
+            } else if (had_prev && lv < prev_level) {
+                const auto total_earned = static_cast<std::uint32_t>(cat::cumulative_sp(lv));
                 for (unsigned bank = 0; bank < 2; ++bank) {
-                    Statement rq(db_, "SELECT sp,revision FROM native_skill_trees WHERE role=? AND bank=?");
-                    rq.number(1, role); rq.number(2, bank);
-                    if (rq.next()) {
-                        const auto next_sp = static_cast<std::uint32_t>(rq.number(0)) + gain;
-                        const auto next_rev = next_revision(rq.number(1));
+                    auto tree = load_or_init_skill_bank_locked(db_, role, bank, next_sp_prof, lv);
+                    const auto spent = compute_spent_sp(next_sp_prof, tree.skills);
+                    const auto target_sp = total_earned > spent ? (total_earned - spent) : 0u;
+                    const auto clamped_sp = static_cast<std::uint16_t>(target_sp > 65535u ? 65535u : target_sp);
+                    if (tree.sp > clamped_sp) {
+                        tree.sp = clamped_sp;
+                        tree.revision = next_revision(tree.revision);
                         Statement upd(db_, "UPDATE native_skill_trees SET sp=?,revision=? WHERE role=? AND bank=?");
-                        upd.number(1, static_cast<std::uint16_t>(next_sp > 65535u ? 65535u : next_sp));
-                        upd.number(2, next_rev);
+                        upd.number(1, tree.sp);
+                        upd.number(2, tree.revision);
                         upd.number(3, role); upd.number(4, bank);
                         upd.write();
                     }
                 }
             }
+            if (grow_changed || (!had_prev && (next_sp_prof != Store::SkillProfile{0, 0, 0}))) {
+                const auto grants = cat::initial_skills(next_sp_prof.job, next_sp_prof.adv);
+                for (unsigned bank = 0; bank < 2; ++bank) {
+                    auto tree = load_or_init_skill_bank_locked(db_, role, bank, next_sp_prof, lv);
+                    bool modified = false;
+                    for (const auto& [sid, rank] : grants) {
+                        auto it = std::find_if(tree.skills.begin(), tree.skills.end(),
+                                               [&](const SkillRow& r) { return r.id == sid; });
+                        if (it == tree.skills.end()) {
+                            tree.skills.push_back({sid, rank, 65535, {}});
+                            modified = true;
+                        } else if (it->rank < rank) {
+                            it->rank = rank;
+                            modified = true;
+                        }
+                    }
+                    if (modified) {
+                        std::sort(tree.skills.begin(), tree.skills.end(),
+                                  [](const SkillRow& a, const SkillRow& b) { return a.id < b.id; });
+                        tree.revision = next_revision(tree.revision);
+                        write_skill_bank_locked(db_, role, bank, tree);
+                    }
+                }
+            }
         }
+    }
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_guild_members'")) {
+        Statement gupd(db_, "UPDATE native_guild_members SET level=?,job=? WHERE character_id=?");
+        gupd.number(1, lv);
+        gupd.number(2, p.job);
+        gupd.number(3, role);
+        gupd.write();
     }
     tx.commit();
     auto out = p;
     out.level = lv;
+    out.exp = eff_exp;
     return out;
 }
 
@@ -3957,9 +4015,18 @@ Store::GuildRecord Store::create_guild(std::int64_t account, std::int64_t role, 
     ins.str(1, name); ins.str(2, notice); ins.number(3, role); ins.str(4, r->name);
     ins.write(true);
     const auto gid = static_cast<std::uint32_t>(sqlite3_last_insert_rowid(db_));
+    std::int64_t mem_job = 0, mem_level = r->level;
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_character_profile'")) {
+        Statement pq(db_, "SELECT job,level FROM native_character_profile WHERE role=?");
+        pq.number(1, role);
+        if (pq.next()) {
+            mem_job = std::max<std::int64_t>(0, pq.number(0));
+            mem_level = std::clamp<std::int64_t>(pq.number(1), 1, 115);
+        }
+    }
     Statement mem(db_, "INSERT INTO native_guild_members(guild_id,account_id,character_id,char_name,job,level,grade) VALUES(?,?,?,?,?,?,0)");
     mem.number(1, gid); mem.number(2, account); mem.number(3, role); mem.str(4, r->name);
-    mem.number(5, 0); mem.number(6, r->level); mem.write();
+    mem.number(5, mem_job); mem.number(6, mem_level); mem.write();
     Statement sel(db_, "SELECT id,name,level,sub_level,exp,exp_max,fund,mileage,mark,notice,promote_msg,master_char_id,master_name,join_mode FROM native_guilds WHERE id=?");
     sel.number(1, gid);
     if (!sel.next()) throw std::runtime_error("guild insert readback failed");
@@ -3973,9 +4040,18 @@ void Store::join_guild(std::int64_t account, std::int64_t role, std::uint32_t gu
     Transaction tx(db_);
     const auto r = get_role(db_, account, role);
     if (!r) throw std::runtime_error("role ownership mismatch");
+    std::int64_t mem_job = 0, mem_level = r->level;
+    if (one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_character_profile'")) {
+        Statement pq(db_, "SELECT job,level FROM native_character_profile WHERE role=?");
+        pq.number(1, role);
+        if (pq.next()) {
+            mem_job = std::max<std::int64_t>(0, pq.number(0));
+            mem_level = std::clamp<std::int64_t>(pq.number(1), 1, 115);
+        }
+    }
     Statement mem(db_, "INSERT INTO native_guild_members(guild_id,account_id,character_id,char_name,job,level,grade) VALUES(?,?,?,?,?,?,2)");
     mem.number(1, guild_id); mem.number(2, account); mem.number(3, role); mem.str(4, r->name);
-    mem.number(5, 0); mem.number(6, r->level); mem.write(true);
+    mem.number(5, mem_job); mem.number(6, mem_level); mem.write(true);
     tx.commit();
 }
 
@@ -4947,6 +5023,66 @@ std::optional<std::uint16_t> Store::expand_account_char_slot_limit(
     qw.write();
     tx.commit();
     return next;
+}
+
+std::vector<Store::AccountContract> Store::load_active_contracts(std::int64_t account, std::int64_t now_unix) {
+    const std::scoped_lock lock(mu_);
+    std::vector<AccountContract> out;
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_account_contracts'")) {
+        return out;
+    }
+    Statement q(db_,
+        "SELECT contract_type, expire_unix FROM native_account_contracts "
+        "WHERE account=? AND expire_unix>? ORDER BY contract_type ASC");
+    q.number(1, account);
+    q.number(2, now_unix);
+    while (q.next()) {
+        const auto ct = q.number(0);
+        const auto exp = q.number(1);
+        if (ct > 0 && ct <= 255 && exp > now_unix) {
+            out.push_back({static_cast<std::uint8_t>(ct), exp});
+        }
+    }
+    return out;
+}
+
+std::int64_t Store::extend_account_contract(std::int64_t account, std::uint8_t contract_type,
+                                            std::int64_t add_seconds, std::int64_t now_unix) {
+    if (contract_type == 0 || add_seconds <= 0) {
+        throw std::runtime_error("invalid contract extension parameters");
+    }
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    exec(db_,
+        "CREATE TABLE IF NOT EXISTS native_account_contracts("
+        "account INTEGER NOT NULL,"
+        "contract_type INTEGER NOT NULL,"
+        "expire_unix INTEGER NOT NULL,"
+        "updated_utc_ms INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(account,contract_type));");
+    std::int64_t existing = 0;
+    {
+        Statement qr(db_,
+            "SELECT expire_unix FROM native_account_contracts WHERE account=? AND contract_type=?");
+        qr.number(1, account);
+        qr.number(2, contract_type);
+        if (qr.next()) existing = qr.number(0);
+    }
+    const std::int64_t base = std::max(existing, now_unix);
+    constexpr std::int64_t kMaxExpire = 0x7fffffffffffffffLL;
+    const std::int64_t next_expire = (base > kMaxExpire - add_seconds) ? kMaxExpire : (base + add_seconds);
+    Statement qw(db_,
+        "INSERT INTO native_account_contracts(account,contract_type,expire_unix,updated_utc_ms) "
+        "VALUES(?,?,?,?) "
+        "ON CONFLICT(account,contract_type) DO UPDATE SET "
+        "expire_unix=excluded.expire_unix,updated_utc_ms=excluded.updated_utc_ms");
+    qw.number(1, account);
+    qw.number(2, contract_type);
+    qw.number(3, next_expire);
+    qw.number(4, now_unix * 1000LL);
+    qw.write();
+    tx.commit();
+    return next_expire;
 }
 
 }

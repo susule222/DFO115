@@ -511,6 +511,15 @@ public:
         std::int64_t account, std::uint16_t delta,
         std::uint16_t base_limit = 23u, std::uint16_t max_limit = 100u);
 
+    // Account-level active contracts / premium services (ACK 4 +17 & NOTI 66 subtype 2).
+    struct AccountContract {
+        std::uint8_t contract_type{};
+        std::int64_t expire_unix{};
+    };
+    std::vector<AccountContract> load_active_contracts(std::int64_t account, std::int64_t now_unix);
+    std::int64_t extend_account_contract(std::int64_t account, std::uint8_t contract_type,
+                                         std::int64_t add_seconds, std::int64_t now_unix);
+
     // Generalized inventory / equipment helpers (preserving legacy coat10400/move APIs above)
     struct InventoryGrantPolicy {
         std::uint16_t slot_min{65};

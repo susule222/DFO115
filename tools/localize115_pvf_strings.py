@@ -31,6 +31,13 @@ from typing import Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import localize115_dstr as dstr_mod
 from cera_shop_zh_catalog import CERA_EXACT_VALUES, translate_cera_dynamic
+from item_families_zh import ITEM_EXACT_VALUES, build_skill_en2zh, translate_item_family
+from beads_refund_boxes_zh import (
+    BEAD_BOX_EXACT_VALUES,
+    translate_bead,
+    translate_box_and_clone,
+    translate_refund_pot,
+)
 
 WORK = Path(r"C:\Users\Li_P\.gemini\antigravity\brain\4559503f-450a-47a2-b180-6374ecd5dafa\scratch\pvf_sync")
 US_DIR = WORK / "us"
@@ -486,7 +493,6 @@ CURATED_EXACT_VALUES: Dict[str, str] = {
 REGEX_RULES: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"^Sunkeeper Lass \[Lv\. (\d+)\]$"), r"守日少女拉斯 [Lv. \1]"),
     (re.compile(r"^Fateweaving Goddess \[Lv\. (\d+)\]$"), r"命运织造女神 [Lv. \1]"),
-    (re.compile(r"^Refund Pot: (.+)$"), r"退换礼罐：\1"),
     (re.compile(r"^Contains (\d+) Reinforcement Protection Tickets?\.$"), r"开启后，可获得 \1 张装备强化保护券。"),
     (re.compile(r"^Contains (\d+) Kaleido Box(?:es)?\.$"), r"开启后，可获得 \1 个装备品级调整箱。"),
     (re.compile(r"^Generates (\d+)-(\d+) Kaleido Boxes\.$"), r"开启后，随机获得 \1~\2 个装备品级调整箱。"),
@@ -640,12 +646,30 @@ def translate_xui_files() -> Tuple[int, int]:
 def main() -> None:
     for _ck, _cv in CERA_EXACT_VALUES.items():
         CURATED_EXACT_VALUES.setdefault(_ck, _cv)
+    for _ik, _iv in ITEM_EXACT_VALUES.items():
+        CURATED_EXACT_VALUES.setdefault(_ik, _iv)
+    for _bk, _bv in BEAD_BOX_EXACT_VALUES.items():
+        CURATED_EXACT_VALUES.setdefault(_bk, _bv)
     dstr_cn = load_dstr_cn()
-    stats = {"tables": [], "total_l1": 0, "total_l2": 0, "total_l2_5": 0, "total_l3": 0, "total_l4_dstr": 0, "total_regex": 0, "total_changed": 0}
+    stats = {"tables": [], "total_l1": 0, "total_l2": 0, "total_l2_5": 0, "total_l2_6": 0, "total_l3": 0, "total_l4_dstr": 0, "total_regex": 0, "total_changed": 0}
     screenshot_hits: List[dict] = []
 
     us_str_dir = US_DIR / "string"
     cn_str_dir = CN_DIR / "string"
+
+    # Build global cross-table CN Korean bridge once
+    global_kor_norm: Dict[str, str] = {}
+    for _cf in sorted(cn_str_dir.glob("*.chn.str")):
+        _bn = _cf.name[:-len(".chn.str")]
+        _ge, _gn = build_kor_bridge_for_table(cn_str_dir / f"{_bn}.kor.str", cn_str_dir / f"{_bn}.translate.str", _cf)
+        for _kn, _cv in _gn.items():
+            global_kor_norm.setdefault(_kn, _cv)
+
+    # Pre-build skill EN->ZH dictionary for Platinum Emblems
+    _us_st_raw = parse_kv(read_u16_str(us_str_dir / "stackable.uv.str")[0]) if (us_str_dir / "stackable.uv.str").exists() else {}
+    _pat_st_prev = parse_kv(read_u16_str(PATCHED_DIR / "string" / "stackable.uv.str")[0]) if (PATCHED_DIR / "string" / "stackable.uv.str").exists() else {}
+    skill_en2zh = build_skill_en2zh(us_str_dir, cn_str_dir, _us_st_raw, _pat_st_prev)
+    print(f"Loaded global_kor_norm={len(global_kor_norm)}, skill_en2zh={len(skill_en2zh)}, ITEM_EXACT_VALUES={len(ITEM_EXACT_VALUES)}")
 
     for up in sorted(us_str_dir.glob("*.uv.str")):
         rel = f"string/{up.name}"
@@ -665,7 +689,7 @@ def main() -> None:
         us_tr_kv = parse_kv(read_u16_str(us_tr_path)[0]) if us_tr_path.exists() else {}
         kor_exact, kor_norm = build_kor_bridge_for_table(cn_kor_path, cn_tr_path, cn_chn_path)
 
-        l1 = l2 = l2_5 = l3 = l4 = rx = rem_en = 0
+        l1 = l2 = l2_5 = l2_6 = l3 = l4 = rx = rem_en = 0
         out_records: List[Tuple[str, Optional[str], Optional[str], str, Optional[str]]] = []
         # tuple: (raw_line, key, val, eol, src_tag) -> or resolved (line_idx, new_val, src_tag)
         resolved_names: Dict[str, str] = {}
@@ -772,12 +796,88 @@ def main() -> None:
                             new_val = cand
                             src_tag = "l2"
 
+                # Global cross-table CN Korean bridge fallback
+                if new_val is None:
+                    kr_raw = us_tr_kv.get(key) or us_tr_kv.get("uv_" + key) or us_kor_kv.get(key)
+                    if kr_raw:
+                        kr_n = NORM_RE.sub("", kr_raw.strip())
+                        if kr_n and kr_n in global_kor_norm:
+                            cand = global_kor_norm[kr_n]
+                            if safe_cn_value(cand, val):
+                                new_val = cand
+                                src_tag = "l2"
+
             if new_val is not None and new_val != val:
                 if key.startswith("name_") and CJK_RE.search(new_val):
                     resolved_names[key[5:]] = new_val.strip()
                 out_records.append((raw_line, key, new_val, eol, src_tag))
             else:
                 out_records.append((raw_line, key, val, eol, None))
+
+        # Pass 1.5: Tier L2.6 — exact intra-table EN -> ZH propagation
+        en_to_zh_counts: Dict[str, Counter] = {}
+        for raw_line, key, val, eol, src_tag in out_records:
+            if src_tag is None or key is None or val is None or not CJK_RE.search(val):
+                continue
+            orig_body = raw_line.rstrip("\r\n")
+            if ">" not in orig_body:
+                continue
+            orig_val = orig_body.split(">", 1)[1].strip()
+            if len(orig_val) >= 3 and orig_val not in SKIP_EXACT and not CJK_RE.search(orig_val) and ALPHA_RE.search(orig_val):
+                en_to_zh_counts.setdefault(orig_val, Counter())[val] += 1
+        en_to_zh_table = {k: cnt.most_common(1)[0][0] for k, cnt in en_to_zh_counts.items()}
+
+        if en_to_zh_table:
+            for idx_rec, (raw_line, key, val, eol, src_tag) in enumerate(out_records):
+                if src_tag is not None or key is None or val is None:
+                    continue
+                vs = val.strip()
+                if not vs or CJK_RE.search(val) or not ALPHA_RE.search(val) or vs in SKIP_EXACT or vs.startswith(SKIP_PREFIXES):
+                    continue
+                cand = en_to_zh_table.get(vs)
+                if cand and cand != val and safe_cn_value(cand, val) and "\n" not in cand and "\r" not in cand:
+                    if key.startswith("name_") and CJK_RE.search(cand):
+                        resolved_names[key[5:]] = cand.strip()
+                    out_records[idx_rec] = (raw_line, key, cand, eol, "l2_6")
+
+        # Pass 1.6: Refund Pots, Title Beads, Old Boxes/Clone Avatars, and Item Families
+        if base_name in ("stackable", "equipment", "creature"):
+            known_en2zh = dict(CURATED_EXACT_VALUES)
+            for ek, ev in en_to_zh_table.items():
+                known_en2zh.setdefault(ek, ev)
+
+            def _inner_fallback(s: str) -> Optional[str]:
+                return (
+                    translate_bead(s, skill_en2zh)
+                    or translate_box_and_clone(s, known_en2zh)
+                    or translate_item_family(s, skill_en2zh, known_en2zh)
+                    or translate_cera_dynamic(s)
+                )
+
+            for idx_rec, (raw_line, key, val, eol, src_tag) in enumerate(out_records):
+                if src_tag is not None or key is None or val is None:
+                    continue
+                vs = val.strip()
+                if not vs or CJK_RE.search(val) or not ALPHA_RE.search(val) or vs in SKIP_EXACT or vs.startswith(SKIP_PREFIXES):
+                    continue
+                cand = (
+                    translate_refund_pot(vs, known_en2zh, _inner_fallback)
+                    or translate_bead(vs, skill_en2zh)
+                    or translate_box_and_clone(vs, known_en2zh)
+                    or translate_item_family(vs, skill_en2zh, known_en2zh)
+                )
+                if (
+                    cand
+                    and cand != val
+                    and CJK_RE.search(cand)
+                    and fmt_sig(cand) == fmt_sig(val)
+                    and tag_sig(cand) == tag_sig(val)
+                    and "\n" not in cand
+                    and "\r" not in cand
+                ):
+                    if key.startswith("name_") and CJK_RE.search(cand):
+                        resolved_names[key[5:]] = cand.strip()
+                    out_records[idx_rec] = (raw_line, key, cand, eol, "rx")
 
         # Pass 2: Tier L2.5 — numeric-guarded CN exact item name -> explain bridge
         if base_name in ("stackable", "equipment", "creature") and cn_kv:
@@ -818,6 +918,8 @@ def main() -> None:
                     l2 += 1
                 elif src_tag == "l2_5":
                     l2_5 += 1
+                elif src_tag == "l2_6":
+                    l2_6 += 1
                 elif src_tag == "l3":
                     l3 += 1
                 elif src_tag == "l4":
@@ -835,7 +937,7 @@ def main() -> None:
                         rem_en += 1
                 out_lines.append(raw_line)
 
-        changed = l1 + l2 + l2_5 + l3 + l4 + rx
+        changed = l1 + l2 + l2_5 + l2_6 + l3 + l4 + rx
         if changed > 0:
             new_txt = "".join(out_lines)
             assert len(out_lines) == len(lines), f"line count changed in {rel}"
@@ -846,12 +948,13 @@ def main() -> None:
             stats["total_l1"] += l1
             stats["total_l2"] += l2
             stats["total_l2_5"] += l2_5
+            stats["total_l2_6"] += l2_6
             stats["total_l3"] += l3
             stats["total_l4_dstr"] += l4
             stats["total_regex"] += rx
             stats["total_changed"] += changed
-            stats["tables"].append({"table": rel, "l1": l1, "l2": l2, "l2_5": l2_5, "l3": l3, "l4": l4, "rx": rx, "changed": changed, "rem_en": rem_en})
-            print(f"  {rel:38s} +L1={l1:5d} +L2={l2:5d} +L2.5={l2_5:4d} +L3={l3:3d} +L4={l4:4d} +RX={rx:3d} | total={changed:6d} | rem_en={rem_en:6d}")
+            stats["tables"].append({"table": rel, "l1": l1, "l2": l2, "l2_5": l2_5, "l2_6": l2_6, "l3": l3, "l4": l4, "rx": rx, "changed": changed, "rem_en": rem_en})
+            print(f"  {rel:38s} +L1={l1:5d} +L2={l2:5d} +L2.5={l2_5:4d} +L2.6={l2_6:5d} +L3={l3:4d} +L4={l4:4d} +RX={rx:4d} | total={changed:6d} | rem_en={rem_en:6d}")
 
     print("\nTranslating ui/**/*.xui via exact 115CN same-path/ID matches...")
     xui_files, xui_attrs = translate_xui_files()
@@ -862,7 +965,7 @@ def main() -> None:
     stats["screenshot_samples"] = screenshot_hits
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\nSUMMARY: total_changed={stats['total_changed']} (L1={stats['total_l1']} L2={stats['total_l2']} L2.5={stats['total_l2_5']} L3={stats['total_l3']} L4={stats['total_l4_dstr']} RX={stats['total_regex']}) + XUI {xui_files} files ({xui_attrs} attrs)")
+    print(f"\nSUMMARY: total_changed={stats['total_changed']} (L1={stats['total_l1']} L2={stats['total_l2']} L2.5={stats['total_l2_5']} L2.6={stats['total_l2_6']} L3={stats['total_l3']} L4={stats['total_l4_dstr']} RX={stats['total_regex']}) + XUI {xui_files} files ({xui_attrs} attrs)")
 
 
 if __name__ == "__main__":

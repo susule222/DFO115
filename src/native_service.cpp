@@ -367,9 +367,10 @@ int wmain(int argc,wchar_t** argv){
    const bool cash_ok=scatalog->load_cashshop(resolve_native(L"cashshop_115us.tsv"));
    const bool npc_ok=scatalog->load_npcshops(resolve_native(L"npcshops_115us.tsv"));
    const bool bst_ok=scatalog->load_boosters(resolve_native(L"boosters_115us.tsv"));
-   if(cash_ok||npc_ok||bst_ok){
+   const bool ctr_ok=scatalog->load_contracts(resolve_native(L"contracts_115us.tsv"));
+   if(cash_ok||npc_ok||bst_ok||ctr_ok){
     scenario.shop_catalog=scatalog;
-    std::cout<<"[NATIVE] {\"event\":\"shop_catalog_loaded\",\"cash\":"<<scatalog->cash_count()<<",\"npc\":"<<scatalog->npc_count()<<",\"boosters\":"<<scatalog->booster_count()<<"}"<<std::endl;
+    std::cout<<"[NATIVE] {\"event\":\"shop_catalog_loaded\",\"cash\":"<<scatalog->cash_count()<<",\"npc\":"<<scatalog->npc_count()<<",\"boosters\":"<<scatalog->booster_count()<<",\"contracts\":"<<scatalog->contract_count()<<"}"<<std::endl;
    }else{
     std::cout<<"[NATIVE] {\"event\":\"shop_catalog_missing\"}"<<std::endl;
    }

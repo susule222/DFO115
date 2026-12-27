@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <string_view>
 
 namespace dfo115::native_progression {
 // 2.38.8.22 character/exptable.tbl SHA256 187E2CAFC814ED718996A5B5DC07115BE508BB6070C0B41CF65A54E330FB194F
@@ -59,12 +60,121 @@ static_assert([]{
     }
     return true;
 }());
+inline constexpr std::uint8_t max_level_115 = 115u;
+inline constexpr std::uint64_t max_exp_115 = full_thresholds_115.back();
+
 inline constexpr std::uint8_t level_for_exp_115(std::uint64_t total_exp) noexcept {
     std::size_t lv = 1;
-    while (lv < 115 && (lv - 1) < full_thresholds_115.size() && total_exp >= full_thresholds_115[lv - 1]) {
+    while (lv < max_level_115 && (lv - 1) < full_thresholds_115.size() && total_exp >= full_thresholds_115[lv - 1]) {
         ++lv;
     }
     return static_cast<std::uint8_t>(lv);
+}
+inline constexpr std::uint64_t min_exp_for_level_115(std::uint8_t level) noexcept {
+    if (level <= 1u) return 0ULL;
+    if (level >= max_level_115) return max_exp_115;
+    return full_thresholds_115[static_cast<std::size_t>(level) - 2u];
+}
+inline constexpr std::uint64_t max_exp_for_level_115(std::uint8_t level) noexcept {
+    if (level >= max_level_115) return max_exp_115;
+    const std::size_t idx = level <= 1u ? 0u : static_cast<std::size_t>(level) - 1u;
+    return full_thresholds_115[idx] - 1ULL;
+}
+inline constexpr std::uint64_t level_span_exp_115(std::uint8_t level) noexcept {
+    if (level <= 1u) return full_thresholds_115[0];
+    const std::size_t lv = level >= max_level_115 ? 114u : static_cast<std::size_t>(level);
+    return full_thresholds_115[lv - 1u] - full_thresholds_115[lv - 2u];
+}
+inline constexpr std::uint64_t clamp_exp_for_level_115(std::uint8_t level, std::uint64_t exp) noexcept {
+    const std::uint8_t lv = level < 1u ? std::uint8_t{1} : (level > max_level_115 ? max_level_115 : level);
+    if (lv >= max_level_115) return max_exp_115;
+    const std::uint64_t lo = min_exp_for_level_115(lv);
+    const std::uint64_t hi = max_exp_for_level_115(lv);
+    return exp < lo ? lo : (exp > hi ? hi : exp);
+}
+inline constexpr std::uint32_t difficulty_exp_pct(std::uint8_t difficulty) noexcept {
+    switch (difficulty) {
+        case 0: return 100u;
+        case 1: return 115u;
+        case 2: return 130u;
+        case 3: return 150u;
+        default: return 175u;
+    }
+}
+inline constexpr std::uint64_t monster_kill_exp_115(std::uint8_t basis_level, std::uint8_t rank,
+                                                    std::uint8_t difficulty, bool is_dynamic = false) noexcept {
+    const std::uint8_t lv = basis_level < 1u ? std::uint8_t{1} : (basis_level >= max_level_115 ? std::uint8_t{114} : basis_level);
+    if (lv == 1u && difficulty == 0u && !is_dynamic) {
+        if (rank == 3u || rank == 8u) return 100ULL;
+        if (rank == 1u || rank == 2u) return 60ULL;
+        return 30ULL;
+    }
+    const std::uint64_t span = level_span_exp_115(lv);
+    const std::uint64_t pm = (lv <= 15u) ? 30ULL : (lv <= 50u ? 6ULL : (lv <= 95u ? 4ULL : 3ULL));
+    const std::uint64_t scaled = (span * pm) / 1000ULL;
+    const std::uint64_t normal = scaled < 30ULL ? 30ULL : scaled;
+    std::uint64_t base = normal;
+    if (is_dynamic) {
+        const std::uint64_t half = normal / 2ULL;
+        base = half < 15ULL ? 15ULL : half;
+    } else if (rank == 3u || rank == 8u) {
+        base = normal * 4ULL;
+    } else if (rank == 1u || rank == 2u) {
+        base = normal * 2ULL;
+    }
+    return (base * difficulty_exp_pct(difficulty)) / 100ULL;
+}
+struct ClearExpBreakdown {
+    std::uint64_t base_exp{};
+    std::uint64_t score_exp{};
+};
+inline constexpr ClearExpBreakdown dungeon_clear_exp_115(std::uint8_t basis_level, std::uint8_t difficulty,
+                                                         std::uint8_t rank_point) noexcept {
+    const std::uint8_t lv = basis_level < 1u ? std::uint8_t{1} : (basis_level >= max_level_115 ? std::uint8_t{114} : basis_level);
+    if (lv == 1u && difficulty == 0u && rank_point == 0u) {
+        return {120ULL, 40ULL};
+    }
+    const std::uint64_t span = level_span_exp_115(lv);
+    const std::uint64_t base_pm = (lv <= 15u) ? 120ULL : (lv <= 50u ? 110ULL : (lv <= 95u ? 90ULL : 70ULL));
+    const std::uint64_t score_pm = (lv <= 15u) ? 40ULL : (lv <= 50u ? 35ULL : (lv <= 95u ? 30ULL : 25ULL));
+    const std::uint64_t diff_pct = difficulty_exp_pct(difficulty);
+    const std::uint64_t raw_base = (span * base_pm) / 1000ULL;
+    const std::uint64_t base_exp = ((raw_base < 120ULL ? 120ULL : raw_base) * diff_pct) / 100ULL;
+    const std::uint64_t raw_score = (span * score_pm) / 1000ULL;
+    const std::uint64_t rank_pct = 100ULL + static_cast<std::uint64_t>(rank_point > 6u ? 6u : rank_point) * 8ULL;
+    const std::uint64_t score_exp = ((((raw_score < 40ULL ? 40ULL : raw_score) * diff_pct) / 100ULL) * rank_pct) / 100ULL;
+    return {base_exp, score_exp};
+}
+inline constexpr std::uint64_t quest_fallback_exp_115(std::uint16_t min_level, std::string_view grade,
+                                                      std::uint8_t repeatable) noexcept {
+    const std::uint8_t lv = min_level < 1u ? std::uint8_t{1}
+        : (min_level >= max_level_115 ? std::uint8_t{114} : static_cast<std::uint8_t>(min_level));
+    const std::uint64_t span = level_span_exp_115(lv);
+    if (repeatable == 1u || repeatable == 2u || grade == "[normaly repeat]" || grade == "[daily]") {
+        const std::uint64_t v = (span * 5ULL) / 100ULL;
+        return v < 50ULL ? 50ULL : v;
+    }
+    if (grade == "[epic]") {
+        const std::uint64_t v = (span * 25ULL) / 100ULL;
+        return v < 250ULL ? 250ULL : v;
+    }
+    if (grade == "[character]" || grade == "[advancement]" || grade == "[awakening]" || grade == "[special]") {
+        const std::uint64_t v = (span * 20ULL) / 100ULL;
+        return v < 200ULL ? 200ULL : v;
+    }
+    const std::uint64_t v = (span * 12ULL) / 100ULL;
+    return v < 120ULL ? 120ULL : v;
+}
+struct ContractExpResult {
+    std::uint64_t total_exp{};
+    std::uint64_t bonus_exp{};
+};
+inline constexpr ContractExpResult apply_contract_exp_bonus(std::uint64_t base_exp, bool has_growth_contract,
+                                                            bool has_neo_basic, bool has_neo_plus) noexcept {
+    const std::uint32_t pct = (has_growth_contract ? 20u : 0u)
+                            + (has_neo_plus ? 30u : (has_neo_basic ? 20u : 0u));
+    const std::uint64_t bonus = (base_exp * pct) / 100ULL;
+    return {base_exp + bonus, bonus};
 }
 inline constexpr bool supported(unsigned level) noexcept {
     return level>=1 && level<=thresholds.size();
