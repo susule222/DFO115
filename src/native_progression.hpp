@@ -141,7 +141,9 @@ inline constexpr ClearExpBreakdown dungeon_clear_exp_115(std::uint8_t basis_leve
     const std::uint64_t raw_base = (span * base_pm) / 1000ULL;
     const std::uint64_t base_exp = ((raw_base < 120ULL ? 120ULL : raw_base) * diff_pct) / 100ULL;
     const std::uint64_t raw_score = (span * score_pm) / 1000ULL;
-    const std::uint64_t rank_pct = 100ULL + static_cast<std::uint64_t>(rank_point > 6u ? 6u : rank_point) * 8ULL;
+    const std::uint64_t rank_pct = (rank_point <= 6u)
+        ? (100ULL + static_cast<std::uint64_t>(rank_point) * 8ULL)
+        : (100ULL + (std::min<std::uint64_t>(rank_point, 100ULL) * 56ULL) / 100ULL);
     const std::uint64_t score_exp = ((((raw_score < 40ULL ? 40ULL : raw_score) * diff_pct) / 100ULL) * rank_pct) / 100ULL;
     return {base_exp, score_exp};
 }

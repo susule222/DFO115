@@ -1075,6 +1075,17 @@ void Store::enable_native_state() {
         "expire_unix INTEGER NOT NULL,"
         "updated_utc_ms INTEGER NOT NULL DEFAULT 0,"
         "PRIMARY KEY(account,contract_type));"
+        "CREATE TABLE IF NOT EXISTS native_dungeon_records("
+        "role INTEGER NOT NULL,"
+        "dungeon_id INTEGER NOT NULL,"
+        "difficulty INTEGER NOT NULL,"
+        "best_ms INTEGER NOT NULL,"
+        "best_grade INTEGER NOT NULL DEFAULT 8,"
+        "best_rank_pct INTEGER NOT NULL DEFAULT 0,"
+        "best_score INTEGER NOT NULL DEFAULT 0,"
+        "clear_count INTEGER NOT NULL DEFAULT 0,"
+        "updated_utc_ms INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(role,dungeon_id,difficulty));"
     );
     tx.commit();
 }
@@ -5083,6 +5094,117 @@ std::int64_t Store::extend_account_contract(std::int64_t account, std::uint8_t c
     qw.write();
     tx.commit();
     return next_expire;
+}
+
+std::optional<Store::DungeonClearRecord> Store::load_dungeon_record(
+    std::int64_t account, std::int64_t role, std::uint32_t dungeon_id, std::uint8_t difficulty) {
+    const std::scoped_lock lock(mu_);
+    if (!one(db_, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='native_dungeon_records'")) {
+        return std::nullopt;
+    }
+    Statement q(db_,
+        "SELECT r.best_ms, r.best_grade, r.best_rank_pct, r.best_score, r.clear_count "
+        "FROM native_dungeon_records r JOIN characters c ON c.id=r.role "
+        "WHERE c.account=? AND r.role=? AND r.dungeon_id=? AND r.difficulty=?");
+    q.number(1, account);
+    q.number(2, role);
+    q.number(3, static_cast<std::int64_t>(dungeon_id));
+    q.number(4, static_cast<std::int64_t>(difficulty));
+    if (!q.next()) return std::nullopt;
+    DungeonClearRecord out{};
+    out.dungeon_id = dungeon_id;
+    out.difficulty = difficulty;
+    out.best_ms = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(0)));
+    out.best_grade = static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(1), 0, 8));
+    out.best_rank_pct = static_cast<std::uint8_t>(std::clamp<std::int64_t>(q.number(2), 0, 100));
+    out.best_score = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(3)));
+    out.clear_count = static_cast<std::uint32_t>(std::max<std::int64_t>(0, q.number(4)));
+    return out;
+}
+
+Store::DungeonClearRecord Store::record_dungeon_clear(
+    std::int64_t account, std::int64_t role, std::uint32_t dungeon_id, std::uint8_t difficulty,
+    std::uint32_t elapsed_ms, std::uint8_t grade, std::uint8_t rank_pct,
+    std::uint32_t combat_score, std::int64_t now_utc_ms) {
+    const std::uint8_t safe_grade = std::min<std::uint8_t>(grade, 8u);
+    const std::uint8_t safe_pct = std::min<std::uint8_t>(rank_pct, 100u);
+    const std::uint32_t safe_ms = elapsed_ms == 0u ? 1000u : elapsed_ms;
+    const std::scoped_lock lock(mu_);
+    Transaction tx(db_);
+    Statement own(db_, "SELECT 1 FROM characters WHERE id=? AND account=?");
+    own.number(1, role);
+    own.number(2, account);
+    if (!own.next()) {
+        throw std::runtime_error("dungeon record role ownership mismatch");
+    }
+    exec(db_,
+        "CREATE TABLE IF NOT EXISTS native_dungeon_records("
+        "role INTEGER NOT NULL,"
+        "dungeon_id INTEGER NOT NULL,"
+        "difficulty INTEGER NOT NULL,"
+        "best_ms INTEGER NOT NULL,"
+        "best_grade INTEGER NOT NULL DEFAULT 8,"
+        "best_rank_pct INTEGER NOT NULL DEFAULT 0,"
+        "best_score INTEGER NOT NULL DEFAULT 0,"
+        "clear_count INTEGER NOT NULL DEFAULT 0,"
+        "updated_utc_ms INTEGER NOT NULL DEFAULT 0,"
+        "PRIMARY KEY(role,dungeon_id,difficulty));");
+    bool has_prev = false;
+    DungeonClearRecord prev{};
+    {
+        Statement qr(db_,
+            "SELECT best_ms, best_grade, best_rank_pct, best_score, clear_count "
+            "FROM native_dungeon_records WHERE role=? AND dungeon_id=? AND difficulty=?");
+        qr.number(1, role);
+        qr.number(2, static_cast<std::int64_t>(dungeon_id));
+        qr.number(3, static_cast<std::int64_t>(difficulty));
+        if (qr.next()) {
+            has_prev = true;
+            prev.best_ms = static_cast<std::uint32_t>(std::max<std::int64_t>(0, qr.number(0)));
+            prev.best_grade = static_cast<std::uint8_t>(std::clamp<std::int64_t>(qr.number(1), 0, 8));
+            prev.best_rank_pct = static_cast<std::uint8_t>(std::clamp<std::int64_t>(qr.number(2), 0, 100));
+            prev.best_score = static_cast<std::uint32_t>(std::max<std::int64_t>(0, qr.number(3)));
+            prev.clear_count = static_cast<std::uint32_t>(std::max<std::int64_t>(0, qr.number(4)));
+        }
+    }
+    DungeonClearRecord next{};
+    next.dungeon_id = dungeon_id;
+    next.difficulty = difficulty;
+    if (!has_prev || prev.clear_count == 0u || prev.best_ms == 0u) {
+        next.best_ms = safe_ms;
+        next.prev_best_ms = 0u;
+        next.best_grade = safe_grade;
+        next.best_rank_pct = safe_pct;
+        next.best_score = combat_score;
+        next.clear_count = 1u;
+        next.improved = true;
+    } else {
+        next.prev_best_ms = prev.best_ms;
+        next.improved = (safe_ms < prev.best_ms);
+        next.best_ms = next.improved ? safe_ms : prev.best_ms;
+        next.best_grade = std::min(prev.best_grade, safe_grade);
+        next.best_rank_pct = std::max(prev.best_rank_pct, safe_pct);
+        next.best_score = std::max(prev.best_score, combat_score);
+        next.clear_count = prev.clear_count + 1u;
+    }
+    Statement qw(db_,
+        "INSERT INTO native_dungeon_records(role,dungeon_id,difficulty,best_ms,best_grade,best_rank_pct,best_score,clear_count,updated_utc_ms) "
+        "VALUES(?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(role,dungeon_id,difficulty) DO UPDATE SET "
+        "best_ms=excluded.best_ms,best_grade=excluded.best_grade,best_rank_pct=excluded.best_rank_pct,"
+        "best_score=excluded.best_score,clear_count=excluded.clear_count,updated_utc_ms=excluded.updated_utc_ms");
+    qw.number(1, role);
+    qw.number(2, static_cast<std::int64_t>(dungeon_id));
+    qw.number(3, static_cast<std::int64_t>(difficulty));
+    qw.number(4, static_cast<std::int64_t>(next.best_ms));
+    qw.number(5, static_cast<std::int64_t>(next.best_grade));
+    qw.number(6, static_cast<std::int64_t>(next.best_rank_pct));
+    qw.number(7, static_cast<std::int64_t>(next.best_score));
+    qw.number(8, static_cast<std::int64_t>(next.clear_count));
+    qw.number(9, now_utc_ms);
+    qw.write();
+    tx.commit();
+    return next;
 }
 
 }

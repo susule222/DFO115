@@ -39,7 +39,22 @@ def main() -> None:
     modified_map.setdefault("sprite_interface_securitycard.NPK", set()).add("sprite/interface/securitycard/securitywarning.img")
     oodle_npks: dict[str, set[str]] = {
         "sprite_item.NPK": {"sprite/item/iconmark.img"},
+        "sprite_interface2_nowloading.NPK": {
+            "sprite/interface2/nowloading/nowloading.img",
+            "sprite/interface2/nowloading/(18)nowloading.img",
+        },
     }
+    # Turn 11 loading/transition screens & map titles
+    ls_path = EV_DIR / "stage_loading_screens.json"
+    if ls_path.exists():
+        ls = json.loads(ls_path.read_text(encoding="utf-8"))
+        nl = ls.get("nowloading")
+        if nl:
+            modified_map.setdefault(nl["npk"], set()).update(x.lower() for x in nl["imgs"])
+        for grp in (ls.get("cn_transplants", {}).get("details", []), ls.get("banners", [])):
+            for d in grp:
+                for im in d["imgs"]:
+                    modified_map.setdefault(d["npk"], set()).add(im["img"].lower())
     for k, v in oodle_npks.items():
         modified_map.setdefault(k, set()).update(v)
 

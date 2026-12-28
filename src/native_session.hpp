@@ -28,6 +28,7 @@
 #include "native_fame.hpp"
 #include "native_buff.hpp"
 #include "native_profession.hpp"
+#include "native_disjoint.hpp"
 #include "native_guild.hpp"
 #include "native_events.hpp"
 #include "native_misc_systems.hpp"
@@ -803,14 +804,14 @@ private:
             (frame.id==28||frame.id==29||frame.id==331||frame.id==483||frame.id==2179);
         const bool full_command=scenario_.full_systems_enabled&&(
             frame.id==15||frame.id==16||frame.id==17||frame.id==18||frame.id==20||
-            frame.id==21||frame.id==22||
+            frame.id==21||frame.id==22||frame.id==26||
             frame.id==31||frame.id==32||frame.id==33||frame.id==34||frame.id==36||frame.id==37||frame.id==39||
             frame.id==42||frame.id==43||frame.id==45||frame.id==46||frame.id==475||
             frame.id==62||frame.id==63||frame.id==64||frame.id==67||frame.id==68||frame.id==69||frame.id==70||frame.id==71||frame.id==72||frame.id==73||frame.id==74||frame.id==75||
             frame.id==78||frame.id==79||frame.id==95||frame.id==96||frame.id==117||frame.id==118||frame.id==132||frame.id==134||frame.id==135||frame.id==139||frame.id==140||frame.id==141||
             frame.id==153||frame.id==154||frame.id==156||frame.id==158||frame.id==160||frame.id==179||
             frame.id==182||frame.id==183||frame.id==184||frame.id==185||frame.id==186||frame.id==187||frame.id==188||frame.id==189||frame.id==195||frame.id==200||
-            frame.id==224||frame.id==236||frame.id==238||frame.id==239||frame.id==240||
+            frame.id==224||frame.id==235||frame.id==236||frame.id==238||frame.id==239||frame.id==240||
             frame.id==247||frame.id==248||frame.id==249||frame.id==252||frame.id==260||frame.id==261||
             frame.id==265||frame.id==290||frame.id==303||frame.id==309||frame.id==310||frame.id==334||frame.id==339||frame.id==340||frame.id==341||
             frame.id==342||frame.id==343||frame.id==346||frame.id==347||frame.id==348||
@@ -2862,6 +2863,99 @@ public:
                                std::uint32_t gold_delta, std::uint32_t bonus_exp_display = 0u) {
         apply_xp_gold_and_levelup(account, role_id, xp_delta, gold_delta, true, bonus_exp_display);
     }
+    std::vector<native_disjoint::DisjointRewardEntry> grant_disjoint_reward_deltas(
+        std::int64_t account, std::int64_t role_id,
+        const std::vector<native_disjoint::DisjointYield>& yields) {
+        std::unordered_map<std::uint16_t, std::uint32_t> before_counts;
+        for (const auto& it : store_.native_inventory(account, role_id)) {
+            if (it.slot > 0 && it.slot <= 0xffff) {
+                before_counts[static_cast<std::uint16_t>(it.slot)] = it.data;
+            }
+        }
+        std::vector<native_disjoint::DisjointRewardEntry> rewards;
+        rewards.reserve(yields.size());
+        for (const auto& y : yields) {
+            if (y.template_id == 0u || y.amount == 0u) continue;
+            dfo::Store::InventoryGrantPolicy policy = native_disjoint::fallback_grant_policy(y.template_id);
+            if (const auto cat_policy = make_item_grant_policy(y.template_id, 0u)) {
+                policy = *cat_policy;
+            }
+            const auto touched = store_.grant_inventory_item(account, role_id, y.template_id, y.amount, policy);
+            for (const auto& row : touched) {
+                if (row.slot <= 0 || row.slot > 0xffff) continue;
+                const auto slot = static_cast<std::uint16_t>(row.slot);
+                const auto it_prev = before_counts.find(slot);
+                const std::uint32_t prev = (it_prev == before_counts.end()) ? 0u : it_prev->second;
+                const std::uint32_t delta = (row.data > prev) ? (row.data - prev) : row.data;
+                before_counts[slot] = row.data;
+                if (delta > 0u && rewards.size() < 255u) {
+                    rewards.push_back({slot, row.template_id, delta});
+                }
+            }
+        }
+        return rewards;
+    }
+    bool execute_disjoint_batch(
+        std::int64_t account, std::int64_t role_id, std::uint8_t space,
+        const std::vector<native_disjoint::DisjointSlotEntry>& items,
+        std::uint32_t disassembler_level,
+        std::vector<std::uint16_t>& out_removed_slots,
+        std::vector<native_disjoint::DisjointRewardEntry>& out_rewards) {
+        out_removed_slots.clear();
+        out_rewards.clear();
+        if (items.empty() || space > 1u) return false;
+
+        std::unordered_set<std::uint16_t> seen_slots;
+        std::vector<native_disjoint::DisjointYield> yields;
+
+        if (space == 0u) {
+            std::unordered_map<std::uint16_t, dfo::NativeInventoryItem> inv_by_slot;
+            for (const auto& it : store_.native_inventory(account, role_id)) {
+                if (it.slot > 0 && it.slot <= 0xffff) {
+                    inv_by_slot.emplace(static_cast<std::uint16_t>(it.slot), it);
+                }
+            }
+            const auto eq_range = native_item::slot_range_for(native_item::Category::Equipment);
+            for (const auto& req_item : items) {
+                if (!seen_slots.insert(req_item.slot).second) continue;
+                if (req_item.slot < eq_range.min_slot || req_item.slot > eq_range.hard_max) continue;
+                const auto it = inv_by_slot.find(req_item.slot);
+                if (it == inv_by_slot.end()) continue;
+                std::uint32_t fame = 0u;
+                if (scenario_.item_catalog) {
+                    if (const auto* def = scenario_.item_catalog->find(it->second.template_id)) {
+                        if (def->category != native_item::Category::Equipment) continue;
+                        fame = def->fame;
+                    }
+                }
+                store_.delete_inventory_slot(account, role_id, req_item.slot);
+                out_removed_slots.push_back(req_item.slot);
+                auto part = native_disjoint::compute_disjoint_yields(
+                    0u, it->second.template_id, fame, it->second.durability, disassembler_level);
+                yields.insert(yields.end(), part.begin(), part.end());
+            }
+        } else {
+            std::unordered_map<std::uint16_t, dfo::Store::AvatarItemRecord> av_by_slot;
+            for (const auto& av : store_.load_avatar_inventory(account, role_id)) {
+                av_by_slot.emplace(av.slot, av);
+            }
+            for (const auto& req_item : items) {
+                if (!seen_slots.insert(req_item.slot).second) continue;
+                const auto it = av_by_slot.find(req_item.slot);
+                if (it == av_by_slot.end()) continue;
+                if (!store_.delete_avatar_item(account, role_id, req_item.slot)) continue;
+                out_removed_slots.push_back(req_item.slot);
+                auto part = native_disjoint::compute_disjoint_yields(
+                    1u, it->second.template_id, 0u, 0u, disassembler_level);
+                yields.insert(yields.end(), part.begin(), part.end());
+            }
+        }
+
+        if (out_removed_slots.empty()) return false;
+        native_disjoint::merge_yields(yields);
+        out_rewards = grant_disjoint_reward_deltas(account, role_id, yields);
+        return true;
+    }
     bool handle_full_system_command(std::int64_t account, std::uint16_t id, std::span<const byte> payload) {
         const auto role_id = owned_selected();
         switch (id) {
@@ -3138,10 +3232,14 @@ public:
                 const auto req = native_dungeon::decode_play_result(payload);
                 const std::uint16_t actor = (req && req->parsed_solo) ? req->actor : static_cast<std::uint16_t>(role_id);
                 const byte rank_point = req ? req->rank_point : byte{0};
+                const std::uint32_t combat_score = (req && req->parsed_solo) ? req->combat_score : 0u;
+                const byte grade = native_dungeon::rank_grade_from_percent(rank_point);
                 const auto now_ms = steady_now_ms();
                 const std::uint32_t elapsed_ms = (dungeon_run_->started_ms > 0 && now_ms > dungeon_run_->started_ms)
                     ? static_cast<std::uint32_t>(std::max<std::uint64_t>(1000u, now_ms - dungeon_run_->started_ms))
                     : 1000u;
+                const auto utc_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
                 const std::uint32_t blv = dungeon_run_->basis_level > 0 ? dungeon_run_->basis_level : 1u;
                 const auto clr = native_progression::dungeon_clear_exp_115(
                     static_cast<byte>(blv), dungeon_run_->difficulty, rank_point);
@@ -3157,7 +3255,29 @@ public:
                 const auto* room = maze ? maze->find_room(dungeon_run_->cur_x, dungeon_run_->cur_y) : nullptr;
                 if (room) dungeon_run_->cleared_maps.insert(room->map_id);
                 update_active_quests_for_clear(account, role_id, dungeon_run_->dungeon_id, dungeon_run_->cleared_maps, true);
-                send(34, native_dungeon::encode_play_result_notice(actor, 0, rank_point, elapsed_ms, elapsed_ms, true, false), 0);
+                std::uint64_t quest_base_exp_acc = 0;
+                std::uint64_t quest_bonus_exp_acc = 0;
+                {
+                    const auto& qcat = effective_quest_catalog();
+                    for (const auto& q : store_.load_quests(account, role_id)) {
+                        if (q.status != "active" || q.progress != 0u) continue;
+                        const auto* qdef = qcat.find(q.quest_id);
+                        if (!qdef) continue;
+                        if (native_quest::apply_room_or_dungeon_clear(*qdef, 1u, dungeon_run_->dungeon_id, dungeon_run_->cleared_maps, true) == 0u) {
+                            const std::uint64_t q_base = qdef->exp_reward > 0u
+                                ? qdef->exp_reward
+                                : native_progression::quest_fallback_exp_115(qdef->min_level, qdef->grade, qdef->repeatable);
+                            const auto q_ce = apply_active_contract_exp(account, q_base);
+                            quest_base_exp_acc += q_base;
+                            quest_bonus_exp_acc += q_ce.bonus_exp;
+                        }
+                    }
+                }
+                const auto rec = store_.record_dungeon_clear(
+                    account, role_id, dungeon_run_->dungeon_id, dungeon_run_->difficulty,
+                    elapsed_ms, grade, rank_point, combat_score, utc_ms);
+                send(34, native_dungeon::encode_play_result_notice(
+                    actor, grade, rank_point, elapsed_ms, rec.best_ms, true, rec.improved, rec.prev_best_ms, 0u), 0);
                 award_dungeon_xp_gold(account, role_id, ce.total_exp, 0u,
                     static_cast<std::uint32_t>(std::min<std::uint64_t>(ce.bonus_exp, 0xffffffffULL)));
                 award_adventure_progress(account, role_id, 0u, 20u, true);
@@ -3178,15 +3298,25 @@ public:
                 cr.base_exp = static_cast<std::uint32_t>(std::min<std::uint64_t>(clr.base_exp, 0xffffffffULL));
                 cr.score_exp = static_cast<std::uint32_t>(std::min<std::uint64_t>(clr.score_exp, 0xffffffffULL));
                 cr.monster_exp = static_cast<std::uint32_t>(std::min<std::uint64_t>(dungeon_run_->monster_exp_total, 0xffffffffULL));
+                cr.contract_bonus_exp = static_cast<std::uint32_t>(std::min<std::uint64_t>(ce.bonus_exp, 0xffffffffULL));
+                cr.quest_base_exp = static_cast<std::uint32_t>(std::min<std::uint64_t>(quest_base_exp_acc, 0xffffffffULL));
+                cr.quest_bonus_exp = static_cast<std::uint32_t>(std::min<std::uint64_t>(quest_bonus_exp_acc, 0xffffffffULL));
                 cr.cards[0].push_back({0u, card_gold, {}});
                 send(35, native_dungeon::encode_clear_reward(cr), 0);
                 const std::array<std::uint32_t, 1> one_id{dungeon_run_->dungeon_id};
                 send(5, native_dungeon::encode_dungeon_permissions(one_id, 4), 0);
                 send_quest_lists(account, role_id);
                 record("dungeon_cleared", "\"dungeon_id\":" + std::to_string(dungeon_run_->dungeon_id) +
+                       ",\"grade\":" + std::to_string(grade) +
+                       ",\"rank_pct\":" + std::to_string(rank_point) +
+                       ",\"combat_score\":" + std::to_string(combat_score) +
+                       ",\"best_ms\":" + std::to_string(rec.best_ms) +
+                       ",\"improved\":" + (rec.improved ? "true" : "false") +
                        ",\"base_xp\":" + std::to_string(clr.base_exp) +
                        ",\"score_xp\":" + std::to_string(clr.score_exp) +
                        ",\"bonus_xp\":" + std::to_string(ce.bonus_exp) +
+                       ",\"quest_base_xp\":" + std::to_string(cr.quest_base_exp) +
+                       ",\"quest_bonus_xp\":" + std::to_string(cr.quest_bonus_exp) +
                        ",\"card_gold\":" + std::to_string(card_gold) +
                        ",\"elapsed_ms\":" + std::to_string(elapsed_ms));
             }
@@ -3499,9 +3629,77 @@ public:
             record("expert_job_upgraded", "\"shop_level\":" + std::to_string(ej.shop_level));
             return true;
         }
+        case 26: {
+            const auto req = native_disjoint::decode_cmd26_npc_disjoint(payload);
+            if (!req) {
+                send(26, native_disjoint::encode_refusal(1u), 1);
+                record("equipment_disassemble_rejected", R"("reason":"bad_cmd26_payload")");
+                return true;
+            }
+            std::vector<std::uint16_t> removed_slots;
+            std::vector<native_disjoint::DisjointRewardEntry> rewards;
+            if (!execute_disjoint_batch(account, role_id, req->space, req->items, 1u, removed_slots, rewards)) {
+                send(26, native_disjoint::encode_refusal(1u), 1);
+                record("equipment_disassemble_rejected",
+                       "\"reason\":\"no_valid_items\",\"space\":" + std::to_string(req->space));
+                return true;
+            }
+            send(26, native_disjoint::encode_ack26_disjoint_ok(removed_slots, req->space, req->target_id, rewards), 1);
+            emit_inventory_refresh(account, role_id);
+            if (req->space == 1u) emit_avatar_bag(account, role_id);
+            record_achievement_event(account, role_id, "disjoint_item", 0u,
+                                     static_cast<std::uint32_t>(removed_slots.size()), true);
+            record("equipment_disassembled",
+                   "\"mode\":\"npc\",\"space\":" + std::to_string(req->space) +
+                   ",\"removed\":" + std::to_string(removed_slots.size()) +
+                   ",\"rewards\":" + std::to_string(rewards.size()));
+            return true;
+        }
+        case 235: {
+            const auto req = native_disjoint::decode_cmd235_player_disjoint(payload);
+            if (!req) {
+                send(235, native_disjoint::encode_refusal(1u), 1);
+                record("player_disassemble_rejected", R"("reason":"bad_cmd235_payload")");
+                return true;
+            }
+            auto ej = store_.load_expert_job(account, role_id);
+            const auto prof = store_.load_character_profile(account, role_id);
+            const std::uint32_t dis_lv = (ej.job == 3u && ej.shop_level > 0u) ? ej.shop_level : 1u;
+            std::vector<std::uint16_t> removed_slots;
+            std::vector<native_disjoint::DisjointRewardEntry> rewards;
+            if (!execute_disjoint_batch(account, role_id, req->space, req->items, dis_lv, removed_slots, rewards)) {
+                send(235, native_disjoint::encode_refusal(1u), 1);
+                record("player_disassemble_rejected",
+                       "\"reason\":\"no_valid_items\",\"space\":" + std::to_string(req->space));
+                return true;
+            }
+            if (ej.job == 3u) {
+                const std::uint32_t spend = std::min<std::uint32_t>(
+                    ej.shop_endurance, static_cast<std::uint32_t>(removed_slots.size()));
+                ej.shop_endurance -= spend;
+                ej.exp += static_cast<std::uint32_t>(removed_slots.size()) * 10u;
+                store_.save_expert_job(account, role_id, ej);
+            }
+            send(235, native_disjoint::encode_ack235_disjoint_ok(
+                removed_slots, req->space, req->target_actor, rewards, prof.gold, ej.shop_endurance), 1);
+            emit_inventory_refresh(account, role_id);
+            if (req->space == 1u) emit_avatar_bag(account, role_id);
+            if (ej.job == 3u) {
+                send(205, native_profession::encode_expert_job_info(
+                    ej.giveup_count, ej.job, ej.recipes, ej.rarities, ej.shop_level, ej.shop_endurance), 0);
+            }
+            record_achievement_event(account, role_id, "disjoint_item", 0u,
+                                     static_cast<std::uint32_t>(removed_slots.size()), true);
+            record("player_disassembled",
+                   "\"space\":" + std::to_string(req->space) +
+                   ",\"removed\":" + std::to_string(removed_slots.size()) +
+                   ",\"rewards\":" + std::to_string(rewards.size()) +
+                   ",\"endurance\":" + std::to_string(ej.shop_endurance));
+            return true;
+        }
         case 408: {
-            send(408, native_profession::Bytes{1, 0}, 1);
-            record("expert_extraction_acked", R"("ok":true)");
+            send(408, native_disjoint::encode_refusal(1u), 1);
+            record("expert_extraction_refused", R"("ok":false,"reason":"unsupported_cmd408_layout")");
             return true;
         }
         case 603: {

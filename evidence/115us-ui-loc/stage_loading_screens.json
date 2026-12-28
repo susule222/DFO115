@@ -1,0 +1,985 @@
+{
+  "nowloading": {
+    "npk": "sprite_interface2_nowloading.NPK",
+    "imgs": [
+      "sprite/interface2/nowloading/nowloading.img",
+      "sprite/interface2/nowloading/(18)nowloading.img"
+    ],
+    "frames_total": 11,
+    "frames_patched": [
+      0,
+      1,
+      2,
+      3,
+      7,
+      8,
+      9,
+      10
+    ],
+    "compression": "Oodle Leviathan (8c 0c) uniform",
+    "img_bytes": 8361480
+  },
+  "cn_transplants": {
+    "npks_patched": 9,
+    "imgs_patched": 215,
+    "frames_patched": 2008,
+    "details": [
+      {
+        "npk": "sprite_map_title.NPK",
+        "imgs": [
+          {
+            "img": "sprite/map/title/1stbackborn.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/2ndbackborn.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/activeskycastle.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/aeterna_banner.img",
+            "frames": 6
+          },
+          {
+            "img": "sprite/map/title/amonhigh.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/amonlow.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/aradbranchofgbl.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/ashygraveyard.img",
+            "frames": 2
+          },
+          {
+            "img": "sprite/map/title/attackers_base_camp.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/bakalcastle.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/behemoth.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/bhm_heoulnok.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/black_market.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/blackearth.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/blackstone.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/breeding_place.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/bwanga_title.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/cantion.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/captainscabin.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/cartelcommand.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/centralpark.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/chantri_banner.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/chesttown.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/chesttown_banner.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/collosseumofempire.img",
+            "frames": 2
+          },
+          {
+            "img": "sprite/map/title/cosmofiend.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/counterattack.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/darkhell.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/deadmoon.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/defenders_of_the_castle.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/eltingmemorial.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/elvengard.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/elvengardsf.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/empirerampart.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/energyisolator.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/erlox_darkdimension_banner.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/erlox_stormlane.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/erlox_stormlane_banner.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/evildomcontact.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/field_of_challange.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/final_city_arden.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/floatingcastle.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/fruz_powerstation.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/gbl_goddess_temple.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/gent.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/gent_thenewcapital.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/gentdefence.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/genteastgate.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/gentnorthgate.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/gentsouthgate_title.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/goblinkingdom.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/grakkarak.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/grakkarakburning.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/grandine_powerstation.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/greencitygrozni.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/grim01.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/guildroom.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/haze.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/hendonmyre.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/hendonmyresf.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/icepalace_title.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/jungle.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/kohle_powerstation.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/largus_lake.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/largus_lake_south.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/largus_lake_west.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/larguslake.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/lemiediabasilica_banner.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/lorien.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/lorieninside.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/luftharfen.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/marpissalair.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/metrocenter.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/mirkwood.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/mirkwooddeep.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/mirkwoodfrost.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/mirrorarad.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/moonlight_title.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/nightassault.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/noblesky.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/northmyer_astraythief.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/northmyer_astraythieif.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/northmyer_temptation.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/northmyer_thetownofpainleshphon.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/oceanhigh.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/oceanlow.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/oceanmiddle.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/odesastreetbattling.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/outergent.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/outerwall.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/pillasia.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/pillasia_banner.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/ranjerusdogs.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/redstone.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/ricu_title.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/rollingstone.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sainthorn.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/scasalair_title.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/screamingcave.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/seatrain_ghosttrain.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/seatrain_piratesonthetrain.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/seatrain_recapturethewesternrailway.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sepahigh.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sepalow.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sewer.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/shallowkeep.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/shelterofnorth.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/shonan.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/shonan_hell.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/silvercrown.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/sky_dragoner'stower.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sky_entranceofdarkness.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sky_golem'stower.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sky_mansionofdolls.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sky_pallaceoflord.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/slough.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/snowmt_kidofcoldheart.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/southerndale.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/steelscales.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sunderland.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sunderlanddark.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/sunderlandpoison.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/supplycut.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/thehatcheryofgbl.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/thelaboratoryofgbl.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/theoutsideofstadium.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/timegate.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/timegate_alawlessdistrict.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_beginning.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_black_church.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_conflagration.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_consciousness.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_epidemic.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_formacartel.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_iris'sconsciousnes.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_iris'stime.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_oldscreamingcave.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_tangledtimegate.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_timegate.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegate_topsecretarea.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegaterequiem.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/timegaterequiem_cartelcommand.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegaterequiem_ghosttrain.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegaterequiem_kingsruins.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegaterequiem_leshphon.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegaterequiem_noirpera.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegaterequiem_screamingcave.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/timegaterequiem_vilmark.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/tower_despair.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/towerofbloodyfight.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/towerofultimate.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/townstormpass.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/training.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/trombe_powerstation.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/under_darkelfcemetary.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/under_king'sruins.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/under_magmacave.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/under_noierpera.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/under_shadowlabylinth.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/vilmarkempirelabor.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/westcoast.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/westcoastalliancecamp.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/westcoastalliancecamp_banner.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/whiteland_title.img",
+            "frames": 14
+          },
+          {
+            "img": "sprite/map/title/whitenight.img",
+            "frames": 14
+          }
+        ],
+        "skipped_diffcnt": 4,
+        "skipped_v46": 0
+      },
+      {
+        "npk": "sprite_map_title_towerofdespair.NPK",
+        "imgs": [
+          {
+            "img": "sprite/map/title/towerofdespair/000.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/001.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/003.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/004.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/005.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/006.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/007.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/008.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/009.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/010.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/011.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/012.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/013.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/014.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/015.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/016.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/017.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/018.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/019.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/020.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/021.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/022.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/023.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/024.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/025.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/026.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/028.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/029.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/030.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/031.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/033.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/034.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/035.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/036.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/037.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/038.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/039.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/040.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/041.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/042.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/043.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/044.img",
+            "frames": 1
+          },
+          {
+            "img": "sprite/map/title/towerofdespair/045.img",
+            "frames": 1
+          }
+        ],
+        "skipped_diffcnt": 0,
+        "skipped_v46": 0
+      },
+      {
+        "npk": "sprite_contents_2022_elvenmere_title.NPK",
+        "imgs": [
+          {
+            "img": "sprite/contents/2022/elvenmere/title/title_elvenmere.img",
+            "frames": 170
+          }
+        ],
+        "skipped_diffcnt": 0,
+        "skipped_v46": 0
+      },
+      {
+        "npk": "sprite_map_fiendwar_kr_dungeon_loading.NPK",
+        "imgs": [
+          {
+            "img": "sprite/map/fiendwar_kr/dungeon/loading/fiend_dungeon_loading.img",
+            "frames": 18
+          }
+        ],
+        "skipped_diffcnt": 0,
+        "skipped_v46": 0
+      },
+      {
+        "npk": "sprite_map_gcontents_180619_fiendwar_dungeon_loading.NPK",
+        "imgs": [
+          {
+            "img": "sprite/map/gcontents/180619_fiendwar/dungeon/loading/fiend_dungeon_loading.img",
+            "frames": 24
+          }
+        ],
+        "skipped_diffcnt": 0,
+        "skipped_v46": 0
+      },
+      {
+        "npk": "sprite_map_event_chn_3kingdoms_loading.NPK",
+        "imgs": [
+          {
+            "img": "sprite/map/event/chn_3kingdoms/loading/3kingdoms_title.img",
+            "frames": 2
+          }
+        ],
+        "skipped_diffcnt": 0,
+        "skipped_v46": 0
+      },
+      {
+        "npk": "sprite_map_event_chn_zombie_dungeon_loading.NPK",
+        "imgs": [
+          {
+            "img": "sprite/map/event/chn_zombie_dungeon/loading/loadingimage_morolab.img",
+            "frames": 1
+          }
+        ],
+        "skipped_diffcnt": 0,
+        "skipped_v46": 0
+      },
+      {
+        "npk": "sprite_map_event_chn_proga_title.NPK",
+        "imgs": [
+          {
+            "img": "sprite/map/event/chn_proga/title/title.img",
+            "frames": 3
+          }
+        ],
+        "skipped_diffcnt": 0,
+        "skipped_v46": 0
+      },
+      {
+        "npk": "sprite_map_event_chn_zombie_dungeon_title.NPK",
+        "imgs": [
+          {
+            "img": "sprite/map/event/chn_zombie_dungeon/title/title.img",
+            "frames": 2
+          }
+        ],
+        "skipped_diffcnt": 0,
+        "skipped_v46": 0
+      }
+    ]
+  },
+  "banners": [
+    {
+      "npk": "sprite_interface2_loading_dungeon.NPK",
+      "imgs": [
+        {
+          "img": "sprite/interface2/loading_dungeon/loading_dungeon_univ.img",
+          "frames": 9
+        },
+        {
+          "img": "sprite/interface2/loading_dungeon/loadingjumpingserver.img",
+          "frames": 23
+        }
+      ]
+    },
+    {
+      "npk": "sprite_interface2_dungeonloading.NPK",
+      "imgs": [
+        {
+          "img": "sprite/interface2/dungeonloading/dungeonloading.img",
+          "frames": 2
+        }
+      ]
+    },
+    {
+      "npk": "sprite_interface2_nowloading_intro.NPK",
+      "imgs": [
+        {
+          "img": "sprite/interface2/nowloading/intro/intro.img",
+          "frames": 1
+        }
+      ]
+    }
+  ]
+}

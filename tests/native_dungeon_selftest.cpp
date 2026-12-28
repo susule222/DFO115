@@ -135,13 +135,27 @@ int main() {
             require(n115.size() == 4 && n115[0] == 1 && n115[1] == 1 &&
                     gr::detail::u16le(std::span<const byte>(n115).subspan(2, 2)) == 4124u, "NOTI 115 layout");
 
-            const auto n34 = nd::encode_play_result_notice(7u, 0, 3, 12345u, 11111u, true, true);
-            require(n34.size() == 31 && n34[0] == 0 && n34[6] == 3 && n34[7] == 1 && n34[8] == 1, "NOTI 34 size & header");
+            const auto n34 = nd::encode_play_result_notice(7u, 0, 3, 12345u, 11111u, true, true, 12000u, 5u);
+            require(n34.size() == 31 && n34[0] == 0 && n34[5] == 5 && n34[6] == 3 && n34[7] == 1 && n34[8] == 1, "NOTI 34 size & header");
             require(gr::detail::u16le(std::span<const byte>(n34).subspan(9, 2)) == 7u, "NOTI 34 actor");
             require(gr::detail::u32le(std::span<const byte>(n34).subspan(1, 4)) == 12345u, "NOTI 34 elapsed");
             require(gr::detail::u32le(std::span<const byte>(n34).subspan(11, 4)) == 11111u, "NOTI 34 best");
             require(gr::detail::u32le(std::span<const byte>(n34).subspan(15, 4)) == 0u, "NOTI 34 improved flag");
+            require(gr::detail::u32le(std::span<const byte>(n34).subspan(23, 4)) == 12000u, "NOTI 34 prev_best");
             require(gr::detail::u32le(std::span<const byte>(n34).subspan(27, 4)) == 0xffffffffu, "NOTI 34 tail sentinel");
+
+            // Rank grade mapping & rank-proportional clear EXP scaling
+            require(nd::rank_grade_from_percent(99u) == 0u && nd::rank_grade_from_percent(95u) == 0u &&
+                    nd::rank_grade_from_percent(90u) == 1u && nd::rank_grade_from_percent(80u) == 2u &&
+                    nd::rank_grade_from_percent(65u) == 3u && nd::rank_grade_from_percent(50u) == 4u &&
+                    nd::rank_grade_from_percent(30u) == 5u && nd::rank_grade_from_percent(10u) == 6u &&
+                    nd::rank_grade_from_percent(0u) == 8u, "rank_grade_from_percent thresholds");
+            const auto e_sss = dfo115::native_progression::dungeon_clear_exp_115(12u, 0u, 99u);
+            const auto e_s   = dfo115::native_progression::dungeon_clear_exp_115(12u, 0u, 80u);
+            const auto e_b   = dfo115::native_progression::dungeon_clear_exp_115(12u, 0u, 50u);
+            const auto e_d   = dfo115::native_progression::dungeon_clear_exp_115(12u, 0u, 10u);
+            require(e_sss.score_exp > e_s.score_exp && e_s.score_exp > e_b.score_exp && e_b.score_exp > e_d.score_exp,
+                    "dungeon_clear_exp_115 scales smoothly by rank percent");
 
             const auto n35_empty = nd::encode_clear_reward_281(150u, 50u, 190u);
             require(n35_empty.size() == 281, "NOTI 35 empty card size == 281");
@@ -166,6 +180,18 @@ int main() {
             require(gr::detail::u32le(std::span<const byte>(n35_card).subspan(169 + 29, 4)) == 190u, "NOTI 35 shifted monster exp");
             require(gr::detail::u32le(std::span<const byte>(n35_card).subspan(265 + 29, 4)) == 0xffffffffu, "NOTI 35 shifted sentinel 265");
             require(gr::detail::u32le(std::span<const byte>(n35_card).subspan(277 + 29, 4)) == 0xffffffffu, "NOTI 35 shifted sentinel 277");
+
+            // Contract bonus & quest clear EXP offsets
+            nd::ClearRewardState cr_full = cr;
+            cr_full.contract_bonus_exp = 77u;
+            cr_full.quest_base_exp = 1000u;
+            cr_full.quest_bonus_exp = 300u;
+            const auto n35_full = nd::encode_clear_reward(cr_full);
+            require(n35_full[16] == 1 &&
+                    gr::detail::u32le(std::span<const byte>(n35_full).subspan(17, 4)) == 77u &&
+                    gr::detail::u32le(std::span<const byte>(n35_full).subspan(173 + 29, 4)) == 1000u &&
+                    gr::detail::u32le(std::span<const byte>(n35_full).subspan(177 + 29, 4)) == 1300u,
+                    "NOTI 35 contract bonus & quest clear EXP offsets");
 
             const auto a70 = nd::encode_card_layout_ack();
             require(a70.size() == 17 && a70[0] == 1 && gr::detail::u16le(std::span<const byte>(a70).subspan(1, 2)) == 1u, "ACK 70 layout");
@@ -195,9 +221,15 @@ int main() {
             Bytes bc_in(16, 0); bc_in[0] = 5; bc_in[2] = 0x1c; bc_in[3] = 0x10;
             const auto bc_dec = nd::decode_boss_check(bc_in);
             require(bc_dec && bc_dec->actor == 5 && bc_dec->target == 4124u, "decode CMD 117");
-            Bytes pr_in(128, 0); pr_in[3] = 1; pr_in[4] = 5; pr_in[10] = 7;
+            Bytes pr_in(128, 0);
+            pr_in[1] = 0x55; pr_in[2] = 0x01; // style_score = 341
+            pr_in[3] = 1; pr_in[4] = 5;
+            pr_in[6] = 0xc4; pr_in[7] = 0x8f; // combat_score = 36804
+            pr_in[10] = 99;
             const auto pr_dec = nd::decode_play_result(pr_in);
-            require(pr_dec && pr_dec->parsed_solo && pr_dec->actor == 5 && pr_dec->rank_point == 7, "decode CMD 46 solo");
+            require(pr_dec && pr_dec->parsed_solo && pr_dec->actor == 5 &&
+                    pr_dec->style_score == 0x0155u && pr_dec->combat_score == 36804u &&
+                    pr_dec->rank_point == 99, "decode CMD 46 solo fields");
             const auto pr_zero = nd::decode_play_result(Bytes(128, 0));
             require(pr_zero && !pr_zero->parsed_solo, "decode CMD 46 zero fallback");
             Bytes cp_in(8, 0); cp_in[0] = 0; cp_in[1] = 3;
@@ -442,12 +474,34 @@ int main() {
         require(!has_pkt(sent, mark, 0, 115) && !has_pkt(sent, mark, 0, 31), "CMD 117 duplicate must be idempotent");
 
         mark = sent.size();
-        Bytes pr46(128, 0); pr46[3] = 1; pr46[4] = static_cast<byte>(role_id); pr46[10] = 4;
+        Bytes pr46(128, 0); pr46[3] = 1; pr46[4] = static_cast<byte>(role_id);
+        pr46[1] = 0x34; pr46[2] = 0x12; // style_score = 0x1234
+        pr46[6] = 0xc4; pr46[7] = 0x8f; // combat_score = 36804 (0x8fc4)
+        pr46[10] = 99; // 99% -> SSS (grade 0)
         require(session.receive(make_req(seed, 46, seq++, pr46)), "CMD 46 result");
         require(has_pkt(sent, mark, 0, 34) && has_pkt(sent, mark, 0, 37) && has_pkt(sent, mark, 0, 35) && has_pkt(sent, mark, 0, 5),
                 "NOTI 34 + NOTI 37 + NOTI 35 + NOTI 5");
         const auto n34_live = find_pkt_plain(seed, sent, mark, 0, 34);
-        require(n34_live.size() >= 31 && n34_live[6] == 4 && n34_live[7] == 1, "NOTI 34 live rank & all_clear");
+        require(n34_live.size() >= 31 && n34_live[0] == 0 && n34_live[6] == 99 && n34_live[7] == 1 &&
+                gr::detail::u32le(std::span<const byte>(n34_live).subspan(15, 4)) == 0u,
+                "NOTI 34 live SSS grade, 99% rank, improved=true on first clear");
+        {
+            const auto rec1 = store.load_dungeon_record(acc, role_id, dgn_id, 0u);
+            require(rec1 && rec1->clear_count == 1u && rec1->best_grade == 0u &&
+                    rec1->best_rank_pct == 99u && rec1->best_score == 36804u && rec1->best_ms > 0u,
+                    "native_dungeon_records persisted after first clear");
+            const auto rec_slow = store.record_dungeon_clear(acc, role_id, dgn_id, 0u, rec1->best_ms + 5000u, 2u, 80u, 10000u, 2000LL);
+            require(!rec_slow.improved && rec_slow.best_ms == rec1->best_ms &&
+                    rec_slow.prev_best_ms == rec1->best_ms && rec_slow.best_grade == 0u &&
+                    rec_slow.best_score == 36804u && rec_slow.clear_count == 2u,
+                    "slower clear keeps best record");
+            const auto fast_ms = rec1->best_ms > 500u ? rec1->best_ms - 500u : 500u;
+            const auto rec_fast = store.record_dungeon_clear(acc, role_id, dgn_id, 0u, fast_ms, 0u, 100u, 40000u, 3000LL);
+            require(rec_fast.improved && rec_fast.best_ms == fast_ms &&
+                    rec_fast.prev_best_ms == rec1->best_ms && rec_fast.best_rank_pct == 100u &&
+                    rec_fast.best_score == 40000u && rec_fast.clear_count == 3u,
+                    "faster clear updates best record and prev_best_ms");
+        }
         const auto n35_live = find_pkt_plain(seed, sent, mark, 0, 35);
         require(n35_live.size() >= 310 && n35_live[131] == 1, "NOTI 35 live >= 310 bytes with gold card");
         const auto expected_card_gold = gr::detail::u32le(std::span<const byte>(n35_live).subspan(136, 4));

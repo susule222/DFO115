@@ -38,6 +38,12 @@ from beads_refund_boxes_zh import (
     translate_box_and_clone,
     translate_refund_pot,
 )
+from quest_zh_catalog import (
+    QUEST_EXACT_KV,
+    QUEST_EXACT_VALUES,
+    sanitize_cn_speaker_tags,
+    translate_quest_or_mission,
+)
 
 WORK = Path(r"C:\Users\Li_P\.gemini\antigravity\brain\4559503f-450a-47a2-b180-6374ecd5dafa\scratch\pvf_sync")
 US_DIR = WORK / "us"
@@ -48,8 +54,10 @@ REPORT_PATH = Path(r"d:\DNF project\service\115US服务端\evidence\115us-ui-loc
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 ALPHA_RE = re.compile(r"[A-Za-z]{2,}")
 HANGUL_RE = re.compile(r"[\uac00-\ud7af]")
-FMT_RE = re.compile(r"%%|%[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j|t|I64|I32|I)?[diuoxXfFeEgGaAcspnS]")
+FMT_RE = re.compile(r"%%|%[-+#0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j|t|I64|I32|I)?[diuoxXfFeEgGaAcspnS]")
 TAG_RE = re.compile(r"<(?:tst|color|/|font|\d+::|npc::|item::|skill::|quest::)[^>]*>")
+REF_TAG_RE = re.compile(r"<\d+::[^>]+>")
+HANGUL_ONLY_RE = re.compile(r"[^\uac00-\ud7af]+")
 DNF_PH_RE = re.compile(r"^dnf_\d+$", re.I)
 
 SKIP_EXACT = {"<quorum>", "<decimal1>", "<decimal2>", "null", "dummy", "test", "Test", "TEST", "none", "N/A"}
@@ -89,15 +97,17 @@ def parse_kv(text: str) -> Dict[str, str]:
     return d
 
 
-def safe_cn_value(cn_v: str, us_v: str) -> bool:
+def safe_cn_value(cn_v: str, us_v: str, relax_visual_tags: bool = False) -> bool:
     cs = cn_v.strip()
     if not cs or not CJK_RE.search(cs):
         return False
-    if DNF_PH_RE.match(cs) or "dnf_" in cs.lower() or "后续确认" in cs:
+    if DNF_PH_RE.match(cs) or "dnf_" in cs.lower() or "后续确认" in cs or "((不使用" in cs:
         return False
     if fmt_sig(cn_v) != fmt_sig(us_v):
         return False
-    if tag_sig(cn_v) != tag_sig(us_v):
+    if REF_TAG_RE.findall(cn_v) != REF_TAG_RE.findall(us_v):
+        return False
+    if not relax_visual_tags and tag_sig(cn_v) != tag_sig(us_v):
         return False
     return True
 
@@ -650,6 +660,10 @@ def main() -> None:
         CURATED_EXACT_VALUES.setdefault(_ik, _iv)
     for _bk, _bv in BEAD_BOX_EXACT_VALUES.items():
         CURATED_EXACT_VALUES.setdefault(_bk, _bv)
+    for _qk, _qv in QUEST_EXACT_KV.items():
+        CURATED_EXACT_KV.setdefault(_qk, _qv)
+    for _qvk, _qvv in QUEST_EXACT_VALUES.items():
+        CURATED_EXACT_VALUES.setdefault(_qvk, _qvv)
     dstr_cn = load_dstr_cn()
     stats = {"tables": [], "total_l1": 0, "total_l2": 0, "total_l2_5": 0, "total_l2_6": 0, "total_l3": 0, "total_l4_dstr": 0, "total_regex": 0, "total_changed": 0}
     screenshot_hits: List[dict] = []
@@ -665,11 +679,28 @@ def main() -> None:
         for _kn, _cv in _gn.items():
             global_kor_norm.setdefault(_kn, _cv)
 
+    # Collect valid US NPC & Monster IDs once (for safe speaker-tag remapping/stripping)
+    valid_us_npcs = {"0"}
+    valid_us_mons: set = set()
+    for _k in (parse_kv(read_u16_str(us_str_dir / "npc.uv.str")[0]) if (us_str_dir / "npc.uv.str").exists() else {}):
+        if _k.startswith("name_") and "_" in _k:
+            valid_us_npcs.add(_k.split("_", 1)[1])
+    for _k in (parse_kv(read_u16_str(us_str_dir / "monster.uv.str")[0]) if (us_str_dir / "monster.uv.str").exists() else {}):
+        if _k.startswith("name_") and "_" in _k:
+            valid_us_mons.add(_k.split("_", 1)[1])
+    _ent_scan_re = re.compile(r"<(npc|monster)::(\d+)>")
+    for _up in sorted(us_str_dir.glob("*.uv.str")):
+        for _ek, _ev in _ent_scan_re.findall(read_u16_str(_up)[0]):
+            if _ek == "npc":
+                valid_us_npcs.add(_ev)
+            else:
+                valid_us_mons.add(_ev)
+
     # Pre-build skill EN->ZH dictionary for Platinum Emblems
     _us_st_raw = parse_kv(read_u16_str(us_str_dir / "stackable.uv.str")[0]) if (us_str_dir / "stackable.uv.str").exists() else {}
     _pat_st_prev = parse_kv(read_u16_str(PATCHED_DIR / "string" / "stackable.uv.str")[0]) if (PATCHED_DIR / "string" / "stackable.uv.str").exists() else {}
     skill_en2zh = build_skill_en2zh(us_str_dir, cn_str_dir, _us_st_raw, _pat_st_prev)
-    print(f"Loaded global_kor_norm={len(global_kor_norm)}, skill_en2zh={len(skill_en2zh)}, ITEM_EXACT_VALUES={len(ITEM_EXACT_VALUES)}")
+    print(f"Loaded global_kor_norm={len(global_kor_norm)}, skill_en2zh={len(skill_en2zh)}, valid_npcs={len(valid_us_npcs)}, valid_mons={len(valid_us_mons)}")
 
     for up in sorted(us_str_dir.glob("*.uv.str")):
         rel = f"string/{up.name}"
@@ -688,6 +719,14 @@ def main() -> None:
         us_kor_kv = parse_kv(read_u16_str(us_kor_path)[0]) if us_kor_path.exists() else {}
         us_tr_kv = parse_kv(read_u16_str(us_tr_path)[0]) if us_tr_path.exists() else {}
         kor_exact, kor_norm = build_kor_bridge_for_table(cn_kor_path, cn_tr_path, cn_chn_path)
+        kor_hangul: Dict[str, str] = {}
+        if cn_kv and cn_kor_path.exists():
+            for _kk, _kv in parse_kv(read_u16_str(cn_kor_path)[0]).items():
+                _cv = cn_kv.get(_kk)
+                if _cv and CJK_RE.search(_cv) and "dnf_" not in _cv.lower() and "后续确认" not in _cv and "((不使用" not in _cv:
+                    _hk = HANGUL_ONLY_RE.sub("", _kv)
+                    if len(_hk) >= 5 and _hk not in kor_hangul:
+                        kor_hangul[_hk] = _cv
 
         l1 = l2 = l2_5 = l2_6 = l3 = l4 = rx = rem_en = 0
         out_records: List[Tuple[str, Optional[str], Optional[str], str, Optional[str]]] = []
@@ -775,12 +814,17 @@ def main() -> None:
                         new_val = cand
                         src_tag = "l4"
 
-                # L1 exact same-table key match in 115CN *.chn.str
+                # L1 exact same-table key match in 115CN *.chn.str (strict first, then relaxed visual/speaker tags)
                 if new_val is None and key in cn_kv:
                     cand = cn_kv[key]
                     if safe_cn_value(cand, val):
                         new_val = cand
                         src_tag = "l1"
+                    elif safe_cn_value(cand, val, relax_visual_tags=True):
+                        san = sanitize_cn_speaker_tags(cand, val, valid_us_npcs, valid_us_mons)
+                        if san is not None and fmt_sig(san) == fmt_sig(val):
+                            new_val = san
+                            src_tag = "l1"
 
                 # L2 Korean bridge (US *.kor.str / *.translate.str -> CN *.kor.str / *.translate.str -> CN *.chn.str)
                 if new_val is None:
@@ -795,6 +839,16 @@ def main() -> None:
                         if cand is not None and safe_cn_value(cand, val):
                             new_val = cand
                             src_tag = "l2"
+                        else:
+                            # Hangul-only normalized bridge (ignores differing <npc::...>/punctuation)
+                            hk = HANGUL_ONLY_RE.sub("", kr_s)
+                            if len(hk) >= 5 and hk in kor_hangul:
+                                cand2 = kor_hangul[hk]
+                                if safe_cn_value(cand2, val, relax_visual_tags=True):
+                                    san = sanitize_cn_speaker_tags(cand2, val, valid_us_npcs, valid_us_mons)
+                                    if san is not None and fmt_sig(san) == fmt_sig(val):
+                                        new_val = san
+                                        src_tag = "l2"
 
                 # Global cross-table CN Korean bridge fallback
                 if new_val is None:
@@ -806,6 +860,21 @@ def main() -> None:
                             if safe_cn_value(cand, val):
                                 new_val = cand
                                 src_tag = "l2"
+
+                # Quest & Mission deterministic template rules
+                if new_val is None and base_name in ("quest", "epicquest", "mission", "live_quest", "cinematic"):
+                    cand = translate_quest_or_mission(base_name, vs)
+                    if (
+                        cand
+                        and cand != val
+                        and CJK_RE.search(cand)
+                        and fmt_sig(cand) == fmt_sig(val)
+                        and REF_TAG_RE.findall(cand) == REF_TAG_RE.findall(val)
+                        and "\n" not in cand
+                        and "\r" not in cand
+                    ):
+                        new_val = cand
+                        src_tag = "rx"
 
             if new_val is not None and new_val != val:
                 if key.startswith("name_") and CJK_RE.search(new_val):

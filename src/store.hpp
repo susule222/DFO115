@@ -520,6 +520,25 @@ public:
     std::int64_t extend_account_contract(std::int64_t account, std::uint8_t contract_type,
                                          std::int64_t add_seconds, std::int64_t now_unix);
 
+    // Per-character dungeon clear best records (NOTI 34 best_ms / prev_best_ms / improved).
+    struct DungeonClearRecord {
+        std::uint32_t dungeon_id{};
+        std::uint8_t difficulty{};
+        std::uint32_t best_ms{};
+        std::uint32_t prev_best_ms{};
+        std::uint8_t best_grade{8};
+        std::uint8_t best_rank_pct{};
+        std::uint32_t best_score{};
+        std::uint32_t clear_count{};
+        bool improved{};
+    };
+    std::optional<DungeonClearRecord> load_dungeon_record(
+        std::int64_t account, std::int64_t role, std::uint32_t dungeon_id, std::uint8_t difficulty);
+    DungeonClearRecord record_dungeon_clear(
+        std::int64_t account, std::int64_t role, std::uint32_t dungeon_id, std::uint8_t difficulty,
+        std::uint32_t elapsed_ms, std::uint8_t grade, std::uint8_t rank_pct,
+        std::uint32_t combat_score, std::int64_t now_utc_ms);
+
     // Generalized inventory / equipment helpers (preserving legacy coat10400/move APIs above)
     struct InventoryGrantPolicy {
         std::uint16_t slot_min{65};

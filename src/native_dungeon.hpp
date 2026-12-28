@@ -430,23 +430,40 @@ inline Bytes encode_boss_check_confirmed(std::uint16_t target) {
 }
 
 struct PlayResultRequest {
+    std::uint16_t style_score{};
     std::uint16_t actor{};
+    std::uint32_t combat_score{};
     byte rank_point{};
     bool parsed_solo{};
 };
 
-// CMD 46 (REQUEST_PLAY_RESULT, 0x145f1fd56): 113B plaintext + 4B MD5 folded = 117B (AES slot 4 -> 128B).
-// Solo row has p[0]==0, p[3]==1, u16 actor at [4..5], u8 rank_point at [10].
+// Map DFO.exe CMD 46 body[10] rank percentage (0..100) to NOTI 34 grade index
+// (0=SSS, 1=SS, 2=S, 3=A, 4=B, 5=C, 6=D, 8=F). Preserves 1..6 legacy test inputs.
+inline byte rank_grade_from_percent(byte rank_pct) noexcept {
+    if (rank_pct >= 95u) return 0u; // SSS
+    if (rank_pct >= 85u) return 1u; // SS
+    if (rank_pct >= 75u) return 2u; // S
+    if (rank_pct >= 60u) return 3u; // A
+    if (rank_pct >= 45u) return 4u; // B
+    if (rank_pct >= 25u) return 5u; // C
+    if (rank_pct >= 10u) return 6u; // D
+    if (rank_pct >= 1u && rank_pct <= 6u) return static_cast<byte>(6u - rank_pct);
+    return 8u; // F
+}
+
+// CMD 46 (REQUEST_PLAY_RESULT, 0x145f1fc60..0x145f20017): 113B plaintext + 4B MD5 folded = 117B (AES slot 4 -> 128B).
+// Solo row has p[0]==0, p[1..2]=u16 style_score, p[3]==1, u16 actor at [4..5],
+// u32 combat_score at [6..9], u8 rank_percent at [10].
 // Also accepts zero-filled 128B frames from tests (parsed_solo=false).
 inline std::optional<PlayResultRequest> decode_play_result(std::span<const byte> body) {
     if (body.size() < 113 || body.size() > 128) return std::nullopt;
     if (body[0] == 0 && body[3] == 1) {
         const auto actor = detail::u16(body, 4);
         if (actor == 0 || actor == 0xffffu) return std::nullopt;
-        return PlayResultRequest{actor, body[10], true};
+        return PlayResultRequest{detail::u16(body, 1), actor, detail::u32(body, 6), body[10], true};
     }
     if (body[0] == 0 && body[3] == 0) {
-        return PlayResultRequest{0, body[10], false};
+        return PlayResultRequest{detail::u16(body, 1), 0, detail::u32(body, 6), body[10], false};
     }
     return std::nullopt;
 }
@@ -454,12 +471,14 @@ inline std::optional<PlayResultRequest> decode_play_result(std::span<const byte>
 // NOTI 34 (PLAY_RESULT, 0x1453a2340): 31-byte solo layout
 inline Bytes encode_play_result_notice(std::uint16_t actor, byte grade, byte rank,
                                        std::uint32_t elapsed_ms, std::uint32_t best_ms,
-                                       bool all_clear, bool improved) {
+                                       bool all_clear, bool improved,
+                                       std::uint32_t prev_best_ms = 0u,
+                                       byte bonus_rank_pct = 0u) {
     Bytes out;
     out.reserve(31);
     detail::put_u8(out, grade);
     detail::put_u32(out, elapsed_ms);
-    detail::put_u8(out, 0);
+    detail::put_u8(out, bonus_rank_pct);
     detail::put_u8(out, rank);
     detail::put_u8(out, all_clear ? byte{1} : byte{0});
     detail::put_u8(out, 1); // participant count = 1
@@ -467,7 +486,7 @@ inline Bytes encode_play_result_notice(std::uint16_t actor, byte grade, byte ran
     detail::put_u32(out, best_ms);
     detail::put_u32(out, improved ? 0u : 0xffffffffu);
     detail::put_u32(out, 0);
-    detail::put_u32(out, 0);
+    detail::put_u32(out, prev_best_ms);
     detail::put_u32(out, 0xffffffffu);
     return out;
 }
@@ -487,11 +506,17 @@ struct ClearRewardState {
     std::uint32_t base_exp{};
     std::uint32_t score_exp{};
     std::uint32_t monster_exp{};
+    std::uint32_t contract_bonus_exp{};
+    std::uint32_t quest_base_exp{};
+    std::uint32_t quest_bonus_exp{};
     std::array<std::vector<CardReward>, 8> cards{};
 };
 
 // NOTI 35 (CLEAR_REWARD, 0x1453975f0): 281-byte 2.38 baseline + Group 0 card rows (29B each).
-// Preserves exact reader offsets: [167]=1 (result window), [169..172]=monster_exp, [265]=0xffffffff, [277]=0xffffffff.
+// Preserves exact reader offsets:
+//   [0]=base_exp, [4]=score_exp, [16]=contract_flag, [17]=contract_bonus_exp,
+//   [167]=1 (result window), [169]=monster_exp, [173]=quest_base_exp, [177]=quest_total_exp,
+//   [265]=0xffffffff, [277]=0xffffffff.
 inline Bytes encode_clear_reward(const ClearRewardState& state) {
     const auto base = state.base_exp == 0 ? 1u : state.base_exp;
     Bytes out(131, 0);
@@ -500,6 +525,10 @@ inline Bytes encode_clear_reward(const ClearRewardState& state) {
     };
     put_at(out, 0, base);
     put_at(out, 4, state.score_exp);
+    if (state.contract_bonus_exp > 0u) {
+        out[16] = 1;
+        put_at(out, 17, state.contract_bonus_exp);
+    }
     // Card Group 0: 8 participant slots, each u8 count + count * (u32 template, u32 amount, 21B metadata)
     for (std::size_t slot = 0; slot < 8; ++slot) {
         const auto& rows = state.cards[slot];
@@ -516,6 +545,9 @@ inline Bytes encode_clear_reward(const ClearRewardState& state) {
     out.resize(tail_base + 142, 0);
     out[tail_base + (167 - 139)] = 1; // result-window flag
     put_at(out, tail_base + (169 - 139), state.monster_exp);
+    put_at(out, tail_base + (173 - 139), state.quest_base_exp);
+    const std::uint64_t q_total = static_cast<std::uint64_t>(state.quest_base_exp) + state.quest_bonus_exp;
+    put_at(out, tail_base + (177 - 139), static_cast<std::uint32_t>(std::min<std::uint64_t>(q_total, 0xffffffffULL)));
     put_at(out, tail_base + (265 - 139), 0xffffffffu);
     put_at(out, tail_base + (277 - 139), 0xffffffffu);
     return out;
