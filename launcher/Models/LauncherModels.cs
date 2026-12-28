@@ -210,7 +210,9 @@ public sealed class GmDatabaseSnapshot
     public List<GmAccount> Accounts { get; set; } = new();
     public List<GmCharacter> Characters { get; set; } = new();
     public List<GmInventoryItem> Inventory { get; set; } = new();
+    public List<GmInventoryItem> AvatarInventory { get; set; } = new();
     public List<GmInventoryItem> Equipment { get; set; } = new();
+    public int MisplacedItemCount { get; set; }
     public List<GmTutorialFlag> Tutorials { get; set; } = new();
     public List<GmQuestEntry> Quests { get; set; } = new();
     public List<GmOptionItem> Options { get; set; } = new();
@@ -406,6 +408,21 @@ public sealed class CatalogItem
     public int IconFrame { get; set; } = 0;
     public string VariationCode { get; set; } = "";
     public string AvatarSlot { get; set; } = "";
+    public string TargetSpace { get; set; } = "bag"; // bag | avatar | unsupported
+    public string BagTab { get; set; } = "equip"; // equip | consumable | material | quest | profession | emblem | avatar | unsupported
+}
+
+public sealed class ItemPlacementRoute
+{
+    public string Space { get; set; } = "bag"; // bag | avatar | unsupported
+    public string BagTab { get; set; } = "equip"; // equip | consumable | material | quest | profession | emblem | avatar | unsupported
+    public string TabLabel { get; set; } = "装备栏";
+    public int SlotMin { get; set; } = 9;
+    public int SlotMax { get; set; } = 48;
+    public bool Stackable { get; set; }
+    public int DefaultDurability { get; set; }
+    public char ServerCode { get; set; } = '?';
+    public string RejectReason { get; set; } = "";
 }
 
 public sealed class CatalogItemBrief
@@ -456,6 +473,7 @@ public sealed class GrantItemRequest
     public int? ExplicitSlot { get; set; }
     public int RangeMin { get; set; } = 9;
     public int RangeMax { get; set; } = 48;
+    public string? Space { get; set; }
 }
 
 // ==================== Avatar Dynamic Preview Models ====================

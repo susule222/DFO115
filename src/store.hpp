@@ -360,6 +360,19 @@ public:
         std::uint32_t consecutive_days{1u};
         std::string weekly_config_hex;
         std::string squad_blob_hex;
+        std::uint32_t last_login_day{0u};
+    };
+    struct CreatureItemRecord {
+        std::uint16_t slot{};
+        std::uint32_t template_id{};
+        std::string nickname;
+        std::uint16_t hunger{100};
+        std::uint8_t level{1};
+        std::uint32_t exp{};
+        std::uint32_t artifact_red{};
+        std::uint32_t artifact_blue{};
+        std::uint32_t artifact_green{};
+        std::int64_t revision{1};
     };
     struct AdventureShopBuyRecord {
         std::uint32_t item_id{};
@@ -577,6 +590,20 @@ public:
         std::uint16_t slot_a, std::uint16_t slot_b);
     void swap_any_inventory_slots(std::int64_t account, std::int64_t role,
         std::uint16_t slot_a, std::uint16_t slot_b);
+    // Same-space=0 move supporting stack merge/split when stackable & same template.
+    // Returns true if stack counts changed (merge or split), false if plain slot swap.
+    bool move_or_merge_inventory_slots(std::int64_t account, std::int64_t role,
+        std::uint16_t src_slot, std::uint16_t dst_slot, std::uint32_t requested_count,
+        std::uint32_t stack_limit);
+
+    // Personal Safe (space=2) and Account Vault (space=0x2d) persistence.
+    std::vector<NativeInventoryItem> load_cargo_items(std::int64_t account, std::int64_t role,
+        std::uint8_t cargo_space);
+    void exchange_bag_and_cargo(std::int64_t account, std::int64_t role,
+        std::uint16_t bag_slot, std::uint8_t cargo_space, std::uint16_t cargo_slot,
+        std::uint32_t count = 0);
+    void swap_cargo_slots(std::int64_t account, std::int64_t role,
+        std::uint8_t cargo_space, std::uint16_t slot_a, std::uint16_t slot_b);
 
     ExpertJobState load_expert_job(std::int64_t account, std::int64_t role);
     void save_expert_job(std::int64_t account, std::int64_t role, const ExpertJobState& state);
@@ -643,15 +670,31 @@ public:
     void swap_worn_avatars(std::int64_t account, std::int64_t role,
         std::uint16_t slot_a, std::uint16_t slot_b);
 
+    // Creature / Pet Inventory (space=7) and Worn Creatures (space=3)
+    std::vector<CreatureItemRecord> load_creature_inventory(std::int64_t account, std::int64_t role);
+    CreatureItemRecord add_creature_item(std::int64_t account, std::int64_t role, std::uint32_t template_id,
+                                         std::string_view nickname = "");
+    bool delete_creature_item(std::int64_t account, std::int64_t role, std::uint16_t slot);
+    void swap_creature_bag_slots(std::int64_t account, std::int64_t role,
+        std::uint16_t slot_a, std::uint16_t slot_b);
+    std::vector<CreatureItemRecord> load_worn_creatures(std::int64_t account, std::int64_t role);
+    EquipmentExchangeResult exchange_worn_creature(std::int64_t account, std::int64_t role,
+        std::uint16_t bag_slot, std::uint16_t worn_slot);
+    std::optional<CreatureItemRecord> feed_creature(std::int64_t account, std::int64_t role,
+        std::uint8_t space, std::uint16_t slot, std::uint16_t delta_hunger);
+    bool rename_creature(std::int64_t account, std::int64_t role,
+        std::uint8_t space, std::uint16_t slot, std::string_view nickname);
+
     // Account-level Explorer Club / Adventure Club persistence
     AdventureProfileRecord load_adventure_profile(std::int64_t account);
     void save_adventure_profile(std::int64_t account, const AdventureProfileRecord& rec);
     bool adventure_club_name_exists(std::string_view name, std::int64_t exclude_account = 0);
-    std::vector<AdventureShopBuyRecord> load_adventure_shop_buys(std::int64_t account);
-    std::uint32_t increment_adventure_shop_buy(std::int64_t account, std::uint32_t item_id, std::uint32_t delta);
+    std::vector<AdventureShopBuyRecord> load_adventure_shop_buys(std::int64_t account, std::uint32_t current_ym = 0);
+    std::uint32_t increment_adventure_shop_buy(std::int64_t account, std::uint32_t item_id, std::uint32_t delta, std::uint32_t current_ym = 0);
     std::vector<AdventureCollectionSlotRecord> load_adventure_collection(std::int64_t account);
     void upsert_adventure_collection_slot(std::int64_t account, std::uint8_t group_id, std::uint8_t slot_idx, std::uint32_t char_id);
-    void clear_adventure_collection_slot(std::int64_t account, std::uint8_t slot_idx);
+    void clear_adventure_collection_slot(std::int64_t account, std::uint8_t slot_idx,
+        std::optional<std::uint8_t> group_id = std::nullopt);
     std::vector<AdventureAchievementRecord> load_adventure_achievements(std::int64_t account);
     void upsert_adventure_achievement(std::int64_t account, const AdventureAchievementRecord& rec);
     void upsert_adventure_achievements(std::int64_t account, const std::vector<AdventureAchievementRecord>& recs);

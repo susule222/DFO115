@@ -592,7 +592,11 @@ public sealed class MainForm : Form
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
                 var roleId = Long(payload, "roleId");
-                await Task.Run(() => _gm.UpsertInventoryItem(dbPath, roleId, Int(payload, "slot"), Long(payload, "templateId"), Long(payload, "data"), Int(payload, "durability")));
+                var space = Str(payload, "space", "bag");
+                if (string.Equals(space, "avatar", StringComparison.OrdinalIgnoreCase))
+                    await Task.Run(() => _gm.UpsertAvatarItem(dbPath, roleId, Int(payload, "slot"), Long(payload, "templateId"), Long(payload, "data")));
+                else
+                    await Task.Run(() => _gm.UpsertInventoryItem(dbPath, roleId, Int(payload, "slot"), Long(payload, "templateId"), Long(payload, "data"), Int(payload, "durability")));
                 var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
                 return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
@@ -600,7 +604,11 @@ public sealed class MainForm : Form
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
                 var roleId = Long(payload, "roleId");
-                await Task.Run(() => _gm.DeleteInventoryItem(dbPath, roleId, Int(payload, "slot")));
+                var space = Str(payload, "space", "bag");
+                if (string.Equals(space, "avatar", StringComparison.OrdinalIgnoreCase))
+                    await Task.Run(() => _gm.DeleteAvatarItem(dbPath, roleId, Int(payload, "slot")));
+                else
+                    await Task.Run(() => _gm.DeleteInventoryItem(dbPath, roleId, Int(payload, "slot")));
                 var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
                 return new { snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
             }
@@ -608,19 +616,30 @@ public sealed class MainForm : Form
             {
                 var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
                 var roleId = Long(payload, "roleId");
+                var tplId = Long(payload, "templateId");
+                var explicitSpace = Str(payload, "explicitSpace", "");
                 int? explicitSlot = payload.TryGetProperty("explicitSlot", out var es) && es.ValueKind == JsonValueKind.Number && es.TryGetInt32(out var esv) && esv > 0
                     ? esv : null;
-                var assigned = await Task.Run(() => _gm.GrantItemAutoSlot(
+                var route = await Task.Run(() => _catalog.ResolvePlacementRoute(tplId));
+                var routed = await Task.Run(() => _gm.GrantItemRouted(
                     dbPath,
                     roleId,
-                    Long(payload, "templateId"),
+                    tplId,
                     Long(payload, "data"),
                     Int(payload, "durability"),
+                    route,
                     explicitSlot,
-                    Int(payload, "rangeMin", 9),
-                    Int(payload, "rangeMax", 48)));
+                    string.IsNullOrWhiteSpace(explicitSpace) ? null : explicitSpace));
                 var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
-                return new { assignedSlot = assigned, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
+                return new
+                {
+                    assignedSlot = routed.AssignedSlot,
+                    space = routed.Space,
+                    bagTab = routed.BagTab,
+                    tabLabel = routed.TabLabel,
+                    snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)),
+                    liveSync
+                };
             }
             case "gm.batchGrant":
             {
@@ -629,9 +648,32 @@ public sealed class MainForm : Form
                 var items = payload.TryGetProperty("items", out var arr)
                     ? JsonSerializer.Deserialize<List<GrantItemRequest>>(arr.GetRawText(), JsonDefaults.Options) ?? []
                     : [];
-                var slots = await Task.Run(() => _gm.BatchGrantItems(dbPath, roleId, items));
+                var routed = await Task.Run(() => _gm.BatchGrantItemsRouted(dbPath, roleId, items, _catalog.ResolvePlacementRoute));
                 var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
-                return new { assignedSlots = slots, snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)), liveSync };
+                return new
+                {
+                    assignedSlots = routed.AssignedSlots,
+                    bagTab = routed.PrimaryBagTab,
+                    bagCount = routed.BagCount,
+                    avatarCount = routed.AvatarCount,
+                    snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)),
+                    liveSync
+                };
+            }
+            case "gm.repairInventory":
+            {
+                var dbPath = Str(payload, "dbPath", _config.Current.ActiveDbPath);
+                var roleId = Long(payload, "roleId");
+                var res = await Task.Run(() => _gm.RepairMisplacedItems(dbPath, roleId, _catalog.ResolvePlacementRoute));
+                var liveSync = await _runtime.SyncLiveGmAsync(dbPath, roleId, "items");
+                return new
+                {
+                    movedToAvatar = res.MovedToAvatar,
+                    relocatedInBag = res.RelocatedInBag,
+                    normalized = res.Normalized,
+                    snapshot = await Task.Run(() => _gm.InspectDatabase(dbPath)),
+                    liveSync
+                };
             }
 
             // Item Catalog (PVF cached in SQLite)

@@ -30,6 +30,8 @@ enum class Category : std::uint8_t {
     Profession = 5,
     Emblem = 6,
     NonSpace0 = 7,
+    Avatar = 8,
+    Creature = 9,
 };
 
 struct SlotRange {
@@ -62,6 +64,14 @@ inline constexpr bool is_stackable_category(Category c) noexcept {
     return c >= Category::Consumable && c <= Category::Emblem;
 }
 
+inline constexpr bool is_avatar_category(Category c) noexcept {
+    return c == Category::Avatar;
+}
+
+inline constexpr bool is_creature_category(Category c) noexcept {
+    return c == Category::Creature;
+}
+
 inline constexpr const char* category_name(Category c) noexcept {
     switch (c) {
     case Category::Equipment:  return "equipment";
@@ -71,6 +81,8 @@ inline constexpr const char* category_name(Category c) noexcept {
     case Category::Profession: return "profession";
     case Category::Emblem:     return "emblem";
     case Category::NonSpace0:  return "non_space0";
+    case Category::Avatar:     return "avatar";
+    case Category::Creature:   return "creature";
     default:                   return "unknown";
     }
 }
@@ -84,6 +96,8 @@ inline constexpr Category category_from_code(char ch) noexcept {
     case 'P': return Category::Profession;
     case 'B': return Category::Emblem;
     case 'X': return Category::NonSpace0;
+    case 'A': return Category::Avatar;
+    case 'R': return Category::Creature;
     default:  return Category::Unknown;
     }
 }

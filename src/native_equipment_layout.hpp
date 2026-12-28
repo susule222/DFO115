@@ -59,6 +59,8 @@ struct WornRecordItem {
     std::uint32_t data{};
     std::uint16_t durability{};
     bool is_avatar{false};
+    std::uint32_t option_val{0};
+    std::int64_t expire_unix{0};
 };
 
 inline std::array<byte, 12> encode_general_success_ack(const Request& r) {
@@ -110,7 +112,14 @@ inline std::vector<byte> encode_noti14_worn_items(std::span<const WornRecordItem
         row[11] = static_cast<byte>(it.durability);
         row[12] = static_cast<byte>(it.durability >> 8);
         out.insert(out.end(), row.begin(), row.end());
-        if (it.is_avatar) out.insert(out.end(), 12, 0); // Tr1(u32) + Tr2(u32) + IsAvatarItem(u32)
+        if (it.is_avatar) {
+            // 12B avatar trailer: Tr1(u32 option_val) + Tr2(u32 expire_unix) + IsAvatarItem(u32)
+            const std::uint32_t tr2 = (it.expire_unix > 0 && it.expire_unix <= 0x7fffffffll)
+                ? static_cast<std::uint32_t>(it.expire_unix) : 0u;
+            for (unsigned i = 0; i < 4; ++i) out.push_back(static_cast<byte>(it.option_val >> (8 * i)));
+            for (unsigned i = 0; i < 4; ++i) out.push_back(static_cast<byte>(tr2 >> (8 * i)));
+            out.insert(out.end(), 4, 0);
+        }
     }
     return out;
 }
@@ -151,7 +160,11 @@ inline std::vector<byte> encode_noti328_worn_appearance(std::uint16_t actor_id,
         out.push_back(0);                           // 0x1453b1fd0
         put16(out, 0);                              // 0x1453b1fda
         if (it->is_avatar) {
-            out.insert(out.end(), 8, 0);            // 0x1453b1ff0 Tr1 + 0x1453b200e Tr2
+            // 0x1453b1ff0 Tr1(option_val) + 0x1453b200e Tr2(expire_unix)
+            put32(out, it->option_val);
+            const std::uint32_t tr2 = (it->expire_unix > 0 && it->expire_unix <= 0x7fffffffll)
+                ? static_cast<std::uint32_t>(it->expire_unix) : 0u;
+            put32(out, tr2);
         }
         // Verified trailing fields 0x1453b2096..0x1453b245f = 86 zero bytes
         out.insert(out.end(), 86, 0);

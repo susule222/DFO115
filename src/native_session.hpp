@@ -28,6 +28,7 @@
 #include "native_fame.hpp"
 #include "native_buff.hpp"
 #include "native_profession.hpp"
+#include "native_creature.hpp"
 #include "native_disjoint.hpp"
 #include "native_guild.hpp"
 #include "native_events.hpp"
@@ -38,6 +39,7 @@
 #include "store.hpp"
 #include <bitset>
 #include <chrono>
+#include <ctime>
 #include <functional>
 #include <memory>
 #include <unordered_set>
@@ -430,6 +432,15 @@ private:
                 base.recovery_jump={cs.hit_recovery,cs.jump_power};
                 base.inventory=cs.inventory_limit;
             }
+            const auto adv_prof=store_.load_adventure_profile(account);
+            const auto adv_bonus=effective_adventure_catalog().stat_bonus_for_level(std::max<std::uint32_t>(1u,adv_prof.club_level));
+            if(adv_bonus>0u){
+                const auto add_u16=[adv_bonus](std::uint16_t v)->std::uint16_t{
+                    const std::uint32_t sum=static_cast<std::uint32_t>(v)+adv_bonus;
+                    return sum>0xffffu?0xffffu:static_cast<std::uint16_t>(sum);
+                };
+                base.core={add_u16(base.core[0]),add_u16(base.core[1]),add_u16(base.core[2]),add_u16(base.core[3])};
+            }
         }
         return base;
     }
@@ -455,19 +466,25 @@ private:
     std::vector<Bytes> build_full_worn_frames(std::int64_t account,std::int64_t role_id,std::size_t* out_count=nullptr) const {
         const auto worn_eq=store_.load_equipment_any(account,role_id);
         const auto worn_av=store_.load_worn_avatars(account,role_id);
+        const auto worn_cr=store_.load_worn_creatures(account,role_id);
         std::vector<native_equipment::WornRecordItem> av_items;
         av_items.reserve(worn_av.size());
         for(const auto& a:worn_av){
-            if(a.slot<=49&&a.template_id!=0) av_items.push_back({a.slot,a.template_id,1u,0u,true});
+            if(a.slot<=49&&a.template_id!=0) av_items.push_back({a.slot,a.template_id,1u,0u,true,a.option_val,a.expire_unix});
         }
         std::vector<native_equipment::WornRecordItem> all_noti14;
-        all_noti14.reserve(worn_eq.size()+av_items.size());
+        all_noti14.reserve(worn_eq.size()+av_items.size()+worn_cr.size());
         for(const auto& e:worn_eq){
             if(e.slot>=1&&e.slot<=49&&e.template_id!=0){
-                all_noti14.push_back({static_cast<std::uint16_t>(e.slot),e.template_id,e.data,e.durability,false});
+                all_noti14.push_back({static_cast<std::uint16_t>(e.slot),e.template_id,e.data,e.durability,false,0u,0});
             }
         }
         for(const auto& a:av_items) all_noti14.push_back(a);
+        for(const auto& c:worn_cr){
+            if(c.slot<=49&&c.template_id!=0){
+                all_noti14.push_back({c.slot,c.template_id,c.hunger,0u,false,0u,0});
+            }
+        }
         if(out_count)*out_count=all_noti14.size();
         std::vector<Bytes> frames;
         if(!av_items.empty()&&role_id>0&&role_id<65535){
@@ -479,6 +496,16 @@ private:
                 seed_,14,native_equipment::encode_noti14_worn_items(all_noti14),0));
         }
         return frames;
+    }
+    void emit_appearance_update(std::int64_t account,std::int64_t role_id) {
+        if(!scenario_.full_systems_enabled||role_id<=0||role_id>=65535) return;
+        const auto worn_av=store_.load_worn_avatars(account,role_id);
+        std::vector<native_equipment::WornRecordItem> items;
+        items.reserve(worn_av.size());
+        for(const auto& a:worn_av){
+            if(a.slot<=47&&a.template_id!=0) items.push_back({a.slot,a.template_id,1u,0u,true,a.option_val,a.expire_unix});
+        }
+        send(328,native_equipment::encode_noti328_worn_appearance(static_cast<std::uint16_t>(role_id),items),0);
     }
     void select(std::span<const byte> payload,std::int64_t account){
         if(payload.size()!=16||!std::all_of(payload.begin()+4,payload.end(),[](byte b){return b==0;}))
@@ -616,8 +643,19 @@ private:
         const auto skill_payload=scenario_.skill_tree_enabled
             ? encode_skill_trees(level,*skill_trees)
             : (scenario_.replay_saved_slayer?replay_skill_info(slots,level):native_baseline::slayer_skill_info());
-        const auto cargo_safe=native_login::response(seed_,13,native_inventory::cargo_space(2,24),0);
-        const auto cargo_vault=native_login::response(seed_,13,native_inventory::cargo_space(0x2d,8),0);
+        std::vector<native_inventory::OrdinaryItem> safe_rows, vault_rows;
+        if(scenario_.full_systems_enabled){
+            for(const auto& it:store_.load_cargo_items(account,role.id,2u)){
+                if(it.slot>0&&it.slot<=0x7fff&&it.template_id>0)
+                    safe_rows.push_back({static_cast<std::uint16_t>(it.slot),it.template_id,it.data,it.durability});
+            }
+            for(const auto& it:store_.load_cargo_items(account,role.id,0x2du)){
+                if(it.slot>0&&it.slot<=0x7fff&&it.template_id>0)
+                    vault_rows.push_back({static_cast<std::uint16_t>(it.slot),it.template_id,it.data,it.durability});
+            }
+        }
+        const auto cargo_safe=native_login::response(seed_,13,native_inventory::cargo_space(2,24,safe_rows),0);
+        const auto cargo_vault=native_login::response(seed_,13,native_inventory::cargo_space(0x2d,8,vault_rows),0);
         const auto seen_cinematics=native_login::response(seed_,1352,native_misc::encode_seen_cinematics_all(),0);
         const auto story_digest=native_login::response(seed_,1370,native_misc::encode_story_digest_level(digest_level),0);
         const std::array<Bytes,7> batch{
@@ -808,18 +846,18 @@ private:
             frame.id==31||frame.id==32||frame.id==33||frame.id==34||frame.id==36||frame.id==37||frame.id==39||
             frame.id==42||frame.id==43||frame.id==45||frame.id==46||frame.id==475||
             frame.id==62||frame.id==63||frame.id==64||frame.id==67||frame.id==68||frame.id==69||frame.id==70||frame.id==71||frame.id==72||frame.id==73||frame.id==74||frame.id==75||
-            frame.id==78||frame.id==79||frame.id==95||frame.id==96||frame.id==117||frame.id==118||frame.id==132||frame.id==134||frame.id==135||frame.id==139||frame.id==140||frame.id==141||
+            frame.id==78||frame.id==79||frame.id==81||frame.id==95||frame.id==96||frame.id==117||frame.id==118||frame.id==132||frame.id==134||frame.id==135||frame.id==139||frame.id==140||frame.id==141||
             frame.id==153||frame.id==154||frame.id==156||frame.id==158||frame.id==160||frame.id==179||
             frame.id==182||frame.id==183||frame.id==184||frame.id==185||frame.id==186||frame.id==187||frame.id==188||frame.id==189||frame.id==195||frame.id==200||
             frame.id==224||frame.id==235||frame.id==236||frame.id==238||frame.id==239||frame.id==240||
             frame.id==247||frame.id==248||frame.id==249||frame.id==252||frame.id==260||frame.id==261||
-            frame.id==265||frame.id==290||frame.id==303||frame.id==309||frame.id==310||frame.id==334||frame.id==339||frame.id==340||frame.id==341||
+            frame.id==265||frame.id==272||frame.id==290||frame.id==303||frame.id==309||frame.id==310||frame.id==334||frame.id==339||frame.id==340||frame.id==341||
             frame.id==342||frame.id==343||frame.id==346||frame.id==347||frame.id==348||
             frame.id==355||frame.id==365||frame.id==375||frame.id==404||frame.id==405||frame.id==408||frame.id==409||frame.id==462||frame.id==469||
             frame.id==507||frame.id==510||frame.id==560||frame.id==585||frame.id==603||frame.id==637||frame.id==643||
             frame.id==680||frame.id==681||frame.id==707||frame.id==731||frame.id==736||
             frame.id==737||frame.id==738||frame.id==740||frame.id==741||frame.id==753||
-            frame.id==754||frame.id==782||frame.id==783||
+            frame.id==754||frame.id==782||frame.id==783||frame.id==874||
             frame.id==1301||frame.id==1395||frame.id==1406||frame.id==1417||frame.id==1418||
             frame.id==1430||frame.id==1431||frame.id==1436||frame.id==1438||frame.id==1445||frame.id==1446||
             frame.id==1468||frame.id==1469||frame.id==1470||frame.id==1491||
@@ -1509,8 +1547,29 @@ private:
                     if((s_sp==0&&d_sp==3)||(s_sp==3&&d_sp==0)){
                         const auto bag_slot=(s_sp==0)?request.source_slot:request.destination_slot;
                         const auto equip_slot=(s_sp==0)?request.destination_slot:request.source_slot;
+                        if(bag_slot<9u||bag_slot>64u){
+                            throw dfo::NativeEquipmentRejected("equipment exchange requires equipment tab slot 9..64");
+                        }
+                        if(equip_slot<=11u){
+                            throw dfo::NativeEquipmentRejected("equipment cannot be worn in avatar slot");
+                        }
+                        if(scenario_.item_catalog){
+                            const auto inv=store_.native_inventory(account,role);
+                            for(const auto& it:inv){
+                                if(it.slot==static_cast<int>(bag_slot)){
+                                    if(const auto* def=scenario_.item_catalog->find(it.template_id)){
+                                        if(def->category!=native_item::Category::Equipment&&
+                                           def->category!=native_item::Category::Unknown){
+                                            throw dfo::NativeEquipmentRejected("non-equipment item cannot be equipped");
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
                         const auto res=store_.exchange_equipment_any(account,role,bag_slot,equip_slot);
                         send(19,native_equipment::encode_general_success_ack(request));
+                        if(equip_slot==12u||equip_slot==13u) emit_appearance_update(account,role);
                         refresh_fame(account,role);
                         record("equipment_exchange_committed","\"character_id\":"+std::to_string(role)+
                                ",\"bag_slot\":"+std::to_string(bag_slot)+
@@ -1523,6 +1582,7 @@ private:
                         const auto worn_slot=(s_sp==1)?request.destination_slot:request.source_slot;
                         const auto res=store_.exchange_worn_avatar(account,role,bag_slot,worn_slot);
                         send(19,native_equipment::encode_general_success_ack(request));
+                        emit_appearance_update(account,role);
                         refresh_fame(account,role);
                         record("avatar_exchange_committed","\"character_id\":"+std::to_string(role)+
                                ",\"bag_slot\":"+std::to_string(bag_slot)+
@@ -1530,10 +1590,57 @@ private:
                                ",\"action\":"+quoted(action_name(res.action))+
                                ",\"worn_template_after\":"+std::to_string(res.worn_template_after)+
                                ",\"bag_template_after\":"+std::to_string(res.bag_template_after));
-                    } else if(s_sp==0&&d_sp==0){
-                        store_.swap_any_inventory_slots(account,role,request.source_slot,request.destination_slot);
+                    } else if((s_sp==7&&d_sp==3)||(s_sp==3&&d_sp==7)){
+                        const auto bag_slot=(s_sp==7)?request.source_slot:request.destination_slot;
+                        const auto worn_slot=(s_sp==7)?request.destination_slot:request.source_slot;
+                        const auto res=store_.exchange_worn_creature(account,role,bag_slot,worn_slot);
                         send(19,native_equipment::encode_general_success_ack(request));
+                        refresh_fame(account,role);
+                        record("creature_exchange_committed","\"character_id\":"+std::to_string(role)+
+                               ",\"bag_slot\":"+std::to_string(bag_slot)+
+                               ",\"worn_slot\":"+std::to_string(worn_slot)+
+                               ",\"action\":"+quoted(action_name(res.action))+
+                               ",\"worn_template_after\":"+std::to_string(res.worn_template_after)+
+                               ",\"bag_template_after\":"+std::to_string(res.bag_template_after));
+                    } else if(s_sp==7&&d_sp==7){
+                        store_.swap_creature_bag_slots(account,role,request.source_slot,request.destination_slot);
+                        send(19,native_equipment::encode_general_success_ack(request));
+                        record("creature_bag_move_committed","\"character_id\":"+std::to_string(role)+
+                               ",\"source_slot\":"+std::to_string(request.source_slot)+
+                               ",\"destination_slot\":"+std::to_string(request.destination_slot));
+                    } else if(s_sp==0&&d_sp==0){
+                        std::uint32_t stack_lim=1u;
+                        if(request.source_slot>=65&&request.destination_slot>=65) stack_lim=1000u;
+                        if(scenario_.item_catalog){
+                            const auto tpl=request.source_template?request.source_template:request.destination_template;
+                            if(const auto* def=scenario_.item_catalog->find(tpl)){
+                                stack_lim=native_item::is_stackable_category(def->category)?std::max<std::uint32_t>(1u,def->stack_limit):1u;
+                            }
+                        }
+                        const bool changed_stack=store_.move_or_merge_inventory_slots(
+                            account,role,request.source_slot,request.destination_slot,request.count,stack_lim);
+                        send(19,native_equipment::encode_general_success_ack(request));
+                        if(changed_stack) emit_inventory_refresh(account,role);
                         record("inventory_move_committed","\"character_id\":"+std::to_string(role)+
+                               ",\"source_slot\":"+std::to_string(request.source_slot)+
+                               ",\"destination_slot\":"+std::to_string(request.destination_slot)+
+                               ",\"stack_op\":"+(changed_stack?"true":"false"));
+                    } else if((s_sp==0&&(d_sp==2||d_sp==0x2d))||((s_sp==2||s_sp==0x2d)&&d_sp==0)){
+                        const bool bag_first=(s_sp==0);
+                        const auto bag_slot=bag_first?request.source_slot:request.destination_slot;
+                        const auto c_space=bag_first?d_sp:s_sp;
+                        const auto c_slot=bag_first?request.destination_slot:request.source_slot;
+                        store_.exchange_bag_and_cargo(account,role,bag_slot,c_space,c_slot,request.count);
+                        send(19,native_equipment::encode_general_success_ack(request));
+                        record("cargo_exchange_committed","\"character_id\":"+std::to_string(role)+
+                               ",\"bag_slot\":"+std::to_string(bag_slot)+
+                               ",\"cargo_space\":"+std::to_string(c_space)+
+                               ",\"cargo_slot\":"+std::to_string(c_slot));
+                    } else if((s_sp==2&&d_sp==2)||(s_sp==0x2d&&d_sp==0x2d)){
+                        store_.swap_cargo_slots(account,role,s_sp,request.source_slot,request.destination_slot);
+                        send(19,native_equipment::encode_general_success_ack(request));
+                        record("cargo_swap_committed","\"character_id\":"+std::to_string(role)+
+                               ",\"cargo_space\":"+std::to_string(s_sp)+
                                ",\"source_slot\":"+std::to_string(request.source_slot)+
                                ",\"destination_slot\":"+std::to_string(request.destination_slot));
                     } else if(s_sp==1&&d_sp==1){
@@ -1547,12 +1654,13 @@ private:
                         const bool has_av=std::any_of(worn_av.begin(),worn_av.end(),[&](const auto& a){
                             return a.slot==request.source_slot||a.slot==request.destination_slot;
                         });
-                        if(has_av||(request.source_slot<=11&&request.destination_slot<=11)){
+                        if(has_av){
                             store_.swap_worn_avatars(account,role,request.source_slot,request.destination_slot);
                         } else {
                             store_.swap_worn_equipment_any(account,role,request.source_slot,request.destination_slot);
                         }
                         send(19,native_equipment::encode_general_success_ack(request));
+                        emit_appearance_update(account,role);
                         refresh_fame(account,role);
                         record("worn_swap_committed","\"character_id\":"+std::to_string(role)+
                                ",\"source_slot\":"+std::to_string(request.source_slot)+
@@ -1632,23 +1740,52 @@ private:
             }
             if(use.template_id!=1000||use.slot<65||use.slot>104){
                 if(scenario_.full_systems_enabled){
-                    const auto prof=store_.load_character_profile(account,role);
-                    const auto delta=try_exp_consumable_delta(use.template_id,prof);
-                    if(delta){
-                        const auto bag=store_.native_inventory(account,role);
-                        const auto owned=std::find_if(bag.begin(),bag.end(),[&](const auto& item){
-                            return item.slot==use.slot&&item.template_id==use.template_id&&item.data>=1;
-                        });
-                        if(owned!=bag.end()){
-                            try {
+                    const auto bag=store_.native_inventory(account,role);
+                    const auto owned=std::find_if(bag.begin(),bag.end(),[&](const auto& item){
+                        return item.slot==use.slot&&item.template_id==use.template_id&&item.data>=1;
+                    });
+                    if(owned!=bag.end()){
+                        if(use.template_id==native_creature::kCreatureFoodItemId){
+                            bool fed=false;
+                            const auto worn_cr=store_.load_worn_creatures(account,role);
+                            if(!worn_cr.empty()){
+                                fed=store_.feed_creature(account,role,3u,worn_cr.front().slot,20u).has_value();
+                            } else {
+                                const auto bag_cr=store_.load_creature_inventory(account,role);
+                                if(!bag_cr.empty()){
+                                    fed=store_.feed_creature(account,role,7u,bag_cr.front().slot,20u).has_value();
+                                }
+                            }
+                            if(fed){
                                 store_.consume_inventory_item(account,role,use.slot,1u);
-                                apply_xp_gold_and_levelup(account,role,*delta,0u,false,0u);
                                 send(44,native_inventory_use::success_ack(use));
                                 emit_inventory_refresh(account,role);
-                                record("exp_consumable_used","\"source\":\"cmd44\",\"item_id\":"+std::to_string(use.template_id)+",\"xp\":"+std::to_string(*delta));
+                                emit_creature_bag(account,role);
+                                record("creature_fed","\"source\":\"cmd44\",\"slot\":"+std::to_string(use.slot));
                                 break;
-                            } catch(...) {}
+                            }
                         }
+                        if(const auto pet_id=native_creature::resolve_creature_egg_output(use.template_id)){
+                            store_.consume_inventory_item(account,role,use.slot,1u);
+                            const auto hatched=store_.add_creature_item(account,role,*pet_id);
+                            send(44,native_inventory_use::success_ack(use));
+                            emit_inventory_refresh(account,role);
+                            emit_creature_bag(account,role);
+                            record("creature_egg_hatched","\"egg\":"+std::to_string(use.template_id)+",\"creature\":"+std::to_string(hatched.template_id)+",\"slot\":"+std::to_string(hatched.slot));
+                            break;
+                        }
+                    }
+                    const auto prof=store_.load_character_profile(account,role);
+                    const auto delta=try_exp_consumable_delta(use.template_id,prof);
+                    if(delta&&owned!=bag.end()){
+                        try {
+                            store_.consume_inventory_item(account,role,use.slot,1u);
+                            apply_xp_gold_and_levelup(account,role,*delta,0u,false,0u);
+                            send(44,native_inventory_use::success_ack(use));
+                            emit_inventory_refresh(account,role);
+                            record("exp_consumable_used","\"source\":\"cmd44\",\"item_id\":"+std::to_string(use.template_id)+",\"xp\":"+std::to_string(*delta));
+                            break;
+                        } catch(...) {}
                     }
                 }
                 record("inventory_use_observation_skipped",R"("reason":"outside_strawberry_profile","persisted":false,"ack_sent":false)");break;
@@ -1865,11 +2002,36 @@ public:
         }
         send(291, native_quest::encode_quest_triggers_291(active_pairs), 0);
     }
+    static std::pair<std::uint32_t, std::uint32_t> current_utc_day_and_ym() {
+        const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        std::tm utc{};
+        gmtime_s(&utc, &now);
+        const std::uint32_t y = static_cast<std::uint32_t>(utc.tm_year + 1900);
+        const std::uint32_t m = static_cast<std::uint32_t>(utc.tm_mon + 1);
+        const std::uint32_t d = static_cast<std::uint32_t>(utc.tm_mday);
+        return {y * 10000u + m * 100u + d, y * 100u + m};
+    }
     void emit_entry_systems_sync(std::int64_t account, std::int64_t role_id) {
         if (!scenario_.full_systems_enabled) return;
         const auto sync_now_unix = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         send(1960, native_adventure::encode_ack1960_server_time(sync_now_unix), 1);
+        {
+            const auto [today_ymd, _ym] = current_utc_day_and_ym();
+            (void)_ym;
+            auto adv = store_.load_adventure_profile(account);
+            if (adv.last_login_day != today_ymd) {
+                if (adv.last_login_day == 0u) {
+                    adv.consecutive_days = std::max<std::uint32_t>(1u, adv.consecutive_days);
+                } else if (today_ymd == adv.last_login_day + 1u) {
+                    adv.consecutive_days += 1u;
+                } else {
+                    adv.consecutive_days = 1u;
+                }
+                adv.last_login_day = today_ymd;
+                store_.save_adventure_profile(account, adv);
+            }
+        }
         const auto prof = store_.load_character_profile(account, role_id);
         {
             const auto trees = store_.load_skill_trees(account, role_id, prof.level);
@@ -1924,6 +2086,7 @@ public:
         send(36, native_dungeon::encode_fatigue_noti36(prof.fatigue_used, prof.fatigue_max, prof.fatigue_used), 0);
         send(14, native_dungeon::encode_gold_inventory_update(prof.gold), 0);
         emit_avatar_bag(account, role_id);
+        emit_creature_bag(account, role_id);
         emit_shop_balances_and_limits(account, role_id, true);
         send(183, native_misc::encode_auction_hall_state_noti183(2), 0);
         send(99, native_misc::encode_new_mail_noti99(0), 0);
@@ -2064,14 +2227,17 @@ public:
         const auto worn_avatars = scenario_.full_systems_enabled
             ? store_.load_worn_avatars(account, role_id)
             : std::vector<dfo::Store::AvatarItemRecord>{};
+        const auto worn_creatures = scenario_.full_systems_enabled
+            ? store_.load_worn_creatures(account, role_id)
+            : std::vector<dfo::Store::CreatureItemRecord>{};
         const auto* icat = scenario_.item_catalog.get();
         const auto fb = scenario_.full_systems_enabled
             ? native_fame::calculate(prof.level, {}, store_.load_equipment_any(account, role_id),
                                      trees[prof.active_skill_tree].skills.size(), buffs.size(),
-                                     guild.has_value(), gcontents.size(), worn_avatars, icat)
+                                     guild.has_value(), gcontents.size(), worn_avatars, icat, worn_creatures)
             : native_fame::calculate(prof.level, store_.equipment(account, role_id), {},
                                      trees[prof.active_skill_tree].skills.size(), buffs.size(),
-                                     guild.has_value(), gcontents.size(), worn_avatars, icat);
+                                     guild.has_value(), gcontents.size(), worn_avatars, icat, worn_creatures);
         const auto rec = native_fame::reconcile(prof, fb.total());
         const auto old_fame = prof.fame;
         const auto old_max_fame = std::max(prof.fame, prof.max_fame);
@@ -2096,6 +2262,7 @@ public:
                ",\"level_fame\":" + std::to_string(fb.base_level) +
                ",\"equip_fame\":" + std::to_string(fb.equipment) +
                ",\"avatar_fame\":" + std::to_string(fb.avatars) +
+               ",\"creature_fame\":" + std::to_string(fb.creatures) +
                ",\"skill_fame\":" + std::to_string(fb.skills) +
                ",\"buff_fame\":" + std::to_string(fb.buffs) +
                ",\"guild_fame\":" + std::to_string(fb.guild));
@@ -2144,6 +2311,18 @@ public:
         if (template_id == 0 || amount == 0) return false;
         if (scenario_.item_catalog) {
             const auto* def = scenario_.item_catalog->find(template_id);
+            if (def && def->category == native_item::Category::Avatar) {
+                const auto qty = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(amount, 20u));
+                for (std::uint32_t i = 0; i < qty; ++i) (void)store_.add_avatar_item(account, role_id, template_id);
+                record("item_granted", "\"template_id\":" + std::to_string(template_id) + ",\"amount\":" + std::to_string(qty) + ",\"category\":\"avatar\"");
+                return true;
+            }
+            if (def && def->category == native_item::Category::Creature) {
+                const auto qty = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(amount, 20u));
+                for (std::uint32_t i = 0; i < qty; ++i) (void)store_.add_creature_item(account, role_id, template_id);
+                record("item_granted", "\"template_id\":" + std::to_string(template_id) + ",\"amount\":" + std::to_string(qty) + ",\"category\":\"creature\"");
+                return true;
+            }
             if (def && def->category == native_item::Category::NonSpace0) {
                 record("item_grant_non_space0_skipped",
                        "\"template_id\":" + std::to_string(template_id) +
@@ -2210,9 +2389,24 @@ public:
     void emit_avatar_bag(std::int64_t account, std::int64_t role_id) {
         const auto avs = store_.load_avatar_inventory(account, role_id);
         std::vector<native_inventory::OrdinaryItem> rows;
+        std::vector<std::uint32_t> opts;
+        std::vector<std::int64_t> exps;
         rows.reserve(avs.size());
-        for (const auto& a : avs) rows.push_back({a.slot, a.template_id, 1u, 0u});
-        send(13, native_shop::encode_noti13_avatar_bag(rows), 0);
+        opts.reserve(avs.size());
+        exps.reserve(avs.size());
+        for (const auto& a : avs) {
+            rows.push_back({a.slot, a.template_id, 1u, 0u});
+            opts.push_back(a.option_val);
+            exps.push_back(a.expire_unix);
+        }
+        send(13, native_shop::encode_noti13_avatar_bag(rows, 0, opts, exps), 0);
+    }
+    void emit_creature_bag(std::int64_t account, std::int64_t role_id) {
+        const auto crs = store_.load_creature_inventory(account, role_id);
+        std::vector<native_inventory::OrdinaryItem> rows;
+        rows.reserve(crs.size());
+        for (const auto& c : crs) rows.push_back({c.slot, c.template_id, c.hunger, 0u});
+        send(13, native_creature::encode_noti13_creature_bag(rows), 0);
     }
     std::vector<std::pair<std::uint32_t, std::uint32_t>> collect_shop_limits(std::int64_t account, std::int64_t role_id) {
         std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
@@ -2230,7 +2424,15 @@ public:
         if (catalog_flag) return true;
         if (scenario_.item_catalog) {
             if (const auto* def = scenario_.item_catalog->find(template_id)) {
-                return def->category == native_item::Category::NonSpace0;
+                return def->category == native_item::Category::Avatar;
+            }
+        }
+        return false;
+    }
+    bool is_creature_template(std::uint32_t template_id) const {
+        if (scenario_.item_catalog) {
+            if (const auto* def = scenario_.item_catalog->find(template_id)) {
+                return def->category == native_item::Category::Creature;
             }
         }
         return false;
@@ -2246,6 +2448,15 @@ public:
                 const auto av = store_.add_avatar_item(account, role_id, template_id);
                 out.push_back({av.slot, av.template_id, 1u, 0u});
             }
+            return out;
+        }
+        if (is_creature_template(template_id)) {
+            const auto qty = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(amount, 20u));
+            for (std::uint32_t i = 0; i < qty; ++i) {
+                const auto cr = store_.add_creature_item(account, role_id, template_id);
+                out.push_back({cr.slot, cr.template_id, cr.hunger, 0u});
+            }
+            emit_creature_bag(account, role_id);
             return out;
         }
         if (const auto policy = make_item_grant_policy(template_id, 0u)) {
@@ -2418,10 +2629,10 @@ public:
         for (const auto& s : saved_slots) {
             if (s.slot_idx >= native_adventure::kCollectionMaxSlots) continue;
             const auto it = by_id.find(s.char_id);
-            if (it == by_id.end()) continue;
-            if (entries.size() <= s.slot_idx) entries.resize(static_cast<std::size_t>(s.slot_idx) + 1u);
+            if (it == by_id.end() || placed.contains(s.char_id)) continue;
+            if (entries.size() >= native_adventure::kCollectionMaxSlots) break;
             const auto& c = *it->second;
-            entries[s.slot_idx] = {c.job, c.grow_type, static_cast<std::uint32_t>(c.id), 0u, c.name, c.level, 1u, c.fame};
+            entries.push_back({c.job, c.grow_type, static_cast<std::uint32_t>(c.id), 0u, c.name, c.level, 1u, c.fame});
             placed.insert(static_cast<std::uint32_t>(c.id));
         }
         for (const auto& c : chars) {
@@ -2451,7 +2662,9 @@ public:
         for (std::size_t i = 0; i < native_adventure::kShopSlotCount; ++i) {
             ov.shops[i] = {rec.shop_points[i], rec.shop_exps[i]};
         }
-        for (const auto& b : store_.load_adventure_shop_buys(account)) {
+        const auto [_today_ymd, cur_ym] = current_utc_day_and_ym();
+        (void)_today_ymd;
+        for (const auto& b : store_.load_adventure_shop_buys(account, cur_ym)) {
             ov.shop_buys.push_back({b.item_id, b.bought_count});
         }
         ov.collection = build_adventure_collection_entries(account);
@@ -2707,10 +2920,6 @@ public:
                 return true;
             }
             auto rec = store_.load_adventure_profile(account);
-            if (rec.club_name.empty()) {
-                rec.club_name = *nm;
-                store_.save_adventure_profile(account, rec);
-            }
             send(1431, native_adventure::encode_ack1431_club_name_check(*nm), 1);
             if (!rec.club_name.empty()) {
                 send(1363, native_adventure::encode_noti1363_club_name(rec.club_name), 0);
@@ -2740,6 +2949,7 @@ public:
         auto rec = store_.load_adventure_profile(account);
         const auto& acat = effective_adventure_catalog();
         const std::uint32_t old_hc = rec.shop_points[0];
+        const std::uint32_t old_club_lv = rec.club_level;
         if (exp_gain > 0) {
             rec.club_exp += exp_gain;
             rec.growth_capsule_exp += exp_gain / 2ull;
@@ -2750,7 +2960,11 @@ public:
             const std::uint64_t next_hc = static_cast<std::uint64_t>(rec.shop_points[0]) + honor_crystal_gain;
             rec.shop_points[0] = next_hc > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(next_hc);
         }
-        if (count_dungeon_clear) rec.optimal_clears += 1u;
+        if (count_dungeon_clear) {
+            rec.optimal_clears += 1u;
+            const std::uint64_t next_coin = static_cast<std::uint64_t>(rec.shop_points[3]) + 10u;
+            rec.shop_points[3] = next_coin > 0xffffffffull ? 0xffffffffu : static_cast<std::uint32_t>(next_coin);
+        }
         store_.save_adventure_profile(account, rec);
         const auto actor = (role_id > 0 && role_id < 65535) ? static_cast<std::uint16_t>(role_id) : std::uint16_t{1};
         const auto ov = build_adventure_overview(account, role_id, actor);
@@ -2760,6 +2974,12 @@ public:
             send(1343, native_adventure::encode_noti1343_shop_toast(old_hc, rec.shop_points[0], 0u), 0);
         }
         send(1331, native_adventure::encode_noti1331_overview(ov, 0u), 0);
+        if (rec.club_level > old_club_lv) {
+            const auto prof = store_.load_character_profile(account, role_id);
+            const auto base = build_character_base_stats(account, role_id, prof.level);
+            send(2, full_actor_addition(role_id, prof.exp, base, prof.fame), 0);
+            sync_account_achievements(account, role_id, true);
+        }
     }
     native_progression::ContractExpResult apply_active_contract_exp(std::int64_t account, std::uint64_t base_exp) {
         if (!scenario_.full_systems_enabled || base_exp == 0ULL) return {base_exp, 0ULL};
@@ -2845,9 +3065,10 @@ public:
             if (fame_changed && role_id > 0 && role_id < 65535) {
                 const auto actor = static_cast<std::uint16_t>(role_id);
                 send(2257, native_fame::encode_fame_update(actor, famed_prof.fame, famed_prof.max_fame), 0);
-                if (scenario_.full_systems_enabled) {
-                    send(1331, native_adventure::encode_noti1331_overview(build_adventure_overview(account, role_id, actor), 2u), 0);
-                }
+            }
+            if (scenario_.full_systems_enabled && role_id > 0 && role_id < 65535) {
+                const auto actor = static_cast<std::uint16_t>(role_id);
+                send(1331, native_adventure::encode_noti1331_overview(build_adventure_overview(account, role_id, actor), 2u), 0);
             }
             send_quest_lists(account, role_id);
             send_dungeon_permissions();
@@ -3282,6 +3503,7 @@ public:
                     static_cast<std::uint32_t>(std::min<std::uint64_t>(ce.bonus_exp, 0xffffffffULL)));
                 award_adventure_progress(account, role_id, 0u, 20u, true);
                 record_achievement_event(account, role_id, "play_dungeon", dungeon_run_->dungeon_id, 1u, false);
+                record_achievement_event(account, role_id, "specific_dungeon_clear", dungeon_run_->dungeon_id, 1u, false);
                 record_achievement_event(account, role_id, "play_higher_dungeon", dungeon_run_->dungeon_id, 1u, false);
                 record_achievement_event(account, role_id, "play_legion_dungeon", dungeon_run_->dungeon_id, 1u, false);
                 sync_account_achievements(account, role_id, true);
@@ -4579,8 +4801,10 @@ public:
                 send(1406, native_adventure::encode_refusal_u16(4u), 1);
                 return true;
             }
+            const auto [_today_ymd, cur_ym] = current_utc_day_and_ym();
+            (void)_today_ymd;
             std::uint32_t already = 0;
-            for (const auto& b : store_.load_adventure_shop_buys(account)) {
+            for (const auto& b : store_.load_adventure_shop_buys(account, cur_ym)) {
                 if (b.item_id == item->item_id) { already = b.bought_count; break; }
             }
             if (item->buy_limit > 0 && static_cast<std::uint64_t>(already) + req->count > item->buy_limit) {
@@ -4606,7 +4830,7 @@ public:
             const std::uint32_t old_pts = rec.shop_points[req->shop_idx];
             rec.shop_points[req->shop_idx] = static_cast<std::uint32_t>(old_pts - total_cost);
             store_.save_adventure_profile(account, rec);
-            store_.increment_adventure_shop_buy(account, item->item_id, req->count);
+            store_.increment_adventure_shop_buy(account, item->item_id, req->count, cur_ym);
             if (got_avatar) emit_avatar_bag(account, role_id);
             emit_inventory_refresh(account, role_id);
             send(1406, native_guild::ack_ok(), 1);
@@ -4662,7 +4886,7 @@ public:
                 send(1470, native_adventure::encode_refusal_u16(1u), 1);
                 return true;
             }
-            store_.clear_adventure_collection_slot(account, req->slot_idx);
+            store_.clear_adventure_collection_slot(account, req->slot_idx, req->sub_flag == 0 ? std::nullopt : std::optional<std::uint8_t>(req->sub_flag));
             send(1470, native_guild::ack_ok(), 1);
             const auto ov = build_adventure_overview(account, role_id, static_cast<std::uint16_t>(role_id));
             send(1331, native_adventure::encode_noti1331_overview(ov, 2u), 0);
@@ -4831,6 +5055,7 @@ public:
             }
             auto rec = store_.load_adventure_profile(account);
             rec.main_challenge_extra = static_cast<std::int16_t>(std::min<std::uint32_t>(val, 32767u));
+            rec.honor_rank_id = val;
             store_.save_adventure_profile(account, rec);
             send(1984, native_adventure::encode_ack1984_main_challenge(val), 1);
             const auto actor = static_cast<std::uint16_t>(role_id);
@@ -4853,9 +5078,11 @@ public:
             return true;
         }
         case 1811: {
+            const auto rec = store_.load_adventure_profile(account);
             send(1811, native_guild::ack_ok(), 1);
             send(1880, {}, 0);
             send(1881, {}, 0);
+            record("adventure_squad_queried", "\"saved_hex_len\":" + std::to_string(rec.squad_blob_hex.size()));
             return true;
         }
         case 782: {
@@ -5015,9 +5242,75 @@ public:
             record("quest_alarms_saved", "\"count\":" + std::to_string(clean.size()));
             return true;
         }
+        case 272: {
+            const auto req = native_creature::decode_cmd272_creature_interact(payload);
+            if (!req) {
+                send(272, native_creature::encode_refusal(1u), 1);
+                return true;
+            }
+            bool fed = false;
+            const auto bag = store_.native_inventory(account, role_id);
+            const auto food_it = std::find_if(bag.begin(), bag.end(), [&](const auto& it) {
+                return it.slot == static_cast<int>(req->item_slot) &&
+                       it.template_id == native_creature::kCreatureFoodItemId && it.data >= 1u;
+            });
+            if (food_it != bag.end()) {
+                if (store_.feed_creature(account, role_id, req->target_space, req->target_slot, 20u)) {
+                    store_.consume_inventory_item(account, role_id, req->item_slot, 1u);
+                    fed = true;
+                }
+            }
+            if (!fed) {
+                // Allow pure inspection/interaction if creature exists in target space/slot.
+                const bool exists = (req->target_space == 3u)
+                    ? [&]() {
+                          const auto ws = store_.load_worn_creatures(account, role_id);
+                          return std::any_of(ws.begin(), ws.end(), [&](const auto& c) { return c.slot == req->target_slot; });
+                      }()
+                    : [&]() {
+                          const auto bs = store_.load_creature_inventory(account, role_id);
+                          return std::any_of(bs.begin(), bs.end(), [&](const auto& c) { return c.slot == req->target_slot; });
+                      }();
+                if (!exists) {
+                    send(272, native_creature::encode_refusal(1u), 1);
+                    return true;
+                }
+            }
+            send(272, native_creature::encode_ack272_ok(req->target_space, req->target_slot), 1);
+            if (fed) emit_inventory_refresh(account, role_id);
+            emit_creature_bag(account, role_id);
+            record("creature_interacted", "\"space\":" + std::to_string(req->target_space) +
+                   ",\"slot\":" + std::to_string(req->target_slot) + ",\"fed\":" + (fed ? "true" : "false"));
+            return true;
+        }
+        case 247: {
+            const auto req = native_creature::decode_cmd247_cargo_or_creature_in(payload);
+            if (!req) {
+                send(247, native_creature::encode_refusal(1u), 1);
+                return true;
+            }
+            send(247, native_creature::encode_ack247_ok(req->src_space, req->src_slot, req->count, req->dst_slot), 1);
+            record("creature_cmd247_acked", "\"src_space\":" + std::to_string(req->src_space) + ",\"src_slot\":" + std::to_string(req->src_slot));
+            return true;
+        }
+        case 248: {
+            const auto req = native_creature::decode_cmd248_cargo_or_creature_out(payload);
+            if (!req) {
+                send(248, native_creature::encode_refusal(1u), 1);
+                return true;
+            }
+            send(248, native_creature::encode_ack248_ok(req->src_slot, req->dst_space, 0u, req->count), 1);
+            record("creature_cmd248_acked", "\"dst_space\":" + std::to_string(req->dst_space) + ",\"src_slot\":" + std::to_string(req->src_slot));
+            return true;
+        }
+        case 81: case 874: {
+            send(id, native_creature::encode_refusal(1u), 1);
+            record("creature_cmd_refused", "\"id\":" + std::to_string(id));
+            return true;
+        }
         case 171: case 407: case 433: case 468: case 495: case 744:
         case 1302: case 1419: case 1563: case 1593: case 2423:
-        case 73: case 158: case 247: case 248: case 249: case 265:
+        case 73: case 158: case 249: case 265:
         case 340: case 341: case 342: case 343: case 347: case 348:
         case 365: case 731: case 740: case 741: {
             record("system_query_observed", "\"id\":" + std::to_string(id) + R"(,"ack":false)");

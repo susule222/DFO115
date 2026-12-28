@@ -323,7 +323,10 @@
                 <div class="gm-bag-col card">
                   <div class="card-head-row">
                     <h3>角色装备与背包</h3>
-                    <span class="badge ok" id="gmSelectedSlotTag">自动寻空槽</span>
+                    <div class="btn-row">
+                      <button class="btn-sm" id="btnGmRepairBag" title="将误放在普通背包的时装移入装扮栏，并将材料/副职业/任务/徽章归位到正确页签">修复错位</button>
+                      <span class="badge ok" id="gmSelectedSlotTag">自动寻空槽</span>
+                    </div>
                   </div>
 
                   <div class="equip-strip">
@@ -332,8 +335,13 @@
                   </div>
 
                   <div class="bag-tab-bar" id="gmBagTabs">
-                    <button class="bag-tab active" data-bag="equip">装备栏 (9–48)</button>
-                    <button class="bag-tab" data-bag="consumable">消耗品 (65–104)</button>
+                    <button class="bag-tab active" data-bag="equip">装备</button>
+                    <button class="bag-tab" data-bag="consumable">消耗品</button>
+                    <button class="bag-tab" data-bag="material">材料</button>
+                    <button class="bag-tab" data-bag="profession">副职业</button>
+                    <button class="bag-tab" data-bag="quest">任务</button>
+                    <button class="bag-tab" data-bag="emblem">徽章</button>
+                    <button class="bag-tab" data-bag="avatar">装扮</button>
                   </div>
 
                   <div class="bag-grid" id="gmBagGrid"></div>

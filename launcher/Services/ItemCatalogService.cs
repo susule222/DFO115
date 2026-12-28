@@ -24,6 +24,8 @@ public sealed class ItemCatalogService
     private readonly ConfigService _config;
     private readonly string _dbPath;
     private readonly object _initLock = new();
+    private readonly object _tsvLock = new();
+    private Dictionary<long, (char Code, int Durability, int StackLimit)>? _tsvMap;
     private bool _initialized;
 
     public ItemCatalogService(ConfigService config)
@@ -86,7 +88,9 @@ public sealed class ItemCatalogService
                     icon_path TEXT NOT NULL DEFAULT '',
                     icon_frame INTEGER NOT NULL DEFAULT 0,
                     variation_code TEXT NOT NULL DEFAULT '',
-                    avatar_slot TEXT NOT NULL DEFAULT ''
+                    avatar_slot TEXT NOT NULL DEFAULT '',
+                    target_space TEXT NOT NULL DEFAULT 'bag',
+                    bag_tab TEXT NOT NULL DEFAULT 'equip'
                 );
                 CREATE INDEX IF NOT EXISTS idx_items_cat ON items(category, job, sub_category);
                 CREATE INDEX IF NOT EXISTS idx_items_name ON items(name);
@@ -101,6 +105,7 @@ public sealed class ItemCatalogService
             cmd.ExecuteNonQuery();
 
             EnsureColumnsMigrated(conn);
+            MigrateItemRoutingFromTsv(conn);
             SeedBuiltInVerifiedItems(conn, existingTx: null);
             _initialized = true;
         }
@@ -128,7 +133,9 @@ public sealed class ItemCatalogService
             ("variation_code", "TEXT NOT NULL DEFAULT ''"),
             ("avatar_slot", "TEXT NOT NULL DEFAULT ''"),
             ("item_slot", "TEXT NOT NULL DEFAULT ''"),
-            ("item_type", "TEXT NOT NULL DEFAULT ''")
+            ("item_type", "TEXT NOT NULL DEFAULT ''"),
+            ("target_space", "TEXT NOT NULL DEFAULT 'bag'"),
+            ("bag_tab", "TEXT NOT NULL DEFAULT 'equip'")
         ];
 
         foreach (var (name, def) in required)
@@ -149,6 +156,252 @@ public sealed class ItemCatalogService
 
         MigrateWeaponSubCategories(conn);
         MigrateSlotAndTypeColumns(conn);
+    }
+
+    private Dictionary<long, (char Code, int Durability, int StackLimit)> GetServerTsvMap()
+    {
+        if (_tsvMap != null) return _tsvMap;
+        lock (_tsvLock)
+        {
+            if (_tsvMap != null) return _tsvMap;
+            var map = new Dictionary<long, (char Code, int Durability, int StackLimit)>(400000);
+            var tsvPath = Path.Combine(_config.Current.ServerRootDir, "runtime", "native", "items_115us.tsv");
+            if (File.Exists(tsvPath))
+            {
+                using var fs = new FileStream(tsvPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sr = new StreamReader(fs, Encoding.UTF8);
+                string? line;
+                while ((line = sr.ReadLine()) != null)
+                {
+                    if (line.Length < 4) continue;
+                    int t1 = line.IndexOf('\t');
+                    if (t1 <= 0) continue;
+                    int t2 = line.IndexOf('\t', t1 + 1);
+                    if (t2 <= t1 + 1) continue;
+                    int t3 = line.IndexOf('\t', t2 + 1);
+                    if (t3 <= t2 + 1) continue;
+                    if (!long.TryParse(line.AsSpan(0, t1), out var id) || id <= 0) continue;
+                    char code = line[t1 + 1];
+                    int.TryParse(line.AsSpan(t2 + 1, t3 - t2 - 1), out var dur);
+                    int t4 = line.IndexOf('\t', t3 + 1);
+                    var stkSpan = t4 > t3 ? line.AsSpan(t3 + 1, t4 - t3 - 1) : line.AsSpan(t3 + 1);
+                    int.TryParse(stkSpan, out var stk);
+                    map[id] = (code, Math.Clamp(dur, 0, 65535), Math.Max(1, stk));
+                }
+            }
+            _tsvMap = map;
+            return map;
+        }
+    }
+
+    private static ItemPlacementRoute BuildRoute(char code, string category, int tsvDur)
+    {
+        if (string.Equals(category, "avatar", StringComparison.OrdinalIgnoreCase) || code == 'A')
+        {
+            return new ItemPlacementRoute
+            {
+                Space = "avatar",
+                BagTab = "avatar",
+                TabLabel = "装扮栏",
+                SlotMin = 1,
+                SlotMax = 511,
+                Stackable = false,
+                DefaultDurability = 0,
+                ServerCode = code
+            };
+        }
+        if (string.Equals(category, "creature", StringComparison.OrdinalIgnoreCase) || code == 'R')
+        {
+            return new ItemPlacementRoute
+            {
+                Space = "creature",
+                BagTab = "creature",
+                TabLabel = "宠物栏",
+                SlotMin = 1,
+                SlotMax = 100,
+                Stackable = false,
+                DefaultDurability = 0,
+                ServerCode = code
+            };
+        }
+
+        return code switch
+        {
+            'E' => new ItemPlacementRoute
+            {
+                Space = "bag", BagTab = "equip", TabLabel = "装备栏",
+                SlotMin = 9, SlotMax = 48, Stackable = false,
+                DefaultDurability = tsvDur, ServerCode = 'E'
+            },
+            'C' => new ItemPlacementRoute
+            {
+                Space = "bag", BagTab = "consumable", TabLabel = "消耗品",
+                SlotMin = 65, SlotMax = 104, Stackable = true,
+                DefaultDurability = 0, ServerCode = 'C'
+            },
+            'M' => new ItemPlacementRoute
+            {
+                Space = "bag", BagTab = "material", TabLabel = "材料",
+                SlotMin = 121, SlotMax = 160, Stackable = true,
+                DefaultDurability = 0, ServerCode = 'M'
+            },
+            'Q' => new ItemPlacementRoute
+            {
+                Space = "bag", BagTab = "quest", TabLabel = "任务",
+                SlotMin = 177, SlotMax = 216, Stackable = true,
+                DefaultDurability = 0, ServerCode = 'Q'
+            },
+            'P' => new ItemPlacementRoute
+            {
+                Space = "bag", BagTab = "profession", TabLabel = "副职业",
+                SlotMin = 233, SlotMax = 272, Stackable = true,
+                DefaultDurability = 0, ServerCode = 'P'
+            },
+            'B' => new ItemPlacementRoute
+            {
+                Space = "bag", BagTab = "emblem", TabLabel = "徽章",
+                SlotMin = 289, SlotMax = 360, Stackable = true,
+                DefaultDurability = 0, ServerCode = 'B'
+            },
+            'X' => new ItemPlacementRoute
+            {
+                Space = "unsupported", BagTab = "unsupported", TabLabel = "独立空间",
+                SlotMin = 0, SlotMax = 0, Stackable = false,
+                DefaultDurability = 0, ServerCode = 'X',
+                RejectReason = $"该物品属于独立空间（{category} / 非普通背包），当前原生服务端尚未实现对应空间协议，无法发放到普通背包或装扮栏"
+            },
+            _ => string.Equals(category, "consumable", StringComparison.OrdinalIgnoreCase)
+                ? new ItemPlacementRoute
+                {
+                    Space = "bag", BagTab = "consumable", TabLabel = "消耗品",
+                    SlotMin = 65, SlotMax = 104, Stackable = true,
+                    DefaultDurability = 0, ServerCode = 'C'
+                }
+                : new ItemPlacementRoute
+                {
+                    Space = "bag", BagTab = "equip", TabLabel = "装备栏",
+                    SlotMin = 9, SlotMax = 48, Stackable = false,
+                    DefaultDurability = tsvDur, ServerCode = 'E'
+                }
+        };
+    }
+
+    public ItemPlacementRoute ResolvePlacementRoute(long templateId)
+    {
+        EnsureInitialized();
+        string category = "";
+        int dbDur = 0;
+        using (var conn = OpenDb())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT category, default_durability FROM items WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", templateId);
+            using var r = cmd.ExecuteReader();
+            if (r.Read())
+            {
+                category = r.GetString(0);
+                dbDur = r.GetInt32(1);
+            }
+        }
+
+        var tsv = GetServerTsvMap();
+        if (tsv.TryGetValue(templateId, out var info))
+            return BuildRoute(info.Code, category, info.Durability > 0 ? info.Durability : dbDur);
+
+        return BuildRoute('?', category, dbDur);
+    }
+
+    private void MigrateItemRoutingFromTsv(SqliteConnection conn)
+    {
+        using (var chk = conn.CreateCommand())
+        {
+            chk.CommandText = "SELECT value FROM meta WHERE key = 'item_routing_migrated_v2'";
+            if (Convert.ToString(chk.ExecuteScalar()) == "1") return;
+        }
+
+        var tsv = GetServerTsvMap();
+        using var tx = conn.BeginTransaction();
+        using (var baseCmd = conn.CreateCommand())
+        {
+            baseCmd.Transaction = tx;
+            baseCmd.CommandText = """
+                UPDATE items SET target_space='avatar', bag_tab='avatar', slot_min=1, slot_max=511, default_data=1, default_durability=0
+                WHERE category = 'avatar';
+
+                UPDATE items SET target_space='creature', bag_tab='creature', slot_min=1, slot_max=100, default_data=100, default_durability=0
+                WHERE category = 'creature';
+
+                UPDATE items SET target_space='bag', bag_tab='consumable', slot_min=65, slot_max=104, default_data=10, default_durability=0
+                WHERE category = 'consumable';
+
+                UPDATE items SET target_space='bag', bag_tab='equip', slot_min=9, slot_max=48, default_data=0
+                WHERE category NOT IN ('avatar', 'creature', 'consumable');
+                """;
+            baseCmd.ExecuteNonQuery();
+        }
+
+        if (tsv.Count > 0)
+        {
+            var updates = new List<(long Id, string Space, string Tab, int SMin, int SMax, int DData, int DDur)>();
+            using (var sel = conn.CreateCommand())
+            {
+                sel.Transaction = tx;
+                sel.CommandText = "SELECT id, category, default_durability FROM items WHERE category <> 'avatar'";
+                using var r = sel.ExecuteReader();
+                while (r.Read())
+                {
+                    var id = r.GetInt64(0);
+                    var cat = r.GetString(1);
+                    var curDur = r.GetInt32(2);
+                    if (!tsv.TryGetValue(id, out var info)) continue;
+                    var route = BuildRoute(info.Code, cat, info.Durability > 0 ? info.Durability : curDur);
+
+                    // Skip rows that already match the bulk category defaults above
+                    if (cat == "consumable" && route.BagTab == "consumable") continue;
+                    if (cat != "consumable" && route.BagTab == "equip" && route.DefaultDurability == curDur) continue;
+
+                    int dData = route.Space == "bag"
+                        ? (route.Stackable ? (route.BagTab == "quest" ? 1 : 10) : 0)
+                        : 0;
+                    updates.Add((id, route.Space, route.BagTab, route.SlotMin, route.SlotMax, dData, route.DefaultDurability));
+                }
+            }
+
+            if (updates.Count > 0)
+            {
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE items SET target_space=$sp, bag_tab=$bt, slot_min=$mn, slot_max=$mx, default_data=$dd, default_durability=$du
+                    WHERE id=$id
+                    """;
+                var pId = upd.Parameters.Add("$id", SqliteType.Integer);
+                var pSp = upd.Parameters.Add("$sp", SqliteType.Text);
+                var pBt = upd.Parameters.Add("$bt", SqliteType.Text);
+                var pMn = upd.Parameters.Add("$mn", SqliteType.Integer);
+                var pMx = upd.Parameters.Add("$mx", SqliteType.Integer);
+                var pDd = upd.Parameters.Add("$dd", SqliteType.Integer);
+                var pDu = upd.Parameters.Add("$du", SqliteType.Integer);
+                foreach (var u in updates)
+                {
+                    pId.Value = u.Id;
+                    pSp.Value = u.Space;
+                    pBt.Value = u.Tab;
+                    pMn.Value = u.SMin;
+                    pMx.Value = u.SMax;
+                    pDd.Value = u.DData;
+                    pDu.Value = u.DDur;
+                    upd.ExecuteNonQuery();
+                }
+            }
+
+            using var m = conn.CreateCommand();
+            m.Transaction = tx;
+            m.CommandText = "INSERT OR REPLACE INTO meta(key, value) VALUES('item_routing_migrated_v2', '1');";
+            m.ExecuteNonQuery();
+        }
+
+        tx.Commit();
     }
 
     private static readonly (string Folder, string Label)[] WeaponSubCategoryMap =
@@ -419,6 +672,7 @@ public sealed class ItemCatalogService
                 Category = "consumable", SubCategory = "恢复药剂", ItemSlot = "", ItemType = "恢复药剂", Job = "common",
                 PvfPath = "stackable/recover/strawberry.stk", Verified = true,
                 SlotMin = 65, SlotMax = 104, DefaultData = 10, DefaultDurability = 0,
+                TargetSpace = "bag", BagTab = "consumable",
                 Rarity = 0, MinLevel = 1, IconPath = "sprite/item/stackable/recover.img", IconFrame = 0
             },
             new CatalogItem
@@ -427,6 +681,7 @@ public sealed class ItemCatalogService
                 Category = "armor", SubCategory = "上衣", ItemSlot = "上衣", ItemType = "布甲", Job = "common",
                 PvfPath = "equipment/character/common/jacket/cloth/vest_owool.equ", Verified = true,
                 SlotMin = 9, SlotMax = 48, DefaultData = 0, DefaultDurability = 60,
+                TargetSpace = "bag", BagTab = "equip",
                 Rarity = 0, Grade = 20, MinLevel = 1, IconPath = "sprite/item/iconarmor.img", IconFrame = 21
             },
             new CatalogItem
@@ -435,6 +690,7 @@ public sealed class ItemCatalogService
                 Category = "consumable", SubCategory = "消耗品", ItemSlot = "", ItemType = "消耗品", Job = "common",
                 PvfPath = "stackable/coin.stk", Verified = false,
                 SlotMin = 65, SlotMax = 104, DefaultData = 10, DefaultDurability = 0,
+                TargetSpace = "bag", BagTab = "consumable",
                 Rarity = 2, MinLevel = 1
             },
             new CatalogItem
@@ -443,6 +699,7 @@ public sealed class ItemCatalogService
                 Category = "consumable", SubCategory = "恢复药剂", ItemSlot = "", ItemType = "恢复药剂", Job = "common",
                 PvfPath = "stackable/cash/hands_remy.stk", Verified = false,
                 SlotMin = 65, SlotMax = 104, DefaultData = 20, DefaultDurability = 0,
+                TargetSpace = "bag", BagTab = "consumable",
                 Rarity = 1, MinLevel = 1
             }
         };
@@ -456,8 +713,8 @@ public sealed class ItemCatalogService
                 using var up = conn.CreateCommand();
                 up.Transaction = tx;
                 up.CommandText = """
-                    INSERT INTO items(id, name, explain, category, sub_category, item_slot, item_type, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability, rarity, grade, min_level, icon_path, icon_frame)
-                    VALUES($id, $name, $exp, $cat, $sub, $islot, $itype, $job, $path, $ver, $smin, $smax, $data, $dura, $rar, $grd, $lvl, $icon, $ifrm)
+                    INSERT INTO items(id, name, explain, category, sub_category, item_slot, item_type, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability, target_space, bag_tab, rarity, grade, min_level, icon_path, icon_frame)
+                    VALUES($id, $name, $exp, $cat, $sub, $islot, $itype, $job, $path, $ver, $smin, $smax, $data, $dura, $tsp, $btab, $rar, $grd, $lvl, $icon, $ifrm)
                     ON CONFLICT(id) DO UPDATE SET
                         verified = MAX(items.verified, excluded.verified),
                         name = CASE WHEN excluded.verified = 1 THEN excluded.name ELSE items.name END,
@@ -466,6 +723,8 @@ public sealed class ItemCatalogService
                         item_type = CASE WHEN excluded.verified = 1 OR items.item_type = '' THEN excluded.item_type ELSE items.item_type END,
                         slot_min = excluded.slot_min,
                         slot_max = excluded.slot_max,
+                        target_space = excluded.target_space,
+                        bag_tab = excluded.bag_tab,
                         icon_path = CASE WHEN items.icon_path = '' THEN excluded.icon_path ELSE items.icon_path END,
                         icon_frame = CASE WHEN items.icon_path = '' THEN excluded.icon_frame ELSE items.icon_frame END
                     """;
@@ -483,6 +742,8 @@ public sealed class ItemCatalogService
                 up.Parameters.AddWithValue("$smax", s.SlotMax);
                 up.Parameters.AddWithValue("$data", s.DefaultData);
                 up.Parameters.AddWithValue("$dura", s.DefaultDurability);
+                up.Parameters.AddWithValue("$tsp", s.TargetSpace);
+                up.Parameters.AddWithValue("$btab", s.BagTab);
                 up.Parameters.AddWithValue("$rar", s.Rarity);
                 up.Parameters.AddWithValue("$grd", s.Grade);
                 up.Parameters.AddWithValue("$lvl", s.MinLevel);
@@ -745,7 +1006,7 @@ public sealed class ItemCatalogService
         {
             q.CommandText = $"""
                 SELECT id, name, explain, category, sub_category, item_slot, item_type, job, pvf_path, verified, slot_min, slot_max, default_data, default_durability,
-                       rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame, variation_code, avatar_slot
+                       target_space, bag_tab, rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame, variation_code, avatar_slot
                 FROM items
                 {whereSql}
                 {orderSql}
@@ -774,15 +1035,17 @@ public sealed class ItemCatalogService
                     SlotMax = r.GetInt32(11),
                     DefaultData = r.GetInt64(12),
                     DefaultDurability = r.GetInt32(13),
-                    Rarity = r.GetInt32(14),
-                    Grade = r.GetInt32(15),
-                    MinLevel = r.GetInt32(16),
-                    PartSetIndex = r.GetInt32(17),
-                    SetName = r.GetString(18),
-                    IconPath = r.GetString(19),
-                    IconFrame = r.GetInt32(20),
-                    VariationCode = r.GetString(21),
-                    AvatarSlot = r.GetString(22)
+                    TargetSpace = r.GetString(14),
+                    BagTab = r.GetString(15),
+                    Rarity = r.GetInt32(16),
+                    Grade = r.GetInt32(17),
+                    MinLevel = r.GetInt32(18),
+                    PartSetIndex = r.GetInt32(19),
+                    SetName = r.GetString(20),
+                    IconPath = r.GetString(21),
+                    IconFrame = r.GetInt32(22),
+                    VariationCode = r.GetString(23),
+                    AvatarSlot = r.GetString(24)
                 });
             }
         }
@@ -1459,12 +1722,12 @@ public sealed class ItemCatalogService
                     ins.CommandText = """
                         INSERT INTO items(
                             id, name, explain, category, sub_category, item_slot, item_type, job, pvf_path, verified,
-                            slot_min, slot_max, default_data, default_durability,
+                            slot_min, slot_max, default_data, default_durability, target_space, bag_tab,
                             rarity, grade, min_level, part_set_index, set_name, icon_path, icon_frame, variation_code, avatar_slot
                         )
                         VALUES(
                             $id, $name, '', $cat, $sub, $islot, $itype, $job, $path, 0,
-                            $smin, $smax, $data, $dura,
+                            $smin, $smax, $data, $dura, $tsp, $btab,
                             $rar, $grd, $lvl, $psi, $sname, $icon, $ifrm, $vcode, $aslot
                         )
                         ON CONFLICT(id) DO UPDATE SET
@@ -1475,6 +1738,10 @@ public sealed class ItemCatalogService
                             item_type = CASE WHEN items.verified = 1 THEN items.item_type ELSE excluded.item_type END,
                             job = CASE WHEN items.verified = 1 THEN items.job ELSE excluded.job END,
                             pvf_path = excluded.pvf_path,
+                            slot_min = excluded.slot_min,
+                            slot_max = excluded.slot_max,
+                            target_space = excluded.target_space,
+                            bag_tab = excluded.bag_tab,
                             rarity = excluded.rarity,
                             grade = excluded.grade,
                             min_level = excluded.min_level,
@@ -1497,7 +1764,10 @@ public sealed class ItemCatalogService
                     var pSMax = ins.Parameters.Add("$smax", SqliteType.Integer);
                     var pData = ins.Parameters.Add("$data", SqliteType.Integer);
                     var pDura = ins.Parameters.Add("$dura", SqliteType.Integer);
+                    var pTSp = ins.Parameters.Add("$tsp", SqliteType.Text);
+                    var pBTab = ins.Parameters.Add("$btab", SqliteType.Text);
                     var pRar = ins.Parameters.Add("$rar", SqliteType.Integer);
+                    var tsvRouting = GetServerTsvMap();
                     var pGrd = ins.Parameters.Add("$grd", SqliteType.Integer);
                     var pLvl = ins.Parameters.Add("$lvl", SqliteType.Integer);
                     var pPsi = ins.Parameters.Add("$psi", SqliteType.Integer);
@@ -1566,10 +1836,15 @@ public sealed class ItemCatalogService
                             pIType.Value = itemType;
                             pJob.Value = job;
                             pPath.Value = pathPart;
-                            pSMin.Value = isEquipment ? 9 : 65;
-                            pSMax.Value = isEquipment ? 48 : 104;
-                            pData.Value = isEquipment ? 0 : 10;
-                            pDura.Value = isEquipment ? 30 : 0;
+                            var route = tsvRouting.TryGetValue(id, out var ti)
+                                ? BuildRoute(ti.Code, cat, ti.Durability)
+                                : BuildRoute(isEquipment ? 'E' : 'C', cat, isEquipment ? 30 : 0);
+                            pSMin.Value = route.SlotMin;
+                            pSMax.Value = route.SlotMax;
+                            pData.Value = route.Space == "avatar" ? 1 : (route.Stackable ? (route.BagTab == "quest" ? 1 : 10) : 0);
+                            pDura.Value = route.DefaultDurability;
+                            pTSp.Value = route.Space;
+                            pBTab.Value = route.BagTab;
                             pRar.Value = rarity;
                             pGrd.Value = grade;
                             pLvl.Value = minLevel;

@@ -14,11 +14,12 @@ struct FameBreakdown {
     std::uint32_t base_level{};
     std::uint32_t equipment{};
     std::uint32_t avatars{};
+    std::uint32_t creatures{};
     std::uint32_t skills{};
     std::uint32_t buffs{};
     std::uint32_t guild{};
     std::uint32_t total() const noexcept {
-        return base_level + equipment + avatars + skills + buffs + guild;
+        return base_level + equipment + avatars + creatures + skills + buffs + guild;
     }
 };
 
@@ -67,6 +68,17 @@ inline std::uint32_t avatar_fame(std::uint32_t template_id,
     return 100u;
 }
 
+inline std::uint32_t creature_fame(std::uint32_t template_id,
+                                   const native_item::Catalog* item_catalog = nullptr) {
+    if (template_id == 0) return 0;
+    if (item_catalog) {
+        if (const auto* def = item_catalog->find(template_id); def && def->fame > 0) {
+            return def->fame;
+        }
+    }
+    return 150u;
+}
+
 inline FameBreakdown calculate(
     std::uint8_t level,
     const std::vector<dfo::NativeInventoryItem>& worn_legacy,
@@ -76,7 +88,8 @@ inline FameBreakdown calculate(
     bool has_guild,
     std::size_t guild_content_count,
     const std::vector<dfo::Store::AvatarItemRecord>& worn_avatars = {},
-    const native_item::Catalog* item_catalog = nullptr) {
+    const native_item::Catalog* item_catalog = nullptr,
+    const std::vector<dfo::Store::CreatureItemRecord>& worn_creatures = {}) {
     FameBreakdown b;
     const auto lv = static_cast<std::uint32_t>(std::clamp<int>(level, 1, 115));
     b.base_level = 100u + lv * 25u;
@@ -88,6 +101,12 @@ inline FameBreakdown calculate(
     }
     for (const auto& av : worn_avatars) {
         b.avatars += avatar_fame(av.template_id, item_catalog);
+    }
+    for (const auto& cr : worn_creatures) {
+        b.creatures += creature_fame(cr.template_id, item_catalog);
+        if (cr.artifact_red) b.creatures += item_fame(cr.artifact_red, 0, 0, item_catalog);
+        if (cr.artifact_blue) b.creatures += item_fame(cr.artifact_blue, 0, 0, item_catalog);
+        if (cr.artifact_green) b.creatures += item_fame(cr.artifact_green, 0, 0, item_catalog);
     }
     b.skills = static_cast<std::uint32_t>(std::min<std::size_t>(learned_skill_count, 80) * 12u);
     b.buffs = static_cast<std::uint32_t>(std::min<std::size_t>(active_buff_count, 20) * 50u);

@@ -622,10 +622,11 @@ input:focus, select:focus { border-color: var(--gold-warm); }
 .equip-slot-pill:hover { background: rgba(248,202,14,0.20); }
 .equip-empty { font-size: 11px; color: var(--text-muted); }
 
-.bag-tab-bar { display: flex; gap: 4px; }
+.bag-tab-bar { display: flex; gap: 3px; flex-wrap: nowrap; }
 .bag-tab {
-  flex: 1; height: 28px; border-radius: 7px; font-size: 11.5px; cursor: pointer;
+  flex: 1; min-width: 0; height: 28px; padding: 0 4px; border-radius: 7px; font-size: 11px; cursor: pointer;
   background: rgba(255,255,255,0.04); color: var(--text-dim); border: 1px solid var(--border-subtle);
+  white-space: nowrap;
 }
 .bag-tab.active {
   background: rgba(248,202,14,0.14); color: var(--gold-bright);

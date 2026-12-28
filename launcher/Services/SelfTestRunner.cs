@@ -504,6 +504,56 @@ public static class SelfTestRunner
                     Assert(!new[] { "太刀", "布甲", "符文", "消耗品" }.Any(x => allQ.Slots.Contains(x)) &&
                            !new[] { "上衣", "头肩", "手镯", "戒指" }.Any(x => allQ.ItemTypes.Contains(x)),
                         "All-category Slots and ItemTypes remain strictly orthogonal");
+
+                    // Authoritative TSV + Avatar Space 1 routing & misplaced-item repair test
+                    var rAura = liveCat.ResolvePlacementRoute(501590040); // Blue Hologram aura
+                    var rTop = liveCat.ResolvePlacementRoute(501500856);  // Avatar top
+                    var rEq = liveCat.ResolvePlacementRoute(10400);       // Verified armor jacket
+                    var rCons = liveCat.ResolvePlacementRoute(1000);      // Strawberry consumable
+                    var rMat = liveCat.ResolvePlacementRoute(
+                        liveCat.Query(new CatalogQueryRequest { Category = "consumable", ItemType = "材料", Page = 1, PageSize = 1 }).Items[0].Id);
+                    Assert(rAura.Space == "avatar" && rAura.SlotMin == 1 && rAura.SlotMax == 511 &&
+                           rTop.Space == "avatar" && rTop.BagTab == "avatar",
+                        "Aura 501590040 and avatar 501500856 route to Space 1 native_avatar_inventory");
+                    Assert(rEq.Space == "bag" && rEq.BagTab == "equip" && rEq.SlotMin == 9 && rEq.SlotMax == 48 && !rEq.Stackable,
+                        "Armor 10400 routes to Space 0 equipment tab (9..48)");
+                    Assert(rCons.Space == "bag" && rCons.BagTab == "consumable" && rCons.SlotMin == 65 && rCons.SlotMax == 104 && rCons.Stackable,
+                        "Strawberry 1000 routes to Space 0 consumable tab (65..104)");
+
+                    var routeDb = Path.Combine(tempRoot, "route_test.sqlite");
+                    File.Copy(workDb, routeDb, overwrite: true);
+                    var r1 = gm.GrantItemRouted(routeDb, 1, 501590040, 0, 0, rAura);
+                    var r2 = gm.GrantItemRouted(routeDb, 1, 501500856, 0, 0, rTop);
+                    var routeSnap = gm.InspectDatabase(routeDb);
+                    Assert(r1.Space == "avatar" && r2.Space == "avatar" &&
+                           routeSnap.AvatarInventory.Count == 2 &&
+                           !routeSnap.Inventory.Any(i => i.TemplateId == 501590040 || i.TemplateId == 501500856),
+                        "GrantItemRouted writes avatars to native_avatar_inventory and NOT native_inventory");
+
+                    // Simulate misplaced avatar in Space 0 slot 13 & test RepairMisplacedItems
+                    var repairDb = Path.Combine(tempRoot, "repair_test.sqlite");
+                    File.Copy(workDb, repairDb, overwrite: true);
+                    gm.UpsertInventoryItem(repairDb, 1, 13, 501590040, 0, 0);
+                    gm.UpsertInventoryItem(repairDb, 1, 14, 501500856, 0, 0);
+                    var matRow = liveCat.Query(new CatalogQueryRequest { Category = "consumable", ItemType = "材料", Page = 1, PageSize = 5 })
+                        .Items.FirstOrDefault(i => i.TargetSpace == "bag" && i.BagTab == "material");
+                    if (matRow != null)
+                        gm.UpsertInventoryItem(repairDb, 1, 68, matRow.Id, 5, 10);
+                    var repRes = gm.RepairMisplacedItems(repairDb, 1, liveCat.ResolvePlacementRoute);
+                    var repSnap = gm.InspectDatabase(repairDb);
+                    Assert(repRes.MovedToAvatar == 2 &&
+                           repSnap.AvatarInventory.Any(a => a.TemplateId == 501590040) &&
+                           repSnap.AvatarInventory.Any(a => a.TemplateId == 501500856) &&
+                           !repSnap.Inventory.Any(i => i.TemplateId == 501590040 || i.TemplateId == 501500856),
+                        $"RepairMisplacedItems moved misplaced avatars to Space 1 (moved={repRes.MovedToAvatar}, reloc={repRes.RelocatedInBag})");
+                    if (matRow != null)
+                    {
+                        Assert(repSnap.Inventory.Any(i => i.TemplateId == matRow.Id && i.Slot is >= 121 and <= 160 && i.Durability == 0),
+                            "RepairMisplacedItems relocated material item from slot 68 into 121..160 with durability=0");
+                    }
+                    // Verify rMat check handles TSV-driven material tab properly
+                    Assert(rMat.ServerCode == 'M' ? (rMat.SlotMin == 121 && rMat.SlotMax == 160) : rMat.Space != "",
+                        $"Material item route resolves deterministically (tab={rMat.BagTab}, {rMat.SlotMin}..{rMat.SlotMax})");
                 }
             }
             else

@@ -636,7 +636,7 @@ inline Bytes encode_noti1331_overview(const OverviewState& o, std::uint32_t mode
     const auto info = encode_adventurer_info_blob(o);
     detail::put32(p, static_cast<std::uint32_t>(info.size()));
     p.insert(p.end(), info.begin(), info.end());
-    detail::put_str(p, o.club_name, 16u);
+    detail::put_str(p, o.club_name, 48u);
     const auto dcount = static_cast<std::uint16_t>(std::min<std::size_t>(o.detail_entries.size(), 255u));
     detail::put16(p, dcount);
     for (std::size_t i = 0; i < dcount; ++i) {
@@ -692,7 +692,7 @@ inline Bytes encode_noti1343_shop_toast(std::uint32_t old_pts, std::uint32_t new
 // NOTI 1363 (verified at 0x1453d01c0): club name sync.
 inline Bytes encode_noti1363_club_name(std::string_view club_name, byte f0 = 0, byte rename_flag = 0, byte f2 = 0) {
     Bytes p;
-    detail::put_str(p, club_name, 16u);
+    detail::put_str(p, club_name, 48u);
     p.push_back(f0);
     p.push_back(rename_flag);
     p.push_back(f2);
@@ -702,19 +702,19 @@ inline Bytes encode_noti1363_club_name(std::string_view club_name, byte f0 = 0, 
 // Club name ACKs (1430 / 1431 / 1436).
 inline Bytes encode_ack1430_club_name(std::string_view name) {
     Bytes p{1};
-    detail::put_str(p, name, 16u);
+    detail::put_str(p, name, 48u);
     return p;
 }
 inline Bytes encode_ack1431_club_name_check(std::string_view name) {
     Bytes p{1};
-    detail::put_str(p, name, 16u);
+    detail::put_str(p, name, 48u);
     p.push_back(0);
     detail::put_str(p, "", 40u);
     return p;
 }
 inline Bytes encode_ack1436_club_name_validate(std::string_view name) {
     Bytes p{1};
-    detail::put_str(p, name, 16u);
+    detail::put_str(p, name, 48u);
     return p;
 }
 
@@ -723,12 +723,17 @@ inline std::optional<std::string> decode_str_u32(std::span<const byte> p) {
     const auto raw_len = detail::rd32(p, 0);
     if (raw_len > 64u || 4u + raw_len > p.size()) return std::nullopt;
     std::string s(reinterpret_cast<const char*>(p.data() + 4), raw_len);
-    // Trim trailing NULs and whitespace.
     while (!s.empty() && (s.back() == '\0' || s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) s.pop_back();
     std::size_t start = 0;
     while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) ++start;
     s.erase(0, start);
-    if (s.empty() || s.size() > 16u) return std::nullopt;
+    if (s.empty() || s.size() > 48u) return std::nullopt;
+    // Count UTF-8 code points so 1..16 Chinese characters (up to 48 bytes) are allowed.
+    std::size_t cp_count = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xc0u) != 0x80u) ++cp_count;
+    }
+    if (cp_count == 0 || cp_count > 16u) return std::nullopt;
     return s;
 }
 

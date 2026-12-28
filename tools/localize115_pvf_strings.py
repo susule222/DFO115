@@ -44,6 +44,15 @@ from quest_zh_catalog import (
     sanitize_cn_speaker_tags,
     translate_quest_or_mission,
 )
+from security_shop_zh_catalog import (
+    SECURITY_EXACT_KV,
+    SECURITY_EXACT_VALUES,
+    translate_security_and_families,
+)
+
+HANGUL_ONLY_SAFE_TABLES = frozenset(
+    {"quest", "epicquest", "mission", "live_quest", "cinematic", "storybookquest", "npc", "chronology"}
+)
 
 WORK = Path(r"C:\Users\Li_P\.gemini\antigravity\brain\4559503f-450a-47a2-b180-6374ecd5dafa\scratch\pvf_sync")
 US_DIR = WORK / "us"
@@ -557,12 +566,12 @@ def load_dstr_cn() -> Dict[str, str]:
 
 
 def build_kor_bridge_for_table(cn_kor_path: Path, cn_translate_path: Path, cn_chn_path: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
-    """Map exact and normalized Hangul source text -> CN official Chinese string."""
+    """Map exact and normalized Hangul source text -> CN official Chinese string via majority vote."""
     if not cn_chn_path.exists():
         return {}, {}
     cc = parse_kv(read_u16_str(cn_chn_path)[0])
-    bridge_exact: Dict[str, str] = {}
-    bridge_norm: Dict[str, str] = {}
+    exact_counts: Dict[str, Counter] = {}
+    norm_counts: Dict[str, Counter] = {}
     for src_path in (cn_kor_path, cn_translate_path):
         if not src_path.exists():
             continue
@@ -573,16 +582,17 @@ def build_kor_bridge_for_table(cn_kor_path: Path, cn_translate_path: Path, cn_ch
             if not cn_val or not CJK_RE.search(cn_val):
                 continue
             cs = cn_val.strip()
-            if DNF_PH_RE.match(cs) or "dnf_" in cs.lower() or "后续确认" in cs:
+            if DNF_PH_RE.match(cs) or "dnf_" in cs.lower() or "后续确认" in cs or "((不使用" in cs or cs == k or cs == k2:
                 continue
             kr_s = kr_val.strip()
             if not kr_s or not HANGUL_RE.search(kr_s):
                 continue
-            if kr_s not in bridge_exact:
-                bridge_exact[kr_s] = cn_val
+            exact_counts.setdefault(kr_s, Counter())[cn_val] += 1
             kr_n = NORM_RE.sub("", kr_s)
-            if kr_n and kr_n not in bridge_norm:
-                bridge_norm[kr_n] = cn_val
+            if kr_n:
+                norm_counts.setdefault(kr_n, Counter())[cn_val] += 1
+    bridge_exact = {k: c.most_common(1)[0][0] for k, c in exact_counts.items()}
+    bridge_norm = {k: c.most_common(1)[0][0] for k, c in norm_counts.items()}
     return bridge_exact, bridge_norm
 
 
@@ -664,6 +674,11 @@ def main() -> None:
         CURATED_EXACT_KV.setdefault(_qk, _qv)
     for _qvk, _qvv in QUEST_EXACT_VALUES.items():
         CURATED_EXACT_VALUES.setdefault(_qvk, _qvv)
+    # Security Seal Shop & exact collision fixes take explicit precedence
+    for _sk, _sv in SECURITY_EXACT_KV.items():
+        CURATED_EXACT_KV[_sk] = _sv
+    for _svk, _svv in SECURITY_EXACT_VALUES.items():
+        CURATED_EXACT_VALUES[_svk] = _svv
     dstr_cn = load_dstr_cn()
     stats = {"tables": [], "total_l1": 0, "total_l2": 0, "total_l2_5": 0, "total_l2_6": 0, "total_l3": 0, "total_l4_dstr": 0, "total_regex": 0, "total_changed": 0}
     screenshot_hits: List[dict] = []
@@ -671,13 +686,14 @@ def main() -> None:
     us_str_dir = US_DIR / "string"
     cn_str_dir = CN_DIR / "string"
 
-    # Build global cross-table CN Korean bridge once
-    global_kor_norm: Dict[str, str] = {}
+    # Build global cross-table CN Korean bridge once (majority vote across all CN tables)
+    global_kor_norm_counts: Dict[str, Counter] = {}
     for _cf in sorted(cn_str_dir.glob("*.chn.str")):
         _bn = _cf.name[:-len(".chn.str")]
         _ge, _gn = build_kor_bridge_for_table(cn_str_dir / f"{_bn}.kor.str", cn_str_dir / f"{_bn}.translate.str", _cf)
         for _kn, _cv in _gn.items():
-            global_kor_norm.setdefault(_kn, _cv)
+            global_kor_norm_counts.setdefault(_kn, Counter())[_cv] += 1
+    global_kor_norm: Dict[str, str] = {k: c.most_common(1)[0][0] for k, c in global_kor_norm_counts.items()}
 
     # Collect valid US NPC & Monster IDs once (for safe speaker-tag remapping/stripping)
     valid_us_npcs = {"0"}
@@ -720,13 +736,15 @@ def main() -> None:
         us_tr_kv = parse_kv(read_u16_str(us_tr_path)[0]) if us_tr_path.exists() else {}
         kor_exact, kor_norm = build_kor_bridge_for_table(cn_kor_path, cn_tr_path, cn_chn_path)
         kor_hangul: Dict[str, str] = {}
-        if cn_kv and cn_kor_path.exists():
+        if base_name in HANGUL_ONLY_SAFE_TABLES and cn_kv and cn_kor_path.exists():
+            _hk_counts: Dict[str, Counter] = {}
             for _kk, _kv in parse_kv(read_u16_str(cn_kor_path)[0]).items():
                 _cv = cn_kv.get(_kk)
                 if _cv and CJK_RE.search(_cv) and "dnf_" not in _cv.lower() and "后续确认" not in _cv and "((不使用" not in _cv:
                     _hk = HANGUL_ONLY_RE.sub("", _kv)
-                    if len(_hk) >= 5 and _hk not in kor_hangul:
-                        kor_hangul[_hk] = _cv
+                    if len(_hk) >= 5:
+                        _hk_counts.setdefault(_hk, Counter())[_cv] += 1
+            kor_hangul = {k: c.most_common(1)[0][0] for k, c in _hk_counts.items()}
 
         l1 = l2 = l2_5 = l2_6 = l3 = l4 = rx = rem_en = 0
         out_records: List[Tuple[str, Optional[str], Optional[str], str, Optional[str]]] = []
@@ -840,11 +858,13 @@ def main() -> None:
                             new_val = cand
                             src_tag = "l2"
                         else:
-                            # Hangul-only normalized bridge (ignores differing <npc::...>/punctuation)
+                            # Hangul-only normalized bridge: ONLY on narrative/dialogue tables AND with strict digit guard!
                             hk = HANGUL_ONLY_RE.sub("", kr_s)
-                            if len(hk) >= 5 and hk in kor_hangul:
+                            if base_name in HANGUL_ONLY_SAFE_TABLES and len(hk) >= 5 and hk in kor_hangul:
                                 cand2 = kor_hangul[hk]
-                                if safe_cn_value(cand2, val, relax_visual_tags=True):
+                                u_digs = NUM_RE.findall(val)
+                                c_digs = NUM_RE.findall(cand2)
+                                if (not u_digs or u_digs == c_digs) and safe_cn_value(cand2, val, relax_visual_tags=True):
                                     san = sanitize_cn_speaker_tags(cand2, val, valid_us_npcs, valid_us_mons)
                                     if san is not None and fmt_sig(san) == fmt_sig(val):
                                         new_val = san
@@ -930,7 +950,8 @@ def main() -> None:
                 if not vs or CJK_RE.search(val) or not ALPHA_RE.search(val) or vs in SKIP_EXACT or vs.startswith(SKIP_PREFIXES):
                     continue
                 cand = (
-                    translate_refund_pot(vs, known_en2zh, _inner_fallback)
+                    translate_security_and_families(vs, known_en2zh)
+                    or translate_refund_pot(vs, known_en2zh, _inner_fallback)
                     or translate_bead(vs, skill_en2zh)
                     or translate_box_and_clone(vs, known_en2zh)
                     or translate_item_family(vs, skill_en2zh, known_en2zh)

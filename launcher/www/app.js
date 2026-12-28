@@ -512,10 +512,21 @@
     } catch (e) { toast("读取数据库失败: " + e.message, "error"); }
   }
 
+  const BAG_TAB_DEFS = {
+    equip:      { space: "bag",    start: 9,   count: 40, label: "装备栏" },
+    consumable: { space: "bag",    start: 65,  count: 40, label: "消耗品" },
+    material:   { space: "bag",    start: 121, count: 40, label: "材料" },
+    quest:      { space: "bag",    start: 177, count: 40, label: "任务" },
+    profession: { space: "bag",    start: 233, count: 40, label: "副职业" },
+    emblem:     { space: "bag",    start: 289, count: 40, label: "徽章" },
+    avatar:     { space: "avatar", start: 1,   count: 40, label: "装扮栏" }
+  };
+
   async function resolveMissingItemNames(snap) {
     const ids = new Set();
-    snap.inventory.forEach((i) => { if (!state.itemMeta[i.templateId]) ids.add(i.templateId); });
-    snap.equipment.forEach((i) => { if (!state.itemMeta[i.templateId]) ids.add(i.templateId); });
+    (snap.inventory || []).forEach((i) => { if (!state.itemMeta[i.templateId]) ids.add(i.templateId); });
+    (snap.avatarInventory || []).forEach((i) => { if (!state.itemMeta[i.templateId]) ids.add(i.templateId); });
+    (snap.equipment || []).forEach((i) => { if (!state.itemMeta[i.templateId]) ids.add(i.templateId); });
     if (ids.size === 0) return;
     try {
       const map = await rpc("catalog.resolveItems", { ids: Array.from(ids) });
@@ -577,19 +588,26 @@
       eqWrap.innerHTML = `<span class="equip-empty">当前角色未穿戴装备</span>`;
     } else {
       eqWrap.innerHTML = equips.map((eq) => `
-        <button class="equip-slot-pill" data-equip-slot="${eq.slot}" data-equip-tpl="${eq.templateId}" title="点击查看或卸下">
-          <span class="badge ok">槽${eq.slot}</span>
+        <button class="equip-slot-pill" data-equip-slot="${eq.slot}" data-equip-tpl="${eq.templateId}" data-equip-space="${esc(eq.space || "equip")}" title="点击查看或卸下">
+          <span class="badge ${eq.space === "worn_avatar" ? "info" : "ok"}">${eq.space === "worn_avatar" ? "装扮" : "槽"}${eq.slot}</span>
           <span>${esc(itemName(eq.templateId))}</span>
-          <span style="opacity:.6">(${eq.durability})</span>
+          ${eq.space === "worn_avatar" ? "" : `<span style="opacity:.6">(${eq.durability})</span>`}
         </button>
       `).join("");
     }
 
-    // Bag 8x5 grid
-    const start = state.bagTab === "equip" ? 9 : 65;
-    const end = start + 39;
+    // Bag 8x5 grid (supports Space 0 tabs + Space 1 avatar bag)
+    const tabDef = BAG_TAB_DEFS[state.bagTab] || BAG_TAB_DEFS.equip;
+    const sourceList = tabDef.space === "avatar" ? (snap.avatarInventory || []) : (snap.inventory || []);
+    const roleItems = sourceList.filter((i) => i.roleId === roleId);
     const itemsMap = new Map();
-    snap.inventory.filter((i) => i.roleId === roleId).forEach((i) => itemsMap.set(i.slot, i));
+    let maxSlot = tabDef.start + tabDef.count - 1;
+    roleItems.forEach((i) => {
+      itemsMap.set(i.slot, i);
+      if (tabDef.space === "avatar" && i.slot > maxSlot) maxSlot = Math.ceil(i.slot / 8) * 8;
+    });
+    const start = tabDef.start;
+    const end = maxSlot;
 
     let html = "";
     for (let s = start; s <= end; s++) {
@@ -631,28 +649,31 @@
       box.innerHTML = `<div class="inspector-empty">点击左侧物品一键发放，或点击任意背包格子查看详情、修改数量/耐久、穿戴或删除。</div>`;
       return;
     }
-    const it = state.gm.inventory.find((x) => x.roleId === state.activeRoleId && x.slot === s);
+    const tabDef = BAG_TAB_DEFS[state.bagTab] || BAG_TAB_DEFS.equip;
+    const curSpace = tabDef.space;
+    const sourceList = curSpace === "avatar" ? (state.gm.avatarInventory || []) : (state.gm.inventory || []);
+    const it = sourceList.find((x) => x.roleId === state.activeRoleId && x.slot === s);
     if (!it) {
       box.innerHTML = `
         <div class="inspector-head">
-          <strong>空槽位 #${s}</strong>
+          <strong>${tabDef.label} · 空槽位 #${s}</strong>
           <button class="btn-sm" id="btnClearSelSlot">取消指定</button>
         </div>
-        <div class="inspector-empty">已将槽位 #${s} 设为发放目标；点击左侧任意物品的「发放」按钮将直接写入此槽位。</div>`;
+        <div class="inspector-empty">已将${tabDef.label}槽位 #${s} 设为发放目标；点击左侧对应物品的「发放」按钮将直接写入此槽位。</div>`;
       document.getElementById("btnClearSelSlot")?.addEventListener("click", () => { state.selectedSlot = null; renderGmBagAndEquip(); });
       return;
     }
 
-    const canEquip10400 = it.templateId === 10400 && s >= 9 && s <= 48;
+    const canEquip10400 = curSpace === "bag" && it.templateId === 10400 && s >= 9 && s <= 48;
     box.innerHTML = `
       <div class="inspector-head">
-        <strong>#${s} · ${esc(itemName(it.templateId))}</strong>
+        <strong>${tabDef.label} #${s} · ${esc(itemName(it.templateId))}</strong>
         <span class="badge info">ID ${it.templateId} · Rev ${it.revision}</span>
       </div>
       <div class="inspector-inputs">
         <div><label>模板 ID</label><input type="number" id="inspTpl" value="${it.templateId}" /></div>
-        <div><label>数量 / Data</label><input type="number" id="inspData" value="${it.data}" /></div>
-        <div><label>耐久</label><input type="number" id="inspDura" value="${it.durability}" /></div>
+        <div><label>${curSpace === "avatar" ? "选项值" : "数量 / Data"}</label><input type="number" id="inspData" value="${it.data}" /></div>
+        <div><label>耐久</label><input type="number" id="inspDura" value="${it.durability}" ${curSpace === "avatar" ? "disabled" : ""} /></div>
       </div>
       <div class="btn-row">
         <button class="btn-gold btn-sm-h" id="btnInspSave">保存修改</button>
@@ -665,7 +686,7 @@
     document.getElementById("btnInspSave")?.addEventListener("click", async () => {
       try {
         const r = await rpc("gm.upsertItem", {
-          dbPath: state.activeDbPath, roleId: state.activeRoleId, slot: s,
+          dbPath: state.activeDbPath, roleId: state.activeRoleId, space: curSpace, slot: s,
           templateId: Number(document.getElementById("inspTpl").value),
           data: Number(document.getElementById("inspData").value),
           durability: Number(document.getElementById("inspDura").value)
@@ -673,7 +694,7 @@
         state.gm = r.snapshot;
         await resolveMissingItemNames(r.snapshot);
         renderGm(r.snapshot);
-        gmFeedback(`槽位 #${s} 已更新`, r.liveSync);
+        gmFeedback(`${tabDef.label}槽位 #${s} 已更新`, r.liveSync);
       } catch (e) { toast(e.message, "error"); }
     });
     document.getElementById("btnInspEquip")?.addEventListener("click", async () => {
@@ -686,11 +707,11 @@
     });
     document.getElementById("btnInspDel")?.addEventListener("click", async () => {
       try {
-        const r = await rpc("gm.deleteItem", { dbPath: state.activeDbPath, roleId: state.activeRoleId, slot: s });
+        const r = await rpc("gm.deleteItem", { dbPath: state.activeDbPath, roleId: state.activeRoleId, space: curSpace, slot: s });
         state.gm = r.snapshot;
         state.selectedSlot = null;
         renderGm(r.snapshot);
-        gmFeedback(`已移除槽位 #${s} 物品`, r.liveSync);
+        gmFeedback(`已移除${tabDef.label}槽位 #${s} 物品`, r.liveSync);
       } catch (e) { toast(e.message, "error"); }
     });
   }
@@ -917,6 +938,21 @@
     try { const b = await rpc("gm.backup", { dbPath: state.activeDbPath, tag: "manual" }); toast(`已备份: ${b.fileName}`, "ok"); refreshGm(); }
     catch (e) { toast(e.message, "error"); }
   }
+  document.getElementById("btnGmRepairBag")?.addEventListener("click", async () => {
+    if (!state.activeRoleId) { toast("请先选择目标角色", "error"); return; }
+    try {
+      const r = await rpc("gm.repairInventory", { dbPath: state.activeDbPath, roleId: state.activeRoleId });
+      state.gm = r.snapshot;
+      await resolveMissingItemNames(r.snapshot);
+      if (r.movedToAvatar > 0) state.bagTab = "avatar";
+      document.querySelectorAll(".bag-tab").forEach((t) => t.classList.toggle("active", t.dataset.bag === state.bagTab));
+      renderGm(r.snapshot);
+      const total = (r.movedToAvatar || 0) + (r.relocatedInBag || 0) + (r.normalized || 0);
+      if (total === 0) toast("当前角色背包分类全部正确，无需修复", "ok");
+      else gmFeedback(`已修复错位：${r.movedToAvatar} 件装扮移至装扮栏，${r.relocatedInBag} 件归位，${r.normalized} 件规范字段`, r.liveSync);
+    } catch (e) { toast(e.message, "error"); }
+  });
+
   document.getElementById("btnGmBackupNow").addEventListener("click", doBackup);
   document.getElementById("btnGmBackupNow2").addEventListener("click", doBackup);
 
@@ -938,6 +974,7 @@
   document.getElementById("gmEquipSlots").addEventListener("click", async (e) => {
     const pill = e.target.closest("[data-equip-slot]");
     if (!pill) return;
+    if (pill.dataset.equipSpace === "worn_avatar") return;
     const tpl = Number(pill.dataset.equipTpl);
     if (tpl === 10400 && Number(pill.dataset.equipSlot) === 14) {
       if (!confirm("将 10400 测试上衣从装备槽 14 卸下到背包首个空槽 (9..48)？")) return;
@@ -1411,7 +1448,7 @@
         <div class="item-card-actions">
           <input type="number" class="item-qty" value="${it.category === "consumable" ? (it.defaultData || 10) : (it.defaultDurability || 0)}" title="${it.category === "consumable" ? "数量" : "耐久"}" min="0" />
           ${it.category === "avatar" && it.job !== "common" ? `<button class="btn-sm" data-try-avatar="${esc(it.job)}" data-try-slot="${esc(it.avatarSlot || "")}" data-try-code="${esc(it.variationCode || "")}" data-try-tpl="${it.id}" data-try-name="${esc(it.name)}">试穿</button>` : ""}
-          <button class="btn-gold" data-grant-idx="${it.id}" data-cat="${esc(it.category)}" data-smin="${it.slotMin}" data-smax="${it.slotMax}">发放</button>
+          <button class="btn-gold" data-grant-idx="${it.id}" data-cat="${esc(it.category)}" data-btab="${esc(it.bagTab || "")}" data-tsp="${esc(it.targetSpace || "bag")}" ${it.targetSpace === "unsupported" ? 'title="该物品属于未支持的独立空间"' : ""}>${it.targetSpace === "unsupported" ? "暂不支持" : "发放"}</button>
         </div>
       </div>`;
     }).join("");
@@ -1530,8 +1567,9 @@
     const numVal = Number(card.querySelector(".item-qty")?.value) || 0;
     const isConsumable = grantBtn.dataset.cat === "consumable";
     const tplId = Number(grantBtn.dataset.grantIdx);
-    const sMin = Number(grantBtn.dataset.smin) || (isConsumable ? 65 : 9);
-    const sMax = Number(grantBtn.dataset.smax) || (isConsumable ? 104 : 48);
+    const curTabDef = BAG_TAB_DEFS[state.bagTab] || BAG_TAB_DEFS.equip;
+    const targetTab = grantBtn.dataset.btab || "";
+    const allowExplicit = state.selectedSlot && targetTab && targetTab === state.bagTab;
 
     try {
       const r = await rpc("gm.grantAuto", {
@@ -1540,15 +1578,17 @@
         templateId: tplId,
         data: isConsumable ? Math.max(1, numVal) : 0,
         durability: isConsumable ? 0 : Math.max(0, numVal),
-        explicitSlot: state.selectedSlot || null,
-        rangeMin: sMin,
-        rangeMax: sMax
+        explicitSlot: allowExplicit ? state.selectedSlot : null,
+        explicitSpace: allowExplicit ? curTabDef.space : ""
       });
       state.gm = r.snapshot;
-      state.bagTab = isConsumable ? "consumable" : "equip";
-      document.querySelectorAll(".bag-tab").forEach((t) => t.classList.toggle("active", t.dataset.bag === state.bagTab));
+      if (r.bagTab && BAG_TAB_DEFS[r.bagTab]) {
+        state.bagTab = r.bagTab;
+        document.querySelectorAll(".bag-tab").forEach((t) => t.classList.toggle("active", t.dataset.bag === state.bagTab));
+      }
+      await resolveMissingItemNames(r.snapshot);
       renderGm(r.snapshot);
-      gmFeedback(`已发放「${itemName(tplId)}」至背包槽 #${r.assignedSlot}`, r.liveSync);
+      gmFeedback(`已发放「${itemName(tplId)}」至${r.tabLabel || "背包"} #${r.assignedSlot}`, r.liveSync);
     } catch (err) { toast(err.message, "error"); }
   });
 
@@ -1562,14 +1602,16 @@
       const r = await rpc("gm.grantAuto", {
         dbPath: state.activeDbPath, roleId: state.activeRoleId,
         templateId: tplId, data, durability: dura,
-        explicitSlot: slotRaw ? Number(slotRaw) : null,
-        rangeMin: data > 0 && dura === 0 ? 65 : 9,
-        rangeMax: data > 0 && dura === 0 ? 104 : 48
+        explicitSlot: slotRaw ? Number(slotRaw) : null
       });
       state.gm = r.snapshot;
+      if (r.bagTab && BAG_TAB_DEFS[r.bagTab]) {
+        state.bagTab = r.bagTab;
+        document.querySelectorAll(".bag-tab").forEach((t) => t.classList.toggle("active", t.dataset.bag === state.bagTab));
+      }
       await resolveMissingItemNames(r.snapshot);
       renderGm(r.snapshot);
-      gmFeedback(`已发放 #${tplId} 至槽位 #${r.assignedSlot}`, r.liveSync);
+      gmFeedback(`已发放 #${tplId} 至${r.tabLabel || "背包"} #${r.assignedSlot}`, r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
 
@@ -1973,12 +2015,16 @@
       try {
         const r = await rpc("gm.grantAuto", {
           dbPath: state.activeDbPath, roleId: state.activeRoleId,
-          templateId: tplId, data: 0, durability: 0, explicitSlot: null, rangeMin: 9, rangeMax: 48
+          templateId: tplId, data: 0, durability: 0, explicitSlot: null
         });
         state.gm = r.snapshot;
+        if (r.bagTab && BAG_TAB_DEFS[r.bagTab]) {
+          state.bagTab = r.bagTab;
+          document.querySelectorAll(".bag-tab").forEach((t) => t.classList.toggle("active", t.dataset.bag === state.bagTab));
+        }
         await resolveMissingItemNames(r.snapshot);
         renderGm(r.snapshot);
-        gmFeedback(`已实时发送「${sendBtn.dataset.sendName}」至槽位 #${r.assignedSlot}`, r.liveSync);
+        gmFeedback(`已实时发送「${sendBtn.dataset.sendName}」至${r.tabLabel || "装扮栏"} #${r.assignedSlot}`, r.liveSync);
       } catch (err) { toast(err.message, "error"); }
       return;
     }
@@ -2000,7 +2046,7 @@
     if (!state.activeRoleId) { toast("请先在顶栏选择目标角色", "error"); return; }
     const sendList = Object.entries(state.avatar.worn)
       .filter(([slot, info]) => slot !== "skin" && info.templateId > 0)
-      .map(([, info]) => ({ templateId: info.templateId, data: 0, durability: 0, rangeMin: 9, rangeMax: 48 }));
+      .map(([, info]) => ({ templateId: info.templateId, data: 0, durability: 0 }));
     if (!sendList.length) {
       toast("当前搭配暂无真实模板 ID，请先在「物品发放与筛选」点击「同步 PVF 物品库」后选择时装再发送", "info");
       return;
@@ -2008,9 +2054,13 @@
     try {
       const r = await rpc("gm.batchGrant", { dbPath: state.activeDbPath, roleId: state.activeRoleId, items: sendList });
       state.gm = r.snapshot;
+      if (r.bagTab && BAG_TAB_DEFS[r.bagTab]) {
+        state.bagTab = r.bagTab;
+        document.querySelectorAll(".bag-tab").forEach((t) => t.classList.toggle("active", t.dataset.bag === state.bagTab));
+      }
       await resolveMissingItemNames(r.snapshot);
       renderGm(r.snapshot);
-      gmFeedback(`已实时发送 ${sendList.length} 件时装至角色背包槽 ${r.assignedSlots.map((x) => "#" + x).join(", ")}`, r.liveSync);
+      gmFeedback(`已实时发送 ${sendList.length} 件时装至装扮栏 ${r.assignedSlots.map((x) => "#" + x).join(", ")}`, r.liveSync);
     } catch (e) { toast(e.message, "error"); }
   });
 

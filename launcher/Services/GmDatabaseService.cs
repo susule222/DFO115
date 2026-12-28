@@ -711,6 +711,46 @@ public sealed class GmDatabaseService
             }
         }
 
+        if (tables.Contains("native_avatar_inventory"))
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT role_id, slot, template_id, option_val, revision FROM native_avatar_inventory ORDER BY role_id, slot";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                snap.AvatarInventory.Add(new GmInventoryItem
+                {
+                    RoleId = r.GetInt64(0),
+                    Slot = r.GetInt32(1),
+                    TemplateId = r.GetInt64(2),
+                    Data = 1,
+                    Durability = 0,
+                    Revision = r.GetInt64(4),
+                    Space = "avatar"
+                });
+            }
+        }
+
+        if (tables.Contains("native_worn_avatars"))
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT role_id, slot, template_id, option_val, revision FROM native_worn_avatars ORDER BY role_id, slot";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                snap.Equipment.Add(new GmInventoryItem
+                {
+                    RoleId = r.GetInt64(0),
+                    Slot = r.GetInt32(1),
+                    TemplateId = r.GetInt64(2),
+                    Data = 1,
+                    Durability = 0,
+                    Revision = r.GetInt64(4),
+                    Space = "worn_avatar"
+                });
+            }
+        }
+
         if (tables.Contains("native_tutorials"))
         {
             using var cmd = conn.CreateCommand();
@@ -1119,6 +1159,568 @@ public sealed class GmDatabaseService
 
         tx.Commit();
         return assignedSlots;
+    }
+
+    private static void EnsureAvatarInventoryTable(SqliteConnection conn, SqliteTransaction? tx = null)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS native_avatar_inventory(
+                account_id INTEGER NOT NULL,
+                role_id INTEGER NOT NULL,
+                slot INTEGER NOT NULL,
+                template_id INTEGER NOT NULL,
+                option_val INTEGER NOT NULL DEFAULT 0,
+                expire_unix INTEGER NOT NULL DEFAULT 0,
+                revision INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY(account_id,role_id,slot)
+            );
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static long LookupRoleAccount(SqliteConnection conn, SqliteTransaction tx, long roleId)
+    {
+        using var q = conn.CreateCommand();
+        q.Transaction = tx;
+        q.CommandText = "SELECT account FROM characters WHERE id=$r";
+        q.Parameters.AddWithValue("$r", roleId);
+        var val = q.ExecuteScalar() ?? throw new InvalidOperationException($"未找到角色 ID={roleId}");
+        return Convert.ToInt64(val);
+    }
+
+    private static void EnsureCreatureInventoryTable(SqliteConnection conn, SqliteTransaction? tx = null)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS native_creature_inventory(
+                account_id INTEGER NOT NULL,
+                role_id INTEGER NOT NULL,
+                slot INTEGER NOT NULL,
+                template_id INTEGER NOT NULL,
+                nickname TEXT NOT NULL DEFAULT '',
+                hunger INTEGER NOT NULL DEFAULT 100,
+                level INTEGER NOT NULL DEFAULT 1,
+                exp INTEGER NOT NULL DEFAULT 0,
+                artifact_red INTEGER NOT NULL DEFAULT 0,
+                artifact_blue INTEGER NOT NULL DEFAULT 0,
+                artifact_green INTEGER NOT NULL DEFAULT 0,
+                revision INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY(account_id,role_id,slot)
+            );
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
+    public void UpsertCreatureItem(string dbPath, long roleId, int slot, long templateId, string nickname = "")
+    {
+        if (slot < 1 || slot > 255 || templateId < 1 || templateId > 4294967295L)
+            throw new ArgumentException("宠物字段越界（slot: 1..255, templateId: 1..4294967295）");
+
+        AutoBackupIfEnabled(dbPath, "gm_creature");
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        using var tx = conn.BeginTransaction();
+        EnsureCreatureInventoryTable(conn, tx);
+        long accId = LookupRoleAccount(conn, tx, roleId);
+
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO native_creature_inventory(account_id, role_id, slot, template_id, nickname, hunger, level, exp, artifact_red, artifact_blue, artifact_green, revision)
+            VALUES($a, $r, $s, $t, $n, 100, 1, 0, 0, 0, 0, 1)
+            ON CONFLICT(account_id, role_id, slot) DO UPDATE SET
+                template_id=excluded.template_id,
+                nickname=excluded.nickname,
+                revision=native_creature_inventory.revision + 1
+            """;
+        cmd.Parameters.AddWithValue("$a", accId);
+        cmd.Parameters.AddWithValue("$r", roleId);
+        cmd.Parameters.AddWithValue("$s", slot);
+        cmd.Parameters.AddWithValue("$t", templateId);
+        cmd.Parameters.AddWithValue("$n", nickname ?? "");
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public void DeleteCreatureItem(string dbPath, long roleId, int slot)
+    {
+        AutoBackupIfEnabled(dbPath, "del_creature");
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        using var tx = conn.BeginTransaction();
+        if (!GetTables(conn).Contains("native_creature_inventory")) { tx.Commit(); return; }
+        long accId = LookupRoleAccount(conn, tx, roleId);
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM native_creature_inventory WHERE account_id=$a AND role_id=$r AND slot=$s";
+        cmd.Parameters.AddWithValue("$a", accId);
+        cmd.Parameters.AddWithValue("$r", roleId);
+        cmd.Parameters.AddWithValue("$s", slot);
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public void UpsertAvatarItem(string dbPath, long roleId, int slot, long templateId, long optionVal = 0)
+    {
+        if (slot < 1 || slot > 511 || templateId < 1 || templateId > 4294967295L)
+            throw new ArgumentException("装扮字段越界（slot: 1..511, templateId: 1..4294967295）");
+
+        AutoBackupIfEnabled(dbPath, "gm_avatar");
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        using var tx = conn.BeginTransaction();
+        EnsureAvatarInventoryTable(conn, tx);
+        long accId = LookupRoleAccount(conn, tx, roleId);
+
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO native_avatar_inventory(account_id, role_id, slot, template_id, option_val, expire_unix, revision)
+            VALUES($a, $r, $s, $t, $o, 0, 1)
+            ON CONFLICT(account_id, role_id, slot) DO UPDATE SET
+                template_id=excluded.template_id,
+                option_val=excluded.option_val,
+                revision=native_avatar_inventory.revision + 1
+            """;
+        cmd.Parameters.AddWithValue("$a", accId);
+        cmd.Parameters.AddWithValue("$r", roleId);
+        cmd.Parameters.AddWithValue("$s", slot);
+        cmd.Parameters.AddWithValue("$t", templateId);
+        cmd.Parameters.AddWithValue("$o", optionVal);
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public void DeleteAvatarItem(string dbPath, long roleId, int slot)
+    {
+        AutoBackupIfEnabled(dbPath, "del_avatar");
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        using var tx = conn.BeginTransaction();
+        if (!GetTables(conn).Contains("native_avatar_inventory")) { tx.Commit(); return; }
+        long accId = LookupRoleAccount(conn, tx, roleId);
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM native_avatar_inventory WHERE account_id=$a AND role_id=$r AND slot=$s";
+        cmd.Parameters.AddWithValue("$a", accId);
+        cmd.Parameters.AddWithValue("$r", roleId);
+        cmd.Parameters.AddWithValue("$s", slot);
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public (int AssignedSlot, string Space, string BagTab, string TabLabel) GrantItemRouted(
+        string dbPath, long roleId, long templateId, long data, int durability,
+        ItemPlacementRoute route, int? explicitSlot = null, string? explicitSpace = null)
+    {
+        if (templateId < 1 || templateId > 4294967295L || data < 0 || data > 4294967295L || durability < 0 || durability > 65535)
+            throw new ArgumentException("物品字段越界（templateId: 1..4294967295, durability: 0..65535）");
+
+        string targetSpace = !string.IsNullOrWhiteSpace(explicitSpace)
+            ? explicitSpace.Trim().ToLowerInvariant()
+            : route.Space;
+
+        if (!explicitSlot.HasValue && targetSpace == "unsupported")
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(route.RejectReason)
+                ? "该物品属于独立空间，当前原生服务端尚未支持发放"
+                : route.RejectReason);
+
+        if (targetSpace == "creature")
+        {
+            AutoBackupIfEnabled(dbPath, "grant_creature");
+            using var conn = OpenConnection(dbPath, readOnly: false);
+            using var tx = conn.BeginTransaction();
+            EnsureCreatureInventoryTable(conn, tx);
+            long accId = LookupRoleAccount(conn, tx, roleId);
+
+            int slot;
+            if (explicitSlot.HasValue)
+            {
+                if (explicitSlot.Value is < 1 or > 255)
+                    throw new ArgumentException("宠物栏槽位必须在 1..255 范围内");
+                slot = explicitSlot.Value;
+            }
+            else
+            {
+                var used = new HashSet<int>();
+                using (var q = conn.CreateCommand())
+                {
+                    q.Transaction = tx;
+                    q.CommandText = "SELECT slot FROM native_creature_inventory WHERE account_id=$a AND role_id=$r";
+                    q.Parameters.AddWithValue("$a", accId);
+                    q.Parameters.AddWithValue("$r", roleId);
+                    using var r = q.ExecuteReader();
+                    while (r.Read()) used.Add(r.GetInt32(0));
+                }
+                slot = -1;
+                for (int s = 1; s <= 255; s++)
+                {
+                    if (!used.Contains(s)) { slot = s; break; }
+                }
+                if (slot < 0) throw new InvalidOperationException("宠物栏 (1..255) 已满");
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO native_creature_inventory(account_id, role_id, slot, template_id, nickname, hunger, level, exp, artifact_red, artifact_blue, artifact_green, revision)
+                    VALUES($a, $r, $s, $t, '', 100, 1, 0, 0, 0, 0, 1)
+                    ON CONFLICT(account_id, role_id, slot) DO UPDATE SET
+                        template_id=excluded.template_id,
+                        revision=native_creature_inventory.revision + 1
+                    """;
+                cmd.Parameters.AddWithValue("$a", accId);
+                cmd.Parameters.AddWithValue("$r", roleId);
+                cmd.Parameters.AddWithValue("$s", slot);
+                cmd.Parameters.AddWithValue("$t", templateId);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return (slot, "creature", "creature", "宠物栏");
+        }
+
+        if (targetSpace == "avatar")
+        {
+            AutoBackupIfEnabled(dbPath, "grant_avatar");
+            using var conn = OpenConnection(dbPath, readOnly: false);
+            using var tx = conn.BeginTransaction();
+            EnsureAvatarInventoryTable(conn, tx);
+            long accId = LookupRoleAccount(conn, tx, roleId);
+
+            int slot;
+            if (explicitSlot.HasValue)
+            {
+                if (explicitSlot.Value is < 1 or > 511)
+                    throw new ArgumentException("装扮栏槽位必须在 1..511 范围内");
+                slot = explicitSlot.Value;
+            }
+            else
+            {
+                var used = new HashSet<int>();
+                using (var q = conn.CreateCommand())
+                {
+                    q.Transaction = tx;
+                    q.CommandText = "SELECT slot FROM native_avatar_inventory WHERE account_id=$a AND role_id=$r";
+                    q.Parameters.AddWithValue("$a", accId);
+                    q.Parameters.AddWithValue("$r", roleId);
+                    using var r = q.ExecuteReader();
+                    while (r.Read()) used.Add(r.GetInt32(0));
+                }
+                slot = -1;
+                for (int s = 1; s <= 511; s++)
+                {
+                    if (!used.Contains(s)) { slot = s; break; }
+                }
+                if (slot < 0) throw new InvalidOperationException("装扮栏 (1..511) 已满");
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO native_avatar_inventory(account_id, role_id, slot, template_id, option_val, expire_unix, revision)
+                    VALUES($a, $r, $s, $t, 0, 0, 1)
+                    ON CONFLICT(account_id, role_id, slot) DO UPDATE SET
+                        template_id=excluded.template_id,
+                        revision=native_avatar_inventory.revision + 1
+                    """;
+                cmd.Parameters.AddWithValue("$a", accId);
+                cmd.Parameters.AddWithValue("$r", roleId);
+                cmd.Parameters.AddWithValue("$s", slot);
+                cmd.Parameters.AddWithValue("$t", templateId);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return (slot, "avatar", "avatar", "装扮栏");
+        }
+
+        long normData = route.Stackable ? Math.Max(1L, data) : 0L;
+        int normDur = route.Stackable ? 0 : (durability > 0 ? durability : route.DefaultDurability);
+
+        int rMin = Math.Max(1, route.SlotMin > 0 ? route.SlotMin : 9);
+        int rMax = Math.Max(rMin, route.SlotMax > 0 ? route.SlotMax : 48);
+        int assigned = GrantItemAutoSlot(dbPath, roleId, templateId, normData, normDur, explicitSlot, rMin, rMax);
+        string bTab = route.BagTab is "unsupported" or "" ? (route.Stackable ? "consumable" : "equip") : route.BagTab;
+        string tLabel = string.IsNullOrWhiteSpace(route.TabLabel) ? (route.Stackable ? "消耗品" : "装备栏") : route.TabLabel;
+        return (assigned, "bag", bTab, tLabel);
+    }
+
+    public (List<int> AssignedSlots, string PrimaryBagTab, int BagCount, int AvatarCount) BatchGrantItemsRouted(
+        string dbPath, long roleId, IReadOnlyList<GrantItemRequest> items, Func<long, ItemPlacementRoute> routeResolver)
+    {
+        if (items == null || items.Count == 0)
+            throw new ArgumentException("待发放物品列表为空");
+
+        AutoBackupIfEnabled(dbPath, "batch_grant");
+
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        var tables = GetTables(conn);
+        if (!tables.Contains("native_inventory"))
+            throw new InvalidOperationException("当前数据库 schema 不包含 native_inventory 表（需要 schema >= 5）");
+
+        using var tx = conn.BeginTransaction();
+        EnsureAvatarInventoryTable(conn, tx);
+        long accId = LookupRoleAccount(conn, tx, roleId);
+
+        var usedBag = new HashSet<int>();
+        using (var q = conn.CreateCommand())
+        {
+            q.Transaction = tx;
+            q.CommandText = "SELECT slot FROM native_inventory WHERE role=$r";
+            q.Parameters.AddWithValue("$r", roleId);
+            using var r = q.ExecuteReader();
+            while (r.Read()) usedBag.Add(r.GetInt32(0));
+        }
+
+        var usedAv = new HashSet<int>();
+        using (var q = conn.CreateCommand())
+        {
+            q.Transaction = tx;
+            q.CommandText = "SELECT slot FROM native_avatar_inventory WHERE account_id=$a AND role_id=$r";
+            q.Parameters.AddWithValue("$a", accId);
+            q.Parameters.AddWithValue("$r", roleId);
+            using var r = q.ExecuteReader();
+            while (r.Read()) usedAv.Add(r.GetInt32(0));
+        }
+
+        var assignedSlots = new List<int>(items.Count);
+        int bagCount = 0, avCount = 0;
+        string primaryTab = "avatar";
+
+        foreach (var item in items)
+        {
+            if (item.TemplateId < 1 || item.TemplateId > 4294967295L || item.Data < 0 || item.Data > 4294967295L || item.Durability < 0 || item.Durability > 65535)
+                throw new ArgumentException($"物品 #{item.TemplateId} 字段越界");
+
+            var route = routeResolver(item.TemplateId);
+            if (!item.ExplicitSlot.HasValue && route.Space == "unsupported")
+                throw new InvalidOperationException($"物品 #{item.TemplateId}: {route.RejectReason}");
+
+            if (route.Space == "avatar" || string.Equals(item.Space, "avatar", StringComparison.OrdinalIgnoreCase))
+            {
+                int slot = item.ExplicitSlot ?? -1;
+                if (slot < 0)
+                {
+                    for (int s = 1; s <= 255; s++)
+                    {
+                        if (!usedAv.Contains(s)) { slot = s; break; }
+                    }
+                }
+                if (slot is < 1 or > 255)
+                    throw new InvalidOperationException($"装扮栏已满，无法发放物品 #{item.TemplateId}");
+
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO native_avatar_inventory(account_id, role_id, slot, template_id, option_val, expire_unix, revision)
+                    VALUES($a, $r, $s, $t, 0, 0, 1)
+                    ON CONFLICT(account_id, role_id, slot) DO UPDATE SET
+                        template_id=excluded.template_id,
+                        revision=native_avatar_inventory.revision + 1
+                    """;
+                cmd.Parameters.AddWithValue("$a", accId);
+                cmd.Parameters.AddWithValue("$r", roleId);
+                cmd.Parameters.AddWithValue("$s", slot);
+                cmd.Parameters.AddWithValue("$t", item.TemplateId);
+                cmd.ExecuteNonQuery();
+
+                usedAv.Add(slot);
+                assignedSlots.Add(slot);
+                avCount++;
+                primaryTab = "avatar";
+            }
+            else
+            {
+                long normData = route.Stackable ? Math.Max(1L, item.Data) : 0L;
+                int normDur = route.Stackable ? 0 : (item.Durability > 0 ? item.Durability : route.DefaultDurability);
+                int rMin = Math.Max(1, route.SlotMin > 0 ? route.SlotMin : 9);
+                int rMax = Math.Max(rMin, route.SlotMax > 0 ? route.SlotMax : 48);
+                int slot = item.ExplicitSlot ?? -1;
+                if (slot < 0)
+                {
+                    for (int s = rMin; s <= rMax; s++)
+                    {
+                        if (!usedBag.Contains(s)) { slot = s; break; }
+                    }
+                }
+                if (slot < 0)
+                    throw new InvalidOperationException($"{route.TabLabel} ({rMin}..{rMax}) 已满，无法发放物品 #{item.TemplateId}");
+
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO native_inventory(role, slot, template_id, data, durability, revision)
+                    VALUES($r, $s, $t, $d, $u, 1)
+                    ON CONFLICT(role, slot) DO UPDATE SET
+                        template_id=excluded.template_id,
+                        data=excluded.data,
+                        durability=excluded.durability,
+                        revision=native_inventory.revision + 1
+                    """;
+                cmd.Parameters.AddWithValue("$r", roleId);
+                cmd.Parameters.AddWithValue("$s", slot);
+                cmd.Parameters.AddWithValue("$t", item.TemplateId);
+                cmd.Parameters.AddWithValue("$d", normData);
+                cmd.Parameters.AddWithValue("$u", normDur);
+                cmd.ExecuteNonQuery();
+
+                usedBag.Add(slot);
+                assignedSlots.Add(slot);
+                bagCount++;
+                if (avCount == 0) primaryTab = route.BagTab;
+            }
+        }
+
+        tx.Commit();
+        return (assignedSlots, primaryTab, bagCount, avCount);
+    }
+
+    public (int MovedToAvatar, int RelocatedInBag, int Normalized) RepairMisplacedItems(
+        string dbPath, long roleId, Func<long, ItemPlacementRoute> routeResolver)
+    {
+        EnsureWritableDb(dbPath);
+        int movedToAvatar = 0, relocatedInBag = 0, normalized = 0;
+
+        // First scan read-only to avoid creating unnecessary backups if everything is clean
+        var rows = new List<(int Slot, long TemplateId, long Data, int Durability, ItemPlacementRoute Route)>();
+        using (var probe = OpenConnection(dbPath, readOnly: true))
+        {
+            if (!GetTables(probe).Contains("native_inventory")) return (0, 0, 0);
+            using var q = probe.CreateCommand();
+            q.CommandText = "SELECT slot, template_id, data, durability FROM native_inventory WHERE role=$r ORDER BY slot";
+            q.Parameters.AddWithValue("$r", roleId);
+            using var r = q.ExecuteReader();
+            while (r.Read())
+            {
+                int slot = r.GetInt32(0);
+                long tpl = r.GetInt64(1);
+                long data = r.GetInt64(2);
+                int dur = r.GetInt32(3);
+                rows.Add((slot, tpl, data, dur, routeResolver(tpl)));
+            }
+        }
+
+        bool anyWork = rows.Any(x =>
+            x.Route.Space == "avatar" ||
+            (x.Route.Space == "bag" && (x.Slot < x.Route.SlotMin || x.Slot > x.Route.SlotMax ||
+                (x.Route.Stackable ? x.Durability != 0 : x.Data != 0))));
+        if (!anyWork) return (0, 0, 0);
+
+        AutoBackupIfEnabled(dbPath, "repair_bag");
+
+        using var conn = OpenConnection(dbPath, readOnly: false);
+        using var tx = conn.BeginTransaction();
+        EnsureAvatarInventoryTable(conn, tx);
+        long accId = LookupRoleAccount(conn, tx, roleId);
+
+        var usedBag = new HashSet<int>(rows.Select(x => x.Slot));
+        var usedAv = new HashSet<int>();
+        using (var q = conn.CreateCommand())
+        {
+            q.Transaction = tx;
+            q.CommandText = "SELECT slot FROM native_avatar_inventory WHERE account_id=$a AND role_id=$r";
+            q.Parameters.AddWithValue("$a", accId);
+            q.Parameters.AddWithValue("$r", roleId);
+            using var r = q.ExecuteReader();
+            while (r.Read()) usedAv.Add(r.GetInt32(0));
+        }
+
+        foreach (var row in rows)
+        {
+            if (row.Route.Space == "avatar")
+            {
+                int dst = -1;
+                for (int s = 1; s <= 255; s++)
+                {
+                    if (!usedAv.Contains(s)) { dst = s; break; }
+                }
+                if (dst < 0) continue;
+
+                using (var del = conn.CreateCommand())
+                {
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM native_inventory WHERE role=$r AND slot=$s";
+                    del.Parameters.AddWithValue("$r", roleId);
+                    del.Parameters.AddWithValue("$s", row.Slot);
+                    del.ExecuteNonQuery();
+                }
+                using (var ins = conn.CreateCommand())
+                {
+                    ins.Transaction = tx;
+                    ins.CommandText = """
+                        INSERT INTO native_avatar_inventory(account_id, role_id, slot, template_id, option_val, expire_unix, revision)
+                        VALUES($a, $r, $s, $t, 0, 0, 1)
+                        """;
+                    ins.Parameters.AddWithValue("$a", accId);
+                    ins.Parameters.AddWithValue("$r", roleId);
+                    ins.Parameters.AddWithValue("$s", dst);
+                    ins.Parameters.AddWithValue("$t", row.TemplateId);
+                    ins.ExecuteNonQuery();
+                }
+                usedBag.Remove(row.Slot);
+                usedAv.Add(dst);
+                movedToAvatar++;
+            }
+            else if (row.Route.Space == "bag")
+            {
+                long normData = row.Route.Stackable ? Math.Max(1L, row.Data) : 0L;
+                int normDur = row.Route.Stackable ? 0 : (row.Durability > 0 ? row.Durability : row.Route.DefaultDurability);
+                bool outOfRange = row.Slot < row.Route.SlotMin || row.Slot > row.Route.SlotMax;
+
+                if (outOfRange)
+                {
+                    int dst = -1;
+                    for (int s = row.Route.SlotMin; s <= row.Route.SlotMax; s++)
+                    {
+                        if (!usedBag.Contains(s)) { dst = s; break; }
+                    }
+                    if (dst < 0) continue;
+
+                    using (var del = conn.CreateCommand())
+                    {
+                        del.Transaction = tx;
+                        del.CommandText = "DELETE FROM native_inventory WHERE role=$r AND slot=$s";
+                        del.Parameters.AddWithValue("$r", roleId);
+                        del.Parameters.AddWithValue("$s", row.Slot);
+                        del.ExecuteNonQuery();
+                    }
+                    using (var ins = conn.CreateCommand())
+                    {
+                        ins.Transaction = tx;
+                        ins.CommandText = """
+                            INSERT INTO native_inventory(role, slot, template_id, data, durability, revision)
+                            VALUES($r, $s, $t, $d, $u, 1)
+                            """;
+                        ins.Parameters.AddWithValue("$r", roleId);
+                        ins.Parameters.AddWithValue("$s", dst);
+                        ins.Parameters.AddWithValue("$t", row.TemplateId);
+                        ins.Parameters.AddWithValue("$d", normData);
+                        ins.Parameters.AddWithValue("$u", normDur);
+                        ins.ExecuteNonQuery();
+                    }
+                    usedBag.Remove(row.Slot);
+                    usedBag.Add(dst);
+                    relocatedInBag++;
+                }
+                else if (normData != row.Data || normDur != row.Durability)
+                {
+                    using (var upd = conn.CreateCommand())
+                    {
+                        upd.Transaction = tx;
+                        upd.CommandText = "UPDATE native_inventory SET data=$d, durability=$u, revision=revision+1 WHERE role=$r AND slot=$s";
+                        upd.Parameters.AddWithValue("$r", roleId);
+                        upd.Parameters.AddWithValue("$s", row.Slot);
+                        upd.Parameters.AddWithValue("$d", normData);
+                        upd.Parameters.AddWithValue("$u", normDur);
+                        upd.ExecuteNonQuery();
+                    }
+                    normalized++;
+                }
+            }
+        }
+
+        tx.Commit();
+        return (movedToAvatar, relocatedInBag, normalized);
     }
 
     public void ToggleCoat10400(string dbPath, long roleId, int bagSlot, bool equip)

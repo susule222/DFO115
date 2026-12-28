@@ -500,7 +500,9 @@ inline Bytes encode_ack2122_shop_url(std::string_view url = "") {
 // Verified 115US 2.38.8.22: each space=1 record is 181B + 12B avatar trailer
 // (u32 Trailer1 @ 0x1453c71bc, u32 Trailer2 @ 0x1453c71da, u32 extra @ 0x1453c71fb).
 inline Bytes encode_noti13_avatar_bag(std::span<const native_inventory::OrdinaryItem> items,
-                                      std::uint16_t expanded_slots = 0) {
+                                      std::uint16_t expanded_slots = 0,
+                                      std::span<const std::uint32_t> option_vals = {},
+                                      std::span<const std::int64_t> expire_unix = {}) {
     Bytes out;
     out.push_back(1); // space = 1 (avatar)
     detail::put16(out, expanded_slots);
@@ -510,7 +512,12 @@ inline Bytes encode_noti13_avatar_bag(std::span<const native_inventory::Ordinary
     for (std::size_t i = 0; i < n; ++i) {
         const auto row = native_inventory::ordinary_record(items[i]);
         out.insert(out.end(), row.begin(), row.end());
-        out.insert(out.end(), 12, 0);
+        const std::uint32_t opt = (i < option_vals.size()) ? option_vals[i] : 0u;
+        const std::uint32_t exp = (i < expire_unix.size() && expire_unix[i] > 0 && expire_unix[i] <= 0x7fffffffll)
+            ? static_cast<std::uint32_t>(expire_unix[i]) : 0u;
+        detail::put32(out, opt);
+        detail::put32(out, exp);
+        detail::put32(out, 0u);
     }
     return out;
 }

@@ -15,9 +15,9 @@
 
 ### 2. 角色成长、技能树、装备、背包、商城与冒险团
 - [x] **全 18 职业技能树（R57，`src/native_skill_catalog.hpp` / `src/native_skills_mutation.hpp`）**：从 115US 原版 `Script.pvf` 导出全部 18 个基础职业（`0..17`）、全转职/觉醒共 **3,322** 个技能及 `etc/sptable.etc`（Lv1–115），完整实现学习（`CMD/ACK 29`）、洗点重置（`CMD/ACK 483`）、技能栏移动（`CMD/ACK 28`）、VP/自定义批量同步（`CMD/ACK 331`）、双技能页切换（`CMD 260`）及升级自动发放 SP。
-- [x] **背包分区、装备与装扮穿卸及分解（`src/native_item_catalog.hpp` / `src/native_equipment_layout.hpp` / `src/native_disjoint.hpp` / `src/native_misc_systems.hpp`）**：基于 `DFO.exe` 核实的 Space 0 槽位边界（快捷栏 `1..8`、装备 `9..64`、消耗 `65..120`、材料 `121..176`、任务 `177..232`、副职 `233..288`、徽章 `289..360`），支持物品移动/互换、整理（`CMD 20 PB`）、销毁（`CMD 18 PB`）、装备穿卸与重登 `NOTI 14` 全量回灌、装扮穿卸/互换与外观广播（`NOTI 328`）、NPC 与副职分解机（`CMD/ACK 26`、`CMD/ACK 235`，产出各色小晶块/魔力溶解剂/红色徽章）及称号簿（`NOTI 345` / `CMD 409`）。
+- [x] **背包分区、装备与装扮穿卸、宠物系统及分解（`src/native_item_catalog.hpp` / `src/native_equipment_layout.hpp` / `src/native_creature.hpp` / `src/native_disjoint.hpp` / `src/native_misc_systems.hpp`）**：基于 `DFO.exe` 核实的 Space 0 槽位边界（快捷栏 `1..8`、装备 `9..64`、消耗 `65..120`、材料 `121..176`、任务 `177..232`、副职 `233..288`、徽章 `289..360`）、Space 1 装扮栏（`1..511` 槽位，含 12B `option_val`/`expire_unix` 尾段）与 Space 7 宠物栏（`NOTI 13/14`、`ACK 19` 穿卸/移动、`CMD/ACK 247/248/272` 及宠物/三色装备名望计入），支持物品移动/互换、整理（`CMD 20 PB`）、销毁（`CMD 18 PB`）、装备穿卸与重登 `NOTI 14` 全量回灌、装扮穿卸/互换与外观广播（`NOTI 328`）、NPC 与副职分解机（`CMD/ACK 26`、`CMD/ACK 235`，产出各色小晶块/魔力溶解剂/红色徽章）及称号簿（`NOTI 345` / `CMD 409`）。
 - [x] **商城、NPC 商店、契约与礼包（`src/native_shop.hpp` / `tools/PvfShopExport/`）**：CERA 商城（`NOTI 53` 权限位 `account_privilege=1`）、积分商城（Mileage）、NPC 商店买卖与限购（`CMD/ACK 21`、`ACK 707`）、单件/购物车批量购买（`CMD/ACK 64`）、角色栏扩展直购/使用券（`23..100` 槽位，`NOTI 66` subtype 8）、账号契约/黑钻导出与实时同步（`contracts_115us.tsv`、`ACK 4` `+17` 激活列表、`NOTI 66` subtype 2）、回购与礼盒开启（`NOTI 53/413/693`、`ACK 2122`）。
-- [x] **冒险团（Explorer Club，`src/native_adventure.hpp` / `tools/PvfAdventureExport/`）**：基于 PVF 导出的 **60** 级冒险团成长、**26** 项冒险团商店商品、**707** 项成就与 **55** 项声望/收集进度；打通 `NOTI 1331/1337/1343/1363/2168/2169/2170/2425`、`ACK 1395/1406/1430/1431/1436/1468/1469/1470/1491/1983/1984/2139` 及冒险团小队通知。
+- [x] **冒险团（Explorer Club，`src/native_adventure.hpp` / `tools/PvfAdventureExport/`）**：基于 PVF 导出的 **60** 级冒险团成长、**26** 项冒险团商店商品、**707** 项成就与 **55** 项声望/收集进度；支持 1–16 字 UTF-8 中文冒险团名称（48 字节上限），打通 `NOTI 1331/1337/1343/1363/2168/2169/2170/2425`、`ACK 1395/1406/1430/1431/1436/1468/1469/1470/1491/1983/1984/2139` 及冒险团小队通知。
 - [x] **名望、成长、公会、副职业、Buff 与本地活动**：冒险家名望计算与对账引擎（`src/native_fame.hpp` + `tools/PvfItemExport/` 导出 `etc/famevalueinfo.etc` 真实装备/时装名望、`NOTI 2257` 同步、GM 编辑锚定 `fame_bonus` 与单调 `max_fame` 持久化）、完整 Lv1–115 `exptable.tbl` 升级/击杀/通关/任务回退经验与契约加成曲线（`src/native_progression.hpp`：64 位经验同步、升级券 `CMD 160/510`、满级封顶与成长胶囊保护、公会成员等级与 GM EXP/SP 自动对齐）、公会创建/信息/金库/公会 Buff（`src/native_guild.hpp`：`NOTI 70/237/308`、`CMD 67/68/753/1499`）、四大副职业（附魔/炼金/分解/控偶，`src/native_profession.hpp`：`NOTI 205`、`ACK 236/239/240/603`）、通用 Buff（`src/native_buff.hpp`：`NOTI 473/474`）及本地常驻活动（`src/native_events.hpp`：`NOTI 108/559`、`CMD 680/681`）。
 
 ### 3. 城镇世界、任务链与副本系统
@@ -28,14 +28,15 @@
 ### 4. 客户端补丁、高 DPI/画质插件、桌面登录器与中文本地化
 - [x] **客户端 NGS 离线桩（`src/ngs_stub115.cpp` → `NGClient64.aes`）**：6 个序号导出（强制锁死 `5=0` 防止 20+ GB 内存泄漏）、NGS 校验跳过、5 处 `MultiByteToWideChar` UTF-8 补丁、选服→选频道（`0x50E → 0x145`）去黑屏/空页/卡片居中缩放与“开始游戏”按钮修复、进程级 `PerMonitorV2` 高 DPI 感知（`high_dpi=1`）及 `plugins/` 外置 DLL 加载器。
 - [x] **D3D11 像素绘画精度插件（`src/pixel_precision_plugin.cpp` → `plugins/dfo115_pixel_precision.dll`）**：零硬编码 RVA，采用安全 COM 虚表挂钩（`IDXGISwapChain::Present` / `ResizeBuffers`、`ID3D11Device::CreateSamplerState`），提供方向感知 2D 像素轮廓收紧 + 无振铃 AMD FidelityFX CAS 对比度自适应锐化（边缘梯度实测 `+14.2%`、`max_halo_lsb=0`）+ 16× 各向异性采样升级（`MipLODBias=-0.5`，`POINT` 采样器原样保留）；支持游戏内 `F9` 开关、`F10` 切换模式（`pixel_precision` / `cas_ultra` / `xbr_crisp`）、`Ctrl+F11/F12` 调强度并自动落盘至 `pixel_precision.ini`。
-- [x] **桌面登录器与 GM/MOD/换装控制台（`launcher/` → `115US登录器.exe`，.NET 8 + WebView2）**：一键拉起原生服务并以 21 字段参数启动 `DFO.exe`（自动确保 `~ HIGHDPIAWARE` 兼容标记与客户端退出自动停服）；支持账号/角色/Lv.115/转职觉醒/自定义属性/任务/批量物品发放与实时 GM 同步；内置 MOD/NPK/外置插件冲突检测与安全回滚、纯 C# NPK/IMG 解码 16 职业时装试衣间与动作预览，以及装备/武器（44 子类）/消耗品正交筛选目录。
-- [x] **UI 与 PVF 中文本地化工具链（`tools/localize115_*.py` / `tools/cera_shop_zh_catalog.py` / `tools/item_families_zh.py` / `tools/beads_refund_boxes_zh.py` / `tools/quest_zh_catalog.py` / `tools/localize115_loading_screens.py` / `tools/patch_windowcommon_armory.py` / `tools/PvfStringSync115/` / `tools/patch_iconmark_badges.py` / `tools/patch_security_banner.py`）**：已无损汉化 **803** 个 UI NPK（1,892 个 IMG、14,646 条 NpkIndex 全校验，含背包右侧「装备库」按钮修复，及 `nowloading.img` Oodle Leviathan 统一编码与 9 个过图/地图标题 NPK 共 215 个 IMG / 2,008 帧汉化，见 [stage_loading_screens.json](evidence/115us-ui-loc/stage_loading_screens.json)）、`dstr.dat`（30,209 行中文，格式符 0 偏差）、**31** 个 `Script.pvf` 字符串表共 **86,322** 条词条（覆盖主线/剧情/使命/对话说话人标签校正、CERA/冒险团商城、全量跨界石、白金/彩色徽章、增幅/强化/升级券、附魔宝珠、退换礼罐、契约与 Lv115 道具家族），以及商城标签/物品角标/安全卡横幅 1:1 像素级替换；校验回执见 [evidence/115us-ui-loc/VERIFICATION.json](evidence/115us-ui-loc/VERIFICATION.json)（`all_ok: true`）。
+- [x] **桌面登录器与 GM/MOD/换装控制台（`launcher/` → `115US登录器.exe`，.NET 8 + WebView2）**：一键拉起原生服务并以 21 字段参数启动 `DFO.exe`（自动确保 `~ HIGHDPIAWARE` 兼容标记与客户端退出自动停服）；支持账号/角色/Lv.115/转职觉醒/自定义属性/任务/批量物品按 Space 0/1/7 权威路由发放、7 页签背包管理与「修复错位」一键归位、实时 GM 同步；内置 MOD/NPK/外置插件冲突检测与安全回滚、纯 C# NPK/IMG 解码 16 职业时装试衣间与动作预览，以及装备/武器（44 子类）/宠物/消耗品正交筛选目录。
+- [x] **UI 与 PVF 中文本地化工具链（`tools/localize115_*.py` / `tools/cera_shop_zh_catalog.py` / `tools/item_families_zh.py` / `tools/beads_refund_boxes_zh.py` / `tools/quest_zh_catalog.py` / `tools/security_shop_zh_catalog.py` / `tools/localize115_loading_screens.py` / `tools/patch_windowcommon_armory.py` / `tools/PvfStringSync115/` / `tools/patch_iconmark_badges.py` / `tools/patch_security_banner.py`）**：已无损汉化 **814** 个 UI NPK（2,111 个 IMG、14,646 条 NpkIndex 全校验，含背包右侧「装备库」按钮修复，及 `nowloading.img` Oodle Leviathan 统一编码与 9 个过图/地图标题 NPK 共 215 个 IMG / 2,008 帧汉化，见 [stage_loading_screens.json](evidence/115us-ui-loc/stage_loading_screens.json)）、`dstr.dat`（30,209 行中文，格式符 0 偏差）、**31** 个 `Script.pvf` 字符串表共 **77,736** 条严格校验词条（覆盖主线/剧情/使命/对话说话人标签校正、安全印章商店/丹青币/太初转换卷、CERA/冒险团商城、全量跨界石、白金/彩色徽章、增幅/强化/升级券、附魔宝珠、退换礼罐、契约与 Lv115 道具家族），以及商城标签/物品角标/安全卡横幅 1:1 像素级替换；校验回执见 [evidence/115us-ui-loc/VERIFICATION.json](evidence/115us-ui-loc/VERIFICATION.json)（`all_ok: true`）。
 
 ### 5. 最新自动化验收基线（2026-12-28）
 | 验收套件 | 命令 / 目标 | 结果 |
 |---|---|---|
 | Python + C++ 全量回归 | `python -X utf8 -m unittest discover -s tests` | **144 / 144** PASS |
 | 装备与装扮穿卸自测 | `build/Release/dfo115_native_equip_selftest.exe` | **PASS**（含 `NOTI 14`/`328` 回灌） |
+| 宠物 Space 7 系统自测 | `build/Release/dfo115_native_creature_selftest.exe` | **PASS**（`NOTI 13/14`、`ACK 19`、`CMD 247/248/272`） |
 | 装备与装扮分解机自测 | `build/Release/dfo115_native_disjoint_selftest.exe` | **PASS**（`CMD/ACK 26`、`CMD/ACK 235`） |
 | 冒险团自测 | `build/Release/dfo115_native_adventure_selftest.exe` | **PASS**（`levels=60, shop=26, ach=707, rep=55`） |
 | 商城、契约与 NPC 商店自测 | `build/Release/dfo115_native_shop_selftest.exe` | **PASS** |
@@ -45,7 +46,7 @@
 | 全 18 职业技能树自测 | `build/Release/dfo115_native_skill_tree_selftest.exe` | **PASS**（`jobs=18, skills=3322, vp_batch_sync=true`） |
 | 公会/副职/Buff/活动自测 | `build/Release/dfo115_native_systems_selftest.exe` | **PASS** |
 | D3D11 像素精度插件 GPU 自测 | `build/Release/dfo115_pixel_precision_selftest.exe` | **PASS**（`modes=3, gain=1.142, halo=0, aniso=16`） |
-| .NET 8 桌面登录器自测 | `dotnet launcher/.../115US登录器.dll --self-test .` | **97 / 97** PASS |
+| .NET 8 桌面登录器自测 | `dotnet launcher/.../115US登录器.dll --self-test .` | **104 / 104** PASS |
 
 ### 6. 待完善事项
 - [ ] 多人组队同步、房间广播、P2P 联机及高阶团本（军团/攻坚战）阶段状态机与竞拍机制
@@ -92,7 +93,7 @@ python -X utf8 -m unittest discover -s tests
 | 目录 / 文件 | 说明 |
 |---|---|
 | `src/` | C++20 原生服务端核心（`native_service.cpp`、`native_session.hpp`、`store.cpp`）、各系统协议模块（`native_dungeon/quest/shop/adventure/world/skill_catalog/item_catalog/guild/profession/buff/events/fame/misc_systems`）、客户端桩（`ngs_stub115.cpp`）与 D3D11 像素精度插件（`pixel_precision_plugin.cpp`） |
-| `launcher/` | .NET 8 + WebView2 桌面登录器源码（GM 数据库管理、实时同步、MOD/插件管理、纯 C# NPK/IMG 时装试衣间、全量物品目录与 97 项自测） |
+| `launcher/` | .NET 8 + WebView2 桌面登录器源码（GM 数据库管理、Space 0/1/7 路由发放与错位修复、实时同步、MOD/插件管理、纯 C# NPK/IMG 时装试衣间、全量物品目录与 104 项自测） |
 | `tests/` | C++ 独立自测与 Python 黑盒/协议/密码学/存储回归测试套件 |
 | `tools/` | PVF 导出工具（`PvfDungeonExport`、`PvfQuestExport`、`PvfShopExport`、`PvfAdventureExport`、`PvfItemExport`、`PvfStringSync115`、`PvfInterop`）、UI/NPK/`dstr.dat`/PVF 汉化与校验脚本、静态分析脚本 |
 | `third_party/` | 密码学算法来源清单与许可证明（CAST5、Twofish、Blowfish、RC6、Skipjack、Noekeon、Multi2、XOR32、Combat） |
